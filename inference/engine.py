@@ -31,6 +31,7 @@ class QwenEngine:
         self.context = model.info["context_length"]
         if model.info.get("name") not in (
             "qwen3.5_decode",
+            "qwen3.5-0.8b_decode",
             "qwen3_decode",
             "qwen3.6-27b_decode",
             "qwen3-vl_decode",
