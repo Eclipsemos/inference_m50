@@ -10,7 +10,43 @@ def expect(label, value, expected):
         raise ValueError(f"{label}: expected {expected}, got {value}")
 
 
-def check_graph(graph, phase, context, blocks, batch=1):
+def check_kv(graph, context, blocks, bits):
+    """Check the dense K and V byte layouts used by the XH2 Qwen3.5 engine."""
+    if bits not in (8, 16):
+        raise ValueError("Expected 8 or 16 KV bits")
+    width = bits // 8
+    size = 2 * context * 256 * width
+    expected = {
+        f"model_layers_{layer}_self_attn_{kind}cache_input"
+        for layer in range(blocks)
+        for kind in ("k", "v")
+    }
+    seen = set()
+    for index, t in enumerate(graph["input"]):
+        name = t["name"]
+        if not name.endswith(("_kcache_input", "_vcache_input")):
+            continue
+        if name in seen:
+            raise ValueError(f"Duplicate KV tensor {name}")
+        seen.add(name)
+        expect(name, t["shape"], [1, 2, context, 256])
+        expect(name, t["dtype"], f"INT{bits}")
+        # K advances one element per token. V advances an entire head row.
+        if name.endswith("_kcache_input"):
+            tail = [width, context * width]
+            block = [256 // width, 1]
+        else:
+            tail = [256 * width, width]
+            block = [1, 256 // width]
+        expect(f"{name} stride", t["stride"], [size, size // 2, *tail])
+        expect(f"{name} layout", t["block_layout"], [1, 1, *block])
+        if "mem_usage" in graph:
+            expect(f"{name} bytes", graph["mem_usage"]["inout"][index], size)
+    expect("KV inputs", seen, expected)
+    return size * len(seen)
+
+
+def check_graph(graph, phase, context, blocks, batch=1, *, kv_bits=16):
     info = graph["info"]
     custom = json.loads(info["custom_msg"])
     prefill = phase == "prefill"
@@ -31,17 +67,9 @@ def check_graph(graph, phase, context, blocks, batch=1):
     if batch > 1:
         # The compiler may use separate KV inputs per lane. This is a
         # decode-only probe, with no claim of compatible state binding.
-        return {}
-    expected = {
-        f"model_layers_{layer}_self_attn_{kind}cache_input"
-        for layer in range(blocks)
-        for kind in ("k", "v")
-    }
+        return {}, None
+    kv_bytes = check_kv(graph, context, blocks, kv_bits)
     kv = {name for name in inputs if name.endswith(("_kcache_input", "_vcache_input"))}
-    expect("KV inputs", kv, expected)
-    for name in kv:
-        expect(name, inputs[name]["shape"], [1, 2, context, 256])
-        expect(name, inputs[name]["dtype"], "INT16")
     states = {n for n in inputs if n.startswith("past_recurrent_state_")}
     expect(
         "linear layers",
@@ -54,19 +82,24 @@ def check_graph(graph, phase, context, blocks, batch=1):
         conv,
         {f"past_conv_cache_{k}_{i}" for i in range(3 * blocks) for k in "qkv"},
     )
-    return {
+    shared = {
         name: (t["shape"], t["dtype"], t["stride"])
         for name, t in inputs.items()
         if name in kv or name in states or name in conv
     }
+    return shared, kv_bytes
 
 
-def check_pair(prefill, decode, context, blocks):
-    first = check_graph(prefill, "prefill", context, blocks)
-    second = check_graph(decode, "decode", context, blocks)
+def check_pair(prefill, decode, context, blocks, *, kv_bits=16):
+    first, size = check_graph(prefill, "prefill", context, blocks, kv_bits=kv_bits)
+    second, decode_size = check_graph(
+        decode, "decode", context, blocks, kv_bits=kv_bits
+    )
+    expect("KV bytes", decode_size, size)
     expect("shared input names", set(second), set(first))
     for name in first:
         expect(name, second[name], first[name])
+    return size
 
 
 def main():
@@ -75,6 +108,7 @@ def main():
     parser.add_argument("context", type=int)
     parser.add_argument("--part", choices=("full", "first-block"), default="full")
     parser.add_argument("--batch", type=int, default=1)
+    parser.add_argument("--kv-bits", type=int, choices=(8, 16), default=16)
     args = parser.parse_args()
     blocks = 6 if args.part == "full" else 1
 
@@ -84,13 +118,16 @@ def main():
         )
 
     if args.batch > 1:
+        if args.kv_bits != 16:
+            parser.error("Multi-lane probes cannot verify KV precision")
         check_graph(read("decode"), "decode", args.context, blocks, args.batch)
         print(f"Decode input has {args.batch} lanes. Runtime compatibility untested.")
     else:
-        check_pair(read("prefill"), read("decode"), args.context, blocks)
-        kv_bytes = blocks * 2 * 2 * args.context * 256 * 2
+        kv_bytes = check_pair(
+            read("prefill"), read("decode"), args.context, blocks, kv_bits=args.kv_bits
+        )
         print(
-            f"Verified {4 * blocks} layers, context {args.context}, INT16 KV {kv_bytes} bytes"
+            f"Verified {4 * blocks} layers, context {args.context}, INT{args.kv_bits} KV {kv_bytes} bytes"
         )
 
 

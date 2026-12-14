@@ -12,6 +12,18 @@ batch=${M50_BATCH:-1}
 jobs=${M50_JOBS:-6}
 part=${M50_PART:-full}
 flash=${M50_FLASH:-2}
+kv_bits=${M50_KV_BITS:-}
+base=$out
+if [[ -n "$kv_bits" ]]; then
+    [[ "$kv_bits" == 8 || "$kv_bits" == 16 ]] || { echo "Invalid M50_KV_BITS" >&2; exit 2; }
+    if [[ "$batch" != 1 || "$stage" == ptq || "$stage" == reference ]]; then
+        echo "KV experiments start from an existing checkpoint and require batch 1" >&2
+        exit 2
+    fi
+    # Both experiments use the same attention operator. The default export
+    # without M50_KV_BITS keeps the original MatMul-based graph.
+    out=$base/fa-kv$kv_bits
+fi
 for value in "$context" "$batch" "$jobs"; do
     [[ "$value" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "Expected positive integer: $value" >&2; exit 2; }
 done
@@ -53,35 +65,22 @@ case "$stage" in
         fi
         python ptq.py "${args[@]}" --model_dir "$raw" --work_dir "$out" --output_dir "$out/hmquant"
         ;;
-    export)
-        test -s "$out/qwen3.5_quant/quantization_config.json"
-        test ! -e "$out/hmquant" || { echo "HMONNX output already exists" >&2; exit 1; }
+    export|export-block)
+        test -s "$base/qwen3.5_quant/quantization_config.json"
+        if [[ "$stage" == export-block ]]; then out=$out/first-block; fi
+        test ! -e "$out/hmquant" || { echo "HMONNX output already exists: $out/hmquant" >&2; exit 1; }
+        mkdir -p "$out"
         resume=$(mktemp -d "$out/resume.XXXXXX")
+        if [[ "$stage" == export-block || -n "$kv_bits" ]]; then
+            source_yaml=$zoo/hmodel/xh2/configs_merak/workflows/xh2a/llm_models/qwen3_5/0.8b/qwen3_5_0_8b_full.yaml
+            options=()
+            if [[ "$stage" == export-block ]]; then options+=(--first-block); fi
+            if [[ -n "$kv_bits" ]]; then options+=(--kv-bits "$kv_bits"); fi
+            python "$here/workflow.py" "$source_yaml" "$resume/workflow.yaml" "${options[@]}"
+            args+=(--quant_config_path "$resume/workflow.yaml")
+        fi
         python ptq.py "${args[@]}" --export-from-quanted-model \
-            --model_dir "$out/qwen3.5_quant" --work_dir "$resume" --output_dir "$out/hmquant"
-        ;;
-    export-block)
-        block=$out/first-block
-        test -s "$out/qwen3.5_quant/quantization_config.json"
-        test ! -e "$block/hmquant" || { echo "First block already exported" >&2; exit 1; }
-        mkdir -p "$block"
-        resume=$(mktemp -d "$block/export.XXXXXX")
-        source_yaml=$zoo/hmodel/xh2/configs_merak/workflows/xh2a/llm_models/qwen3_5/0.8b/qwen3_5_0_8b_full.yaml
-        python - "$source_yaml" "$resume/block.yaml" <<'PY'
-import sys
-from pathlib import Path
-import yaml
-
-config = yaml.safe_load(Path(sys.argv[1]).read_text())
-model = config["export"]["model"]
-if model["only_first_block"] is not False:
-    raise ValueError("Unexpected Qwen3.5 workflow")
-model["only_first_block"] = True
-Path(sys.argv[2]).write_text(yaml.safe_dump(config, sort_keys=False))
-PY
-        python ptq.py "${args[@]}" --export-from-quanted-model \
-            --quant_config_path "$resume/block.yaml" --model_dir "$out/qwen3.5_quant" \
-            --work_dir "$resume" --output_dir "$block/hmquant"
+            --model_dir "$base/qwen3.5_quant" --work_dir "$resume" --output_dir "$out/hmquant"
         ;;
     build)
         test ! -e "$out/build" || { echo "Build exists: $out/build" >&2; exit 1; }
@@ -106,14 +105,14 @@ PY
         for phase in prefill decode; do
             readhmm --input --output "$out/build/qwen3.5-0.8b_$phase.hmm" >"$out/$phase.json"
         done
-        python "$here/check_graphs.py" "$out" "$context" --part "$part"
+        python "$here/check_graphs.py" "$out" "$context" --part "$part" --kv-bits "${kv_bits:-16}"
         ;;
     pack)
         tools=$root/gguf-tools
         test -x "$tools/readhmm" || { echo "Place the x86_64 readhmm next to the converter" >&2; exit 1; }
         size=$context
         if (( context % 1024 == 0 )); then size=$((context / 1024))k; fi
-        dest=$out/Qwen3.5-0.8B-xh2-w8a16-$size.gguf
+        dest=$out/Qwen3.5-0.8B-xh2-w8a16${kv_bits:+-fa-kv$kv_bits}-$size.gguf
         staging=$(mktemp -d "$out/pack.XXXXXX")
         test ! -e "$dest" || { echo "Already exists: $dest" >&2; exit 1; }
         prefill=$out/build/qwen3.5-0.8b_prefill.hmm
@@ -121,7 +120,7 @@ PY
         for phase in prefill decode; do
             readhmm --input --output "$out/build/qwen3.5-0.8b_$phase.hmm" >"$staging/$phase.json"
         done
-        python "$here/check_graphs.py" "$staging" "$context"
+        python "$here/check_graphs.py" "$staging" "$context" --kv-bits "${kv_bits:-16}"
         ln -s "$raw"/*.{json,txt,jinja} "$prefill" "$staging/"
         stripped=$staging/qwen3.5-0.8b_decode.hmm
         hmmstrip --list --save_json "$out/shared.json" -i "$prefill" "$decode"
@@ -162,6 +161,7 @@ PY
         python "$here/reference.py" "$raw" "$out/reference.json"
         ;;
     compare)
+        if [[ -n "$kv_bits" ]]; then cp "$base/reference.json" "$out/reference.json"; fi
         if [[ -x "$root/cuda-12.8/bin/nvcc" ]]; then
             export CUDA_HOME="$root/cuda-12.8"
         fi

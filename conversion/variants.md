@@ -71,6 +71,51 @@ M50_CONTEXT=32768 bash conversion/qwen35.sh pack
 "$py" inference/check_qwen35.py "$CUSTOM_GGUF" --device 1
 ```
 
+## INT8 KV 实验
+
+两张卡的 `hm_smi` 均报告 LQ50-24GB、2 个 IPU 核、1300 MHz。[后摩单卡产品规格](https://www.houmoai.com/48/6/Product.html)列出每卡一颗 M50，INT8 峰值为 160 TOPS，bFP16 峰值为 100 TFLOPS。[LQ50 用户指南](https://developer.houmoai.com/hmdoc/m50/hardware-manuals/latest/product-manuals/lq50-m.2/LQ50_M.2_guidelines/intro/index.html)将 160 TOPS 称为最高弹性算力。这里没有测量 INT8 算子吞吐。KV 的存储位宽和整卡算力是不同指标，不能据此推算每秒生成的 token 数。
+
+### 从 HMM 确认缓存位宽
+
+同为 256K 时，官方和自编译图都启用编译参数 `flash_attention=2`，实际缓存位宽不同。检查两版预填充和解码图的 `readhmm --input --output --mem_usage`，每个 K 或 V 张量有两个头，每个头宽度为 256。下表为张量输入描述和按字节计的最后两个维度的步长。
+
+| 图 | KV 类型 | K 步长 | V 步长 | 每 token 合计 |
+|---|---|---|---|---:|
+| 官方 v1.3.0 | INT8 | 1, 262144 | 256, 1 | 6 KiB |
+| 自编译 v1.5.0 | INT16 | 2, 524288 | 512, 2 | 12 KiB |
+
+只改 GGUF 元数据或在运行时给 INT16 图绑定更小的缓冲区会破坏布局。需要让编译器生成兼容的两张图。按 6 层全注意力、每层一对 K/V 计算，32K 的 INT8 目标是 192 MiB，256K 是 1536 MiB。前四层只有一层全注意力，32K 目标为 32 MiB。以上目标仅计算 KV。前文的 1482.45 MB 仍是 INT16 版整机实例的板端实测值。
+
+### 可复现的导出对照
+
+在 ModelZoo v1.5.0 的 `hmodel/xh2/xhmodel_merak/xh_llm/models/qwen3_5/` 下，`qwen3_5_llm_model.py` 将 `flash_attention` 传给模型，`_hybrid_gated_delta_net.py` 中的 `HybridGatedAttentionMixin` 用 `LLMCacheV2` 更新 K、V。导出阶段启用 FlashAttention 后，算子可分别接收 Q、K、V、S、P 的位宽。默认 0.8B 工作流未开启该导出选项，原模型使用 MatMul。编译阶段的 `M50_FLASH` 是另一个选项。
+
+实验在同一 W8A16 量化检查点上显式启用导出阶段的 FlashAttention，保持 Q、S、P 为 16 位，只改变 K、V，避免把算子切换的影响归入位宽差异。当前已在本地验证原厂 YAML、参数传递和已有 HMM 描述，尚未验证此混合精度组合能否导出、编译或在板端运行。
+
+在[转换镜像](README.md)中先试前四层。未设置 `M50_KV_BITS` 时保持原流程。显式指定 16 会启用 FlashAttention 对照组，分别写入 `fa-kv16/` 和 `fa-kv8/`，保留原有模型。
+
+```bash
+set -e
+for bits in 16 8; do
+    M50_KV_BITS=$bits bash conversion/qwen35.sh export-block
+    M50_KV_BITS=$bits M50_CONTEXT=32768 M50_PART=first-block bash conversion/qwen35.sh build
+done
+```
+
+只有两张 HMM 中每个 KV 输入的类型、形状、字节步长、分块布局与预期一致，且共享状态匹配，才算通过图检查。若算子使缓存变为分页布局，需先确认运行时如何绑定。检查通过后再运行完整模型对照。
+
+```bash
+set -e
+for bits in 16 8; do
+    M50_KV_BITS=$bits bash conversion/qwen35.sh export
+    M50_KV_BITS=$bits bash conversion/qwen35.sh compare
+    M50_KV_BITS=$bits M50_CONTEXT=32768 bash conversion/qwen35.sh build
+    M50_KV_BITS=$bits M50_CONTEXT=32768 bash conversion/qwen35.sh pack
+done
+```
+
+复用 32K 板端测试和显存采样，分别比较两组的实际 KV 字节数、参考输出、长文检索与速度。成功缩小 KV 需要以实际张量占用为准，不能仅凭导出参数判断。
+
 ## 前四层实验
 
 ```bash
