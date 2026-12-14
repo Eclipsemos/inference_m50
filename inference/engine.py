@@ -25,7 +25,7 @@ class Checkpoint:
 
 
 class QwenEngine:
-    def __init__(self, model, device, *, mtp=True, projector=None):
+    def __init__(self, model, device, *, mtp=True, projector=None, on_load=None):
         self.device = device
         self.embedding = model.embedding
         self.context = model.info["context_length"]
@@ -49,7 +49,10 @@ class QwenEngine:
             option.enable_host_lazy_loading(True)
             if shared_inputs:
                 option.set_dummy_tensors(shared_inputs)
-            return runtime.load(str(model.path), option)
+            module = runtime.load(str(model.path), option)
+            if on_load is not None:
+                on_load(name)
+            return module
 
         self.prefill = load("prefill.hmm")
         names = [

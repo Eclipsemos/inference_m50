@@ -8,11 +8,11 @@ from pathlib import Path
 from houmo_gguf import HoumoGGUF
 
 
-def verify(path, build, raw):
+def verify(path, build, raw, context=262144):
     model = HoumoGGUF(path)
     expected = {
         "name": "qwen3.5-0.8b_decode",
-        "context_length": 262144,
+        "context_length": context,
         "core_num": 2,
         "version": "v1.5.0",
     }
@@ -53,5 +53,6 @@ if __name__ == "__main__":
     parser.add_argument("gguf", type=Path)
     parser.add_argument("build", type=Path)
     parser.add_argument("raw", type=Path)
+    parser.add_argument("--context", type=int, default=262144)
     args = parser.parse_args()
-    verify(args.gguf, args.build, args.raw)
+    verify(args.gguf, args.build, args.raw, args.context)

@@ -7,6 +7,32 @@ out=${M50_OUTPUT:-$root/exp08}
 raw=$root/Qwen3.5-0.8B
 zoo=$root/houmo-examples-xh2
 stage=${1:-help}
+context=${M50_CONTEXT:-262144}
+batch=${M50_BATCH:-1}
+jobs=${M50_JOBS:-6}
+part=${M50_PART:-full}
+flash=${M50_FLASH:-2}
+for value in "$context" "$batch" "$jobs"; do
+    [[ "$value" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "Expected positive integer: $value" >&2; exit 2; }
+done
+if (( context < 256 || context > 262144 )); then
+    echo "Context must fit one prefill chunk and the exported position table (256..262144)" >&2
+    exit 2
+fi
+[[ "$part" == full || "$part" == first-block ]] || { echo "Invalid M50_PART" >&2; exit 2; }
+[[ "$flash" =~ ^[012]$ ]] || { echo "Invalid M50_FLASH" >&2; exit 2; }
+if [[ "$stage" == pack && ( "$part" != full || "$batch" != 1 ) ]]; then
+    echo "GGUF packaging requires the full model and batch 1" >&2
+    exit 2
+fi
+if [[ "$stage" == build || "$stage" == pack ]]; then
+    if [[ "$part" == first-block ]]; then out=$out/first-block; fi
+    quant=$out/hmquant
+    variant=ctx$context-b$batch
+    if [[ "$flash" != 2 ]]; then variant=$variant-fa$flash; fi
+    if [[ "$variant" != ctx262144-b1 ]]; then out=$out/variants/$variant; fi
+    echo "Output directory: $out"
+fi
 cd "$zoo"
 source env.sh >/dev/null
 set -u
@@ -34,28 +60,68 @@ case "$stage" in
         python ptq.py "${args[@]}" --export-from-quanted-model \
             --model_dir "$out/qwen3.5_quant" --work_dir "$resume" --output_dir "$out/hmquant"
         ;;
+    export-block)
+        block=$out/first-block
+        test -s "$out/qwen3.5_quant/quantization_config.json"
+        test ! -e "$block/hmquant" || { echo "First block already exported" >&2; exit 1; }
+        mkdir -p "$block"
+        resume=$(mktemp -d "$block/export.XXXXXX")
+        source_yaml=$zoo/hmodel/xh2/configs_merak/workflows/xh2a/llm_models/qwen3_5/0.8b/qwen3_5_0_8b_full.yaml
+        python - "$source_yaml" "$resume/block.yaml" <<'PY'
+import sys
+from pathlib import Path
+import yaml
+
+config = yaml.safe_load(Path(sys.argv[1]).read_text())
+model = config["export"]["model"]
+if model["only_first_block"] is not False:
+    raise ValueError("Unexpected Qwen3.5 workflow")
+model["only_first_block"] = True
+Path(sys.argv[2]).write_text(yaml.safe_dump(config, sort_keys=False))
+PY
+        python ptq.py "${args[@]}" --export-from-quanted-model \
+            --quant_config_path "$resume/block.yaml" --model_dir "$out/qwen3.5_quant" \
+            --work_dir "$resume" --output_dir "$block/hmquant"
+        ;;
     build)
+        test ! -e "$out/build" || { echo "Build exists: $out/build" >&2; exit 1; }
+        if (( batch > 1 )); then
+            # Only the decode task receives llm_batch in the vendor build.py.
+            # Probe that graph first, without repeating the prefill compilation.
+            python "$here/probe_batch.py" "$quant/decode" "$out/build" "$context" "$batch" "$jobs" "$flash"
+            readhmm --input --output "$out/build/qwen3.5-0.8b_decode.hmm" >"$out/decode.json"
+            python "$here/check_graphs.py" "$out" "$context" --batch "$batch" --part "$part"
+            exit 0
+        fi
         # The stock build script also compiles every visual gear it finds.
         # Expose only the two text graphs while preserving their external data.
         graphs=$(mktemp -d "$out/graphs.XXXXXX")
-        for dir in "$out"/hmquant/{prefill,*decode*}; do
+        for dir in "$quant"/{prefill,*decode*}; do
             [[ -d "$dir" ]] || { echo "Missing graph directory $dir" >&2; exit 1; }
             ln -s "$dir" "$graphs/"
         done
         python build.py "${args[@]}" --model_dir "$graphs" --output_dir "$out/build" \
-            --context_length 262144 --prefill_length 256 --ndevice 1 --ncore 2 --batch 1 --j 6
+            --context_length "$context" --prefill_length 256 --ndevice 1 --ncore 2 --batch 1 \
+            --flash_attention "$flash" 2 --j "$jobs"
         for phase in prefill decode; do
             readhmm --input --output "$out/build/qwen3.5-0.8b_$phase.hmm" >"$out/$phase.json"
         done
+        python "$here/check_graphs.py" "$out" "$context" --part "$part"
         ;;
     pack)
         tools=$root/gguf-tools
         test -x "$tools/readhmm" || { echo "Place the x86_64 readhmm next to the converter" >&2; exit 1; }
-        dest=$out/Qwen3.5-0.8B-xh2-w8a16-256k.gguf
+        size=$context
+        if (( context % 1024 == 0 )); then size=$((context / 1024))k; fi
+        dest=$out/Qwen3.5-0.8B-xh2-w8a16-$size.gguf
         staging=$(mktemp -d "$out/pack.XXXXXX")
         test ! -e "$dest" || { echo "Already exists: $dest" >&2; exit 1; }
         prefill=$out/build/qwen3.5-0.8b_prefill.hmm
         decode=$out/build/qwen3.5-0.8b_decode.hmm
+        for phase in prefill decode; do
+            readhmm --input --output "$out/build/qwen3.5-0.8b_$phase.hmm" >"$staging/$phase.json"
+        done
+        python "$here/check_graphs.py" "$staging" "$context"
         ln -s "$raw"/*.{json,txt,jinja} "$prefill" "$staging/"
         stripped=$staging/qwen3.5-0.8b_decode.hmm
         hmmstrip --list --save_json "$out/shared.json" -i "$prefill" "$decode"
@@ -63,7 +129,9 @@ case "$stage" in
         hmmstrip --restore -o "$staging/restored.hmm" -i "$prefill" "$stripped"
         # Restoration reserializes the HMM header and changes alignment.
         readhmm --input --output "$staging/restored.hmm" >"$staging/restored-info"
-        cmp "$out/decode.json" "$staging/restored-info"
+        cmp "$staging/decode.json" "$staging/restored-info"
+        # The converter embeds every top-level JSON file it finds.
+        rm "$staging/prefill.json" "$staging/decode.json"
         hmmstrip --list --save_json "$out/original.json" -i "$staging/restored.hmm" "$decode"
         hmmstrip --list --save_json "$out/restored.json" -i "$decode" "$staging/restored.hmm"
         python - "$out" <<'PY'
@@ -78,14 +146,14 @@ if not a or a != b or not all(w["shared"] for w in a):
 print(f"Verified {len(a)} weight headers")
 PY
         rm "$staging/restored.hmm"
-        mapfile -t embeddings < <(find "$out/hmquant" -type f -name '*embedding.pt')
+        mapfile -t embeddings < <(find "$quant" -type f -name '*embedding.pt')
         if (( ${#embeddings[@]} != 1 )); then
             echo "Expected one embedding.pt, got ${#embeddings[@]}" >&2
             exit 1
         fi
         ln -s "${embeddings[0]}" "$staging/embedding.pt"
         python "$tools/convert_hm_to_gguf.py" "$staging" --outfile "$staging/model.gguf"
-        python "$here/verify.py" "$staging/model.gguf" "$staging" "$raw"
+        python "$here/verify.py" "$staging/model.gguf" "$staging" "$raw" --context "$context"
         mv -n "$staging/model.gguf" "$dest"
         test ! -e "$staging/model.gguf" || { echo "Already exists: $dest" >&2; exit 1; }
         (cd "$out" && sha256sum "$(basename "$dest")" > SHA256SUMS)
@@ -114,7 +182,7 @@ PY
         python "$here/compare.py" "$out"
         ;;
     *)
-        echo "Usage: bash qwen35.sh {reference|ptq|export|build|pack|compare}" >&2
+        echo "Usage: bash qwen35.sh {reference|ptq|export|export-block|build|pack|compare}" >&2
         exit 2
         ;;
 esac
