@@ -1,8 +1,8 @@
-# 后摩 M50 独立文本推理
+# 后摩 M50 推理引擎 · M1.5
 
-M1 使用 Python 和后摩 TCIM Runtime 在 XH2 上运行 Qwen3.5-0.8B。程序从后摩 GGUF 中读取分词器和 FP16 词向量，按文件偏移加载预编译的 `prefill.hmm` 和 `decoder.hmm`。文本生成直接使用 `tcim_lite`，无需启动 llama.cpp 服务。
+使用 Python 和后摩 TCIM Runtime 在 XH2 上运行 Qwen 文本与视觉模型。程序从后摩 GGUF 中读取分词器和 FP16 词向量，按文件偏移加载预编译的 `prefill.hmm` 和 `decoder.hmm`。CLI 和 HTTP 服务都直接调用 `tcim_lite`。
 
-当前支持单轮纯文本、单设备、batch 1 和贪心解码。每次调用可通过 `--device` 选择一张卡。两卡可分别运行独立实例。35B 双芯模型的互连要求与实测结果见[后摩推理引擎分析](houmo-xh2-openness.md)。
+每张卡常驻一个独立模型实例，每次处理一个请求。双卡模式可并行回答两条请求。35B 双芯模型的互连要求与实测结果见[后摩推理引擎分析](houmo-xh2-openness.md)。
 
 ## 在 XH2 主机运行
 
@@ -24,10 +24,70 @@ export M50_MODEL="/media/$USER/ssd/HiModel_xh2_qwen3.5_0.8b_256_256k_b1_1chip_2c
 
 预期回答为“北京”。标准输出为回答，标准错误显示设备、耗时、token 数及停止原因。`-n` 限制新生成的 token 数，默认 128。脚本也接受 `-m` 指定模型文件。
 
+## 交互与流式生成
+
+```bash
+./inference/run.sh --chat --system '使用中文回答' --device 1
+./inference/run.sh --stream --temperature 0.8 --top-k 40 --top-p 0.9 \
+  --repeat-penalty 1.1 --seed 42 -n 64 '写一段关于春天的短文'
+```
+
+`--chat` 在同一进程内保存本轮对话历史，输入 `/clear` 清空历史并保留系统消息，`/exit` 退出。超出上下文时可清空历史再提问。默认温度为 0，采用贪心解码。温度大于 0 时支持 Top-K 和 Top-P 联合采样。重复惩罚、存在惩罚和频次惩罚作用于当前回答已生成的 token。
+
+## 常驻服务与双卡负载均衡
+
+```bash
+./inference/run.sh --serve --device 0,1 --alias qwen --port 8081
+```
+
+单卡使用 `--device 0`。服务默认监听 `127.0.0.1`，加载所有实例后可访问 `GET /health` 和 `GET /v1/models`。按 Ctrl+C 退出。调度器优先选择能复用最长前缀的空闲设备，命中长度相同时轮转。响应头 `X-M50-Device` 标示实际设备。
+
+```bash
+curl -N http://127.0.0.1:8081/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen","messages":[{"role":"user","content":"你好"}],"stream":true,"stream_options":{"include_usage":true},"max_tokens":64}'
+```
+
+兼容 OpenAI Chat Completions 的文本和单图问答子集。客户端每次提交完整的 `system`、`user`、`assistant` 消息历史。支持普通 JSON 和 SSE 流，支持 `max_tokens`、`max_completion_tokens`、`stop`、`temperature`、`top_p`、`seed`、`presence_penalty`、`frequency_penalty`，并提供 `top_k`、`repeat_penalty`。每次请求生成一个回答，请求体上限 16 MiB。工具调用和结构化输出超出当前范围。
+
+文本服务与交互模式默认在每张卡上保存最近一次提示及其上一个完整分块边界。命中时恢复循环状态、卷积状态和未填满的 V 缓存块。复用量见 `usage.prompt_tokens_details.cached_tokens`。传入 `--no-cache` 可关闭复用。视觉请求和多位置验证模型会重新预填充。
+
+## 已验证的模型
+
+| 模型 | 后摩构建 | 使用方式 |
+|---|---|---|
+| Qwen3.5-0.8B | v1.3.0，256K | 默认模型，已验证双卡独立并发 |
+| Qwen3-30B-A3B 2507 | v1.4.0，16K，b4 | 使用解码器第 0 个批次位置 |
+| Qwen3.6-27B MTP | v1.5.0，128K | 文件名含 Qwen3.8，内部名称为 `qwen3.6-27b_decode`。每轮最多提议 4 个 token，目标模型逐位置验证，`--no-mtp` 关闭提议 |
+| Qwen3-VL-8B | v1.3.0，32K | 单图、固定 448×448 投影器，依赖 OpenCV |
+
+以下示例沿用测试机的目录布局。选择与本机文件匹配的命令，每个通配符应匹配一个文件。
+
+```bash
+./inference/run.sh -m /media/"$USER"/ssd/*2507*30b*gguf --stream '介绍太阳能'
+./inference/run.sh -m /media/"$USER"/ssd/*27b*mtp*128K*gguf --stream '介绍太阳能'
+vl=("$HOME"/houmo/houmo-HLIELLama-xh2/models/Qwen3-VL_8b_*/)
+./inference/run.sh -m "${vl[0]}"HiModel*.gguf --mmproj "${vl[0]}"mmproj*.gguf \
+  --image sample.jpg '图中的动物是什么？'
+```
+
+视觉服务启动时保留 `-m` 和 `--mmproj`，用 `--serve --alias qwen-vl` 替换图片及问题。消息的 `content` 数组支持 `text` 和 `image_url`，其中 `image_url.url` 为 JPEG 或 PNG 的 Base64 data URL。测试机使用 `opencv-python-headless`。
+
+## 基准测试与回归检查
+
+启动上述双卡 0.8B 服务，在另一个终端运行以下命令。
+
+```bash
+python3 inference/bench.py --model qwen --requests 4 --concurrency 2 --warmup 1 -n 32
+M50_TEST_URL=http://127.0.0.1:8081/v1 python3 tests/test_chat_api.py
+```
+
+基准程序从请求发出计时，首个非空文本片段到达时记录 TTFT。总吞吐为全部请求输出 token 数除以并发测试墙钟时间，排除预热。默认重复同一提示，可在服务端加 `--no-cache` 测量关闭缓存的结果。一次 RK3588 双卡测试中，4 次请求共输出 128 token，3 次命中缓存，总吞吐 37.51 token/s，平均 TTFT 89.73 ms。实测会随提示长度、缓存和设备负载变化。
+
 ## 实现与验证
 
 - [容器读取](inference/houmo_gguf.py) 解析 GGUF v3 目录，校验 HMM 标识，使用内存映射访问词向量。
-- [推理循环](inference/qwen35.py) 以 256 个 token 为一块执行预填充，解码阶段每次输入 1 个 token。两个模块在设备上共享 KV 缓存、卷积缓存和循环状态。
+- [推理循环](inference/engine.py) 以 256 个 token 为一块执行预填充。预填充与解码模块在设备上共享 KV 缓存。Qwen3.5 系列还需要维护卷积缓存和循环状态。
 - 在两张 LQ50 上分别验证了中文问答和并发运行。545 个 token 的长输入跨越 3 个预填充块，模型成功复述开头的代号。对同一条太阳能问题，程序与官方 CLI 在关闭思考、贪心解码下输出一致。
 
 参考后摩公开的 [Qwen3.5 ModelZoo 示例](https://github.com/houmo-ai/postmo-modelzoo/tree/release_xh2_v1.5.0/models/llm/qwen3.5) 和 [llama.cpp 适配层](https://github.com/houmo-ai/llama.cpp/tree/4a485c5270771a843f9801b949c2472ba82fb965/src/houmo)。

@@ -1,156 +1,156 @@
-"""Single-device Qwen3.5 text generation using TCIM Runtime directly."""
+"""Run a single prompt, interactive chat, or a resident M50 chat service."""
 
 import argparse
 import json
+from pathlib import Path
 import sys
 from time import perf_counter
 
-import numpy as np
-from tcim_lite import runtime
-from tokenizers import Tokenizer
-
+from chat import Chat, Completion, image_part
+from chat import encode_prompt as encode_prompt
+from engine import QwenEngine
 from houmo_gguf import HoumoGGUF
+from sampling import Sampling
+
+Qwen35 = QwenEngine
 
 
-def encode_prompt(tokenizer, prompt):
-    # Single user turn, matching the embedded Qwen3.5 template with thinking off.
-    text = (
-        f"<|im_start|>user\n{prompt.strip()}<|im_end|>\n"
-        "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-m", "--model", required=True, help="Single-device Houmo GGUF")
+    parser.add_argument(
+        "--device", default="0", help="Device ID or comma-separated pool for --serve"
     )
-    return tokenizer.encode(text, add_special_tokens=False).ids
+    parser.add_argument("-n", "--max-tokens", type=int, default=128)
+    parser.add_argument("--mmproj", help="Qwen3-VL 448x448 projector GGUF")
+    parser.add_argument("--image", type=Path, help="JPEG or PNG for the first CLI turn")
+    parser.add_argument(
+        "--no-mtp", action="store_true", help="Disable draft proposals for Qwen3.6"
+    )
+    parser.add_argument("--no-cache", action="store_true", help="Disable prompt reuse")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--serve", action="store_true")
+    modes.add_argument("--chat", action="store_true")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", default=8081, type=int)
+    parser.add_argument("--alias", help="Model ID for the HTTP API")
+    parser.add_argument(
+        "--stream", action="store_true", help="Print CLI output incrementally"
+    )
+    parser.add_argument("--system")
+    parser.add_argument("--temperature", type=float, default=0)
+    parser.add_argument("--top-k", type=int, default=0)
+    parser.add_argument("--top-p", type=float, default=1)
+    parser.add_argument("--repeat-penalty", type=float, default=1)
+    parser.add_argument("--presence-penalty", type=float, default=0)
+    parser.add_argument("--frequency-penalty", type=float, default=0)
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("prompt", nargs="?")
+    args = parser.parse_args()
+    try:
+        args.devices = [int(d) for d in args.device.split(",")]
+        args.sampling = Sampling(
+            **{name: getattr(args, name) for name in vars(Sampling())}
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+    if len(set(args.devices)) != len(args.devices) or min(args.devices) < 0:
+        parser.error("Expected distinct nonnegative device IDs")
+    if not args.serve and len(args.devices) > 1:
+        parser.error("Multiple devices require --serve")
+    if args.serve and (args.prompt or args.image or args.system):
+        parser.error("Supply messages in HTTP requests when using --serve")
+    if args.image and not args.mmproj:
+        parser.error("--image requires --mmproj")
+    if args.max_tokens < 1 or not (
+        args.chat or args.serve or (args.prompt or "").strip()
+    ):
+        parser.error(
+            "Provide a prompt or select --chat or --serve, and a positive token limit"
+        )
+    return args
 
 
-class Qwen35:
-    def __init__(self, model, device):
-        self.embedding = model.embedding
-        self.context = model.info["context_length"]
-        backend = "Xh2HalBackend"
-        if not 0 <= device < runtime.get_device_num(backend):
-            raise ValueError(f"Unavailable XH2 device {device}")
-        self.devices = runtime.DevManager([device], backend)
-        self.weights = runtime.WeightManager(self.devices)
-
-        def load(name, shared_inputs=()):
-            option = runtime.Option(self.weights)
-            option.set_model_offset(*model.files[name])
-            if shared_inputs:
-                option.set_dummy_tensors(shared_inputs)
-            return runtime.load(str(model.path), option)
-
-        self.prefill = load("prefill.hmm")
-        names = [
-            self.prefill.get_input_name(i) for i in range(self.prefill.get_num_inputs())
-        ]
-        kv = [name for name in names if name.startswith("model_layers_")]
-        batch, self.chunk, width = self.prefill.get_input_info("input_1").shape
-        if batch != 1 or width != self.embedding.shape[1] or not kv:
-            raise ValueError("Incompatible Qwen3.5 embedding or KV cache layout")
-        self.decode = load("decoder.hmm", kv)
-        self.states = []
-        for name in kv:
-            self.decode.set_dev_input(name, self.prefill.get_dev_input(name))
-        # Each linear-attention layer reads the previous state and writes it
-        # back into the same device buffer, across both chunks and tokens.
-        for name in names:
-            if not name.startswith(("past_conv_cache_", "past_recurrent_state_")):
-                continue
-            prefix, index = name.removeprefix("past_").rsplit("_", 1)
-            output = f"{prefix}_out_{index}"
-            state = self.prefill.get_dev_input(name)
-            self.prefill.set_dev_output(output, state)
-            self.decode.set_dev_input(name, state)
-            self.decode.set_dev_output(output, state)
-            self.states.append(state)
-
-    def _run(self, module, tokens, start, length):
-        count = len(tokens)
-        inputs = np.zeros((1, length, self.embedding.shape[1]), dtype=np.float16)
-        inputs[0, :count] = self.embedding[tokens]
-        mask = np.zeros((1, length), dtype=np.float16)
-        mask[0, :count] = 1
-        positions = np.arange(start, start + length, dtype=np.int32)[None, :]
-        module.set_input("input_1", inputs)
-        # The exported model spells its vertical position input "hight".
-        for name in ("time_position_ids", "hight_position_ids", "width_position_ids"):
-            module.set_input(name, positions)
-        module.set_input("valid_length", np.array([start], dtype=np.int32))
-        module.set_input("current_length", np.array([count], dtype=np.int32))
-        module.set_input("linear_attn_mask", mask)
-        module.run(sync=True)
-
-    @staticmethod
-    def _greedy(module):
-        logits = module.get_output("logits").numpy().reshape(-1)
-        return int(np.argmax(logits.astype(np.float32)))
-
-    def generate(self, ids, stop_ids, limit):
-        if not ids or limit < 1 or len(ids) + limit > self.context:
-            raise ValueError(
-                f"Invalid input or generation length for context {self.context}"
-            )
-        for state in self.states:
-            state.set_zero()
-        # valid_length starts at zero, making previous KV entries inaccessible.
-        for start in range(0, len(ids), self.chunk):
-            self._run(self.prefill, ids[start : start + self.chunk], start, self.chunk)
-        token = self._greedy(self.prefill)
-        for index in range(limit):
-            if token in stop_ids:
+def conversation(engine, chat, args):
+    messages = [{"role": "system", "content": args.system}] if args.system else []
+    initial = len(messages)
+    text = args.prompt
+    image = args.image
+    while True:
+        if text is None:
+            try:
+                text = input("> ").strip()
+            except EOFError:
                 return
-            yield token
-            if index + 1 < limit:
-                self._run(self.decode, [token], len(ids) + index, 1)
-                token = self._greedy(self.decode)
+            if text == "/exit":
+                return
+            if text == "/clear":
+                del messages[initial:]
+                text = None
+                continue
+        content = text
+        if image:
+            content = [image_part(image.read_bytes()), {"type": "text", "text": text}]
+        user = {"role": "user", "content": content}
+        try:
+            prompt = chat.prepare([*messages, user], args.max_tokens)
+        except ValueError as exc:
+            if not args.chat:
+                raise
+            print(f"{exc} (/clear resets history)", file=sys.stderr)
+            text = None
+            continue
+        result = Completion(
+            chat,
+            prompt,
+            args.max_tokens,
+            args.sampling,
+            cache=args.chat and not args.no_cache,
+        )
+        chunks = []
+        for part in result.stream(engine):
+            chunks.append(part)
+            if args.stream or args.chat:
+                print(part, end="", flush=True)
+        answer = "".join(chunks)
+        print("" if args.stream or args.chat else answer)
+        print(json.dumps({**result.timings(), "stop": result.reason}), file=sys.stderr)
+        if not args.chat:
+            return
+        if answer.strip():
+            messages.extend([user, {"role": "assistant", "content": answer}])
+        image = None
+        text = None
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("-m", "--model", required=True, help="Houmo Qwen3.5-0.8B GGUF")
-    parser.add_argument("--device", type=int, default=0)
-    parser.add_argument("-n", "--max-tokens", type=int, default=128)
-    parser.add_argument("prompt")
-    args = parser.parse_args()
-    if not args.prompt.strip() or args.max_tokens < 1:
-        parser.error("Provide a nonempty prompt and a positive token limit")
-
+    args = parse_args()
     started = perf_counter()
-    try:
-        model = HoumoGGUF(args.model)
-    except (OSError, ValueError) as exc:
-        parser.error(str(exc))
-    tokenizer = Tokenizer.from_str(model.read_text("tokenizer.json"))
-    eos = json.loads(model.read_text("config.json"))["text_config"]["eos_token_id"]
-    stop_ids = set(eos if isinstance(eos, list) else [eos])
-    stop_ids.add(tokenizer.token_to_id("<|endoftext|>"))
-    ids = encode_prompt(tokenizer, args.prompt)
-    if len(ids) + args.max_tokens > model.info["context_length"]:
-        parser.error("Prompt plus token limit exceeds the model context")
-    try:
-        engine = Qwen35(model, args.device)
-    except ValueError as exc:
-        parser.error(str(exc))
-    ready = perf_counter()
-    print(
-        f"{engine.prefill.get_backend_name()} device={args.device} "
-        f"load={ready - started:.2f}s prompt={len(ids)} chunk={engine.chunk}",
-        file=sys.stderr,
-    )
-    generated = []
-    first = None
-    for token in engine.generate(ids, stop_ids, args.max_tokens):
-        if first is None:
-            first = perf_counter()
-        generated.append(token)
-    finished = perf_counter()
-    print(tokenizer.decode(generated, skip_special_tokens=True))
-    reason = "limit" if len(generated) == args.max_tokens else "eos"
-    print(
-        f"output={len(generated)} stop={reason} "
-        f"prefill={(first or finished) - ready:.3f}s total_inference={finished - ready:.3f}s",
-        file=sys.stderr,
-    )
+    model = HoumoGGUF(args.model)
+    chat = Chat(model)
+    args.alias = args.alias or model.path.stem
+    engines = []
+    for device in args.devices:
+        engine = QwenEngine(model, device, mtp=not args.no_mtp, projector=args.mmproj)
+        engines.append(engine)
+        print(
+            f"{engine.prefill.get_backend_name()} device={device} "
+            f"load={perf_counter() - started:.2f}s chunk={engine.chunk} mtp={bool(engine.draft)}",
+            file=sys.stderr,
+        )
+        started = perf_counter()
+    if args.serve:
+        from server import serve
+
+        serve(engines, chat, args)
+    else:
+        conversation(engines[0], chat, args)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError) as exc:
+        sys.exit(str(exc))
+    except KeyboardInterrupt:
+        sys.exit(130)

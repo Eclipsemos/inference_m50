@@ -1,4 +1,4 @@
-"""Read the embedded files of a Houmo Qwen3.5 GGUF without unpacking weights."""
+"""Read single-device Houmo Qwen GGUF files without unpacking weights."""
 
 import json
 import math
@@ -67,13 +67,8 @@ def _directory(data):
 
     if not alignment or alignment & (alignment - 1):
         raise ValueError("Invalid GGUF alignment")
-    if (
-        info.get("target"),
-        info.get("name"),
-        info.get("device_num"),
-        info.get("batch"),
-    ) != ("xh2", "qwen3.5_decode", 1, 1):
-        raise ValueError("Expected a single-device XH2 Qwen3.5 batch-1 model")
+    if (info.get("target"), info.get("device_num"), info.get("batch")) != ("xh2", 1, 1):
+        raise ValueError("Expected a single-device XH2 batch-1 model")
 
     entries = {}
     for _ in range(tensors):
@@ -98,15 +93,32 @@ def _directory(data):
 
 
 class HoumoGGUF:
-    def __init__(self, path):
+    def __init__(self, path, *, projector=False):
         self.path = Path(path).resolve(strict=True)
         with self.path.open("rb") as source:
             with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 self.info, self.files = _directory(data)
-                for name in ("prefill.hmm", "decoder.hmm"):
+                required = (
+                    {"visual.hmm"}
+                    if projector
+                    else {
+                        "prefill.hmm",
+                        "decoder.hmm",
+                        "quant_embedding.bin",
+                        "tokenizer.json",
+                        "config.json",
+                    }
+                )
+                if missing := required.difference(self.files):
+                    raise ValueError(f"Missing model files: {sorted(missing)}")
+                for name in self.files:
+                    if not name.endswith(".hmm"):
+                        continue
                     start, size = self.files[name]
                     if size < 8 or data[start + 4 : start + 8] != b"HMM0":
                         raise ValueError(f"Expected a single-device HMM in {name}")
+                if projector:
+                    return
                 start, size = self.files["quant_embedding.bin"]
                 rank, vocab, width, dtype = struct.unpack_from("<4I", data, start)
                 if (rank, dtype) != (2, 1) or size != 16 + vocab * width * 2:
