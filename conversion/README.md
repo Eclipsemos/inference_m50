@@ -56,15 +56,49 @@ bash conversion/qwen35.sh pack
 
 ## 板端验收
 
-切换回 XH2 网络前，复制 GGUF、SHA256SUMS、reference.json、comparison.json 及更新后的推理代码。新解码器名为 `qwen3.5-0.8b_decode`。板端尚未验证。将文件放在同一目录后运行以下命令，按实际路径设置 `MODEL_DIR`。
+在 RK3588 主机的两张 LQ50-24GB 上分别运行本次构建，两卡均有 5/5 条输出与 BF16 参考逐 token 一致（忽略停止标记）。同一引擎在 0 号卡加载官方 v1.3.0 模型时有 2/5 条完全一致。差异包括算术回答、法语标点和化学式表述。自编译模型保留了 BF16 的算术错误。最长输入 546 个 token，跨 3 个预填充块。256K 是编译配置，尚未测试上下文上限。
+
+两种构建使用同一版引擎、两个独立模型实例和相同提示，关闭前缀缓存。每组预热 2 次，计时 6 次，每次生成 32 个 token，两张卡各处理 3 次。原有官方服务保留在后台。下表为一次测试，吞吐包含预填充时间，TTFT 从发出请求计至首个非空文本片段。
+
+| 构建 | 并发请求数 | 平均 TTFT（ms） | 总吞吐（token/s） |
+|---|---:|---:|---:|
+| 官方 v1.3.0 | 1 | 131.03 | 32.78 |
+| 自编译 v1.5.0 | 1 | 127.00 | 31.02 |
+| 官方 v1.3.0 | 2 | 259.87 | 33.29 |
+| 自编译 v1.5.0 | 2 | 245.34 | 30.43 |
+
+按 `hm_smi -a` 中每张卡的 DDR 可用量变化计算，运行测试实例后官方模型每卡新增约 2164 MB，自编译模型每卡新增约 4170 MB。这里记录的是请求完成后实例仍驻留时的增量。双卡处理了并发请求，本次总吞吐没有随并发增加而明显上升。
+
+重新启用前缀缓存后，自编译模型通过了 `tests/test_chat_api.py` 的全部 3 项测试，覆盖重复请求的采样一致性、长前缀复用和双卡流式并发。
+
+### 复测
+
+将 GGUF、SHA256SUMS 和 reference.json 放在同一目录，设置 `MODEL_DIR` 指向该目录。新解码器名为 `qwen3.5-0.8b_decode`，运行前请更新推理代码。
 
 ```bash
 set -e
 (cd "$MODEL_DIR" && sha256sum -c SHA256SUMS)
 model="$MODEL_DIR/Qwen3.5-0.8B-xh2-w8a16-256k.gguf"
 ./inference/run.sh -m "$model" --device 0 -n 32 '中国的首都是哪里？请只回答城市名称。'
-PYTHONPATH="$PWD/inference/deps" "${M50_PYTHON:-$HOME/cv-v1.5.0/.venv/bin/python}" \
-    inference/check_qwen35.py "$model" --device 0
+for device in 0 1; do
+    PYTHONPATH="$PWD/inference/deps" "${M50_PYTHON:-$HOME/cv-v1.5.0/.venv/bin/python}" \
+        inference/check_qwen35.py "$model" --device "$device"
+done
 ```
 
 对照脚本逐条比较生成的 token，忽略推理引擎不返回的停止标记。可在转换镜像里增加 `--inputs-only` 仅检查提示长度和参考答案解码。两种模式均需安装 tcim_lite、NumPy 和 tokenizers。
+
+要复测吞吐，分别以两个模型路径启动服务。每次只保留一个测试服务。
+
+```bash
+./inference/run.sh -m "$model" --device 0,1 --serve --alias qwen --port 18151 --no-cache
+```
+
+在另一终端运行以下命令。运行缓存相关的回归测试前，去掉 `--no-cache` 后重新启动测试服务。
+
+```bash
+for c in 1 2; do
+    python3 inference/bench.py --url http://127.0.0.1:18151/v1 --model qwen \
+        --requests 6 --warmup 2 --concurrency "$c" -n 32
+done
+```
