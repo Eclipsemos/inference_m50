@@ -8,6 +8,8 @@
 
 [M50 单卡算力验证](conversion/computing_perf.md)记录了厂商 INT8 稀疏卷积基准、同尺寸稠密对照、纯整数算子支持情况和板端复测方法。
 
+[Qwen3-30B-A3B 兼容性复检](conversion/autoround.md)记录了 BF16 和两份 Intel AutoRound 的分片校验、单层权重导入及与后摩 GPTQ 转换函数的数值对照。
+
 ## 在 XH2 主机运行
 
 实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2 驱动及 TCIM Runtime 1.5.0、Python 3.10、NumPy 2.2.6 和 tokenizers 0.22.2。请先安装厂商驱动和带 `tcim_lite` 的 Python 运行时，并准备以下后摩模型文件。
