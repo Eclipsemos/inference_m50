@@ -10,9 +10,11 @@
 
 [Qwen3-30B-A3B 兼容性复检](conversion/autoround.md)记录了 BF16 和两份 Intel AutoRound 的分片校验、单层权重导入及与后摩 GPTQ 转换函数的数值对照。
 
-[Qwen3-30B-A3B 性能对照](conversion/moe_block.md)列出后摩单卡实测、两份 Intel 权重的单层编译和仿真结果，以及复测整模型的条件。
+[Qwen3-30B-A3B 单层验证](conversion/moe_block.md)记录两份 Intel 权重的单层编译和仿真结果。
 
 [Intel Instruct 全层适配](conversion/moe_full.md)记录 48 层导出、门控精度对照、权重验证与编译进展。
+
+[Qwen3-30B-A3B 单卡实测](conversion/moe_board.md)对照后摩官方 b4 包与 Intel Instruct 适配 b1 包。单请求 29 个输入、256 个输出 token，五轮解码中位数分别为 10.31 和 20.11 token/s。适配版预填充较慢。
 
 ## 在 XH2 主机运行
 
@@ -69,6 +71,7 @@ curl -N http://127.0.0.1:8081/v1/chat/completions \
 | Qwen3.5-0.8B | v1.3.0，256K | 默认模型，已验证双卡独立并发 |
 | Qwen3.5-0.8B 自编译 | v1.5.0，W8A16，256K | 两张 LQ50 分别通过 5 条 BF16 输出对照，见[板端验收](conversion/README.md#板端验收) |
 | Qwen3-30B-A3B 2507 | v1.4.0，16K，b4 | 使用解码器第 0 个批次位置 |
+| Qwen3-30B-A3B Instruct 2507 自编译 | v1.5.0，16K，b1 | [Intel 混合量化适配包](conversion/moe_board.md)，直接使用 TCIM 运行，已验证单请求生成与前缀复用 |
 | Qwen3.6-27B MTP | v1.5.0，128K | 文件名含 Qwen3.8，内部名称为 `qwen3.6-27b_decode`。每轮最多提议 4 个 token，目标模型逐位置验证，`--no-mtp` 关闭提议 |
 | Qwen3-VL-8B | v1.3.0，32K | 单图、固定 448×448 投影器，依赖 OpenCV |
 
@@ -76,6 +79,7 @@ curl -N http://127.0.0.1:8081/v1/chat/completions \
 
 ```bash
 ./inference/run.sh -m /media/"$USER"/ssd/*2507*30b*gguf --stream '介绍太阳能'
+./inference/run.sh -m /media/"$USER"/ssd/inference_m50/Intel-Instruct-2507-M50-adapted-16384.gguf --stream '介绍太阳能'
 ./inference/run.sh -m /media/"$USER"/ssd/*27b*mtp*128K*gguf --stream '介绍太阳能'
 vl=("$HOME"/houmo/houmo-HLIELLama-xh2/models/Qwen3-VL_8b_*/)
 ./inference/run.sh -m "${vl[0]}"HiModel*.gguf --mmproj "${vl[0]}"mmproj*.gguf \

@@ -1,0 +1,6 @@
+{
+  "text": "请用中文分点介绍卫星通信的基本原理、典型应用和主要限制，约五百字。",
+  "max_tokens": 256,
+  "temperature": 0,
+  "image": false
+}

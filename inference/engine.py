@@ -33,6 +33,7 @@ class QwenEngine:
             "qwen3.5_decode",
             "qwen3.5-0.8b_decode",
             "qwen3_decode",
+            "qwen3_30b_a3b_decode",
             "qwen3.6-27b_decode",
             "qwen3-vl_decode",
         ):

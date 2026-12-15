@@ -1,0 +1,375 @@
+{
+  "official": {
+    "model": "HiModel-Qwen3_2507-30b_a3b-p256-16K-b4-2core-1d-xh2-v1.4.0-20260527184720.gguf",
+    "median": {
+      "prefill_ms": 191.113,
+      "prefill_tokens_s": 151.74268626414738,
+      "decode_tokens_s": 10.308235571530458,
+      "tpot_ms": 97.0098125,
+      "total_s": 25.021282,
+      "e2e_tokens_s": 10.231290307187297,
+      "wall_ms": 25050.823086989112
+    },
+    "device0": {
+      "samples": 87,
+      "before_mib": 22274.3,
+      "min_free_mib": 3188.4,
+      "after_mib": 22274.3,
+      "additional_gib": 18.63857,
+      "mean_power_w": 7.732
+    },
+    "checks": {
+      "check0": {
+        "prompt": "What is the capital of France? Reply with the city only.",
+        "finish": "stop",
+        "generated": 2,
+        "content": "Paris"
+      },
+      "math": {
+        "prompt": "计算 (123 + 45) × 6，只给出最终数字。",
+        "finish": "stop",
+        "generated": 27,
+        "content": "(123 + 45) × 6 = 168 × 6 = 1008"
+      },
+      "fibonacci": {
+        "prompt": "请写一个 Python 函数，返回斐波那契数列前 n 项。",
+        "finish": "stop",
+        "generated": 339,
+        "content": "当然可以！以下是一个返回斐波那契数列前 `n` 项的 Python 函数：\n\n```python\ndef fibonacci(n):\n    \"\"\"\n    返回斐波那契数列的前 n 项。\n\n    参数:\n        n (int): 要返回的项数。\n\n    返回:\n        list: 包含前 n 个斐波那契数的列表。\n    \"\"\"\n    if n <= 0:\n        return []\n    elif n == 1:\n        return [0]\n    elif n == 2:\n        return [0, 1]\n    \n    # 初始化前两项\n    fib_list = [0, 1]\n    \n    # 生成后续项\n    for i in range(2, n):\n        next_fib = fib_list[i - 1] + fib_list[i - 2]\n        fib_list.append(next_fib)\n    \n    return fib_list\n\n# 示例用法：\nprint(fibonacci(10))  # 输出: [0, 1, 1, 2, 3, 5, 8, 13, 21, 34]\n```\n\n### 说明：\n- 如果 `n <= 0`，返回空列表。\n- 如果 `n == 1`，返回 `[0]`。\n- 如果 `n == 2`，返回 `[0, 1]`。\n- 否则，从第 3 项开始，每一项是前两项的和。\n\n这个函数时间复杂度为 O(n)，空间复杂度也为 O(n)，是高效且易于理解的实现。"
+      }
+    },
+    "template": {
+      "template": {
+        "prompt": "<|im_start|>user\n请用中文分点介绍卫星通信的基本原理、典型应用和主要限制，约五百字。<|im_end|>\n<|im_start|>assistant\n"
+      },
+      "ids": [
+        151644,
+        872,
+        198,
+        14880,
+        11622,
+        104811,
+        17177,
+        27442,
+        100157,
+        105635,
+        104516,
+        105166,
+        105318,
+        5373,
+        101460,
+        99892,
+        33108,
+        99558,
+        104108,
+        3837,
+        94237,
+        110923,
+        18600,
+        1773,
+        151645,
+        198,
+        151644,
+        77091,
+        198
+      ]
+    },
+    "retrieval": [
+      {
+        "expected": "785143",
+        "actual": "785143",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 995,
+        "prompt_ms": 1021.516,
+        "predicted_n": 7,
+        "predicted_ms": 619.309
+      },
+      {
+        "expected": "136295",
+        "actual": "136295",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 995,
+        "prompt_ms": 1003.895,
+        "predicted_n": 7,
+        "predicted_ms": 569.868
+      },
+      {
+        "expected": "592867",
+        "actual": "592867",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 995,
+        "prompt_ms": 1002.618,
+        "predicted_n": 7,
+        "predicted_ms": 607.901
+      },
+      {
+        "expected": "785143",
+        "actual": "785143",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 3947,
+        "prompt_ms": 4127.825,
+        "predicted_n": 7,
+        "predicted_ms": 686.695
+      },
+      {
+        "expected": "136295",
+        "actual": "136295",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 3947,
+        "prompt_ms": 4143.697,
+        "predicted_n": 7,
+        "predicted_ms": 614.475
+      },
+      {
+        "expected": "592867",
+        "actual": "592867",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 3947,
+        "prompt_ms": 4135.901,
+        "predicted_n": 7,
+        "predicted_ms": 669.918
+      },
+      {
+        "expected": "785143",
+        "actual": "785143",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 15323,
+        "prompt_ms": 20867.381,
+        "predicted_n": 7,
+        "predicted_ms": 709.933
+      },
+      {
+        "expected": "136295",
+        "actual": "136295",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 15323,
+        "prompt_ms": 20877.51,
+        "predicted_n": 7,
+        "predicted_ms": 664.4
+      },
+      {
+        "expected": "592867",
+        "actual": "592867",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 15323,
+        "prompt_ms": 20868.798,
+        "predicted_n": 7,
+        "predicted_ms": 673.937
+      }
+    ]
+  },
+  "adapted": {
+    "model": "Intel-Instruct-2507-M50-adapted-16384.gguf",
+    "median": {
+      "prefill_ms": 206.866,
+      "prefill_tokens_s": 140.18736766795897,
+      "decode_tokens_s": 20.11292780433138,
+      "tpot_ms": 49.719265625,
+      "total_s": 12.934625,
+      "e2e_tokens_s": 19.791837799704282,
+      "wall_ms": 13006.223503994988
+    },
+    "device0": {
+      "samples": 45,
+      "before_mib": 22274.3,
+      "min_free_mib": 4933.96,
+      "after_mib": 22274.3,
+      "additional_gib": 16.93393,
+      "mean_power_w": 8.6693
+    },
+    "checks": {
+      "check0": {
+        "prompt": "What is the capital of France? Reply with the city only.",
+        "finish": "stop",
+        "generated": 2,
+        "content": "Paris"
+      },
+      "math": {
+        "prompt": "计算 (123 + 45) × 6，只给出最终数字。",
+        "finish": "stop",
+        "generated": 27,
+        "content": "(123 + 45) × 6 = 168 × 6 = 1008"
+      },
+      "fibonacci": {
+        "prompt": "请写一个 Python 函数，返回斐波那契数列前 n 项。",
+        "finish": "stop",
+        "generated": 336,
+        "content": "当然可以！下面是一个返回斐波那契数列前 `n` 项的 Python 函数：\n\n```python\ndef fibonacci(n):\n    \"\"\"\n    返回斐波那契数列的前 n 项。\n\n    参数:\n    n (int): 要返回的项数\n\n    返回:\n    list: 包含前 n 个斐波那契数的列表\n    \"\"\"\n    if n <= 0:\n        return []\n    elif n == 1:\n        return [0]\n    elif n == 2:\n        return [0, 1]\n\n    # 初始化前两项\n    fib_list = [0, 1]\n\n    # 生成后续项\n    for i in range(2, n):\n        next_fib = fib_list[i - 1] + fib_list[i - 2]\n        fib_list.append(next_fib)\n\n    return fib_list\n\n# 示例用法\nprint(fibonacci(10))  # 输出: [0, 1, 1, 2, 3, 5, 8, 13, 21, 34]\n```\n\n### 说明：\n- 如果 `n <= 0`，返回空列表。\n- 如果 `n == 1`，返回 `[0]`。\n- 如果 `n == 2`，返回 `[0, 1]`。\n- 否则，从第 3 项开始，每一项是前两项之和。\n\n这个函数时间复杂度为 O(n)，空间复杂度也为 O(n)，是高效且清晰的实现方式。"
+      }
+    },
+    "template": {
+      "template": {
+        "prompt": "<|im_start|>user\n请用中文分点介绍卫星通信的基本原理、典型应用和主要限制，约五百字。<|im_end|>\n<|im_start|>assistant\n"
+      },
+      "ids": [
+        151644,
+        872,
+        198,
+        14880,
+        11622,
+        104811,
+        17177,
+        27442,
+        100157,
+        105635,
+        104516,
+        105166,
+        105318,
+        5373,
+        101460,
+        99892,
+        33108,
+        99558,
+        104108,
+        3837,
+        94237,
+        110923,
+        18600,
+        1773,
+        151645,
+        198,
+        151644,
+        77091,
+        198
+      ]
+    },
+    "retrieval": [
+      {
+        "expected": "785143",
+        "actual": "785143",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 995,
+        "prompt_ms": 1082.698,
+        "predicted_n": 7,
+        "predicted_ms": 280.594
+      },
+      {
+        "expected": "136295",
+        "actual": "136295",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 995,
+        "prompt_ms": 1091.245,
+        "predicted_n": 7,
+        "predicted_ms": 316.636
+      },
+      {
+        "expected": "592867",
+        "actual": "592867",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 995,
+        "prompt_ms": 1091.989,
+        "predicted_n": 7,
+        "predicted_ms": 337.601
+      },
+      {
+        "expected": "785143",
+        "actual": "785143",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 3947,
+        "prompt_ms": 4475.118,
+        "predicted_n": 7,
+        "predicted_ms": 325.332
+      },
+      {
+        "expected": "136295",
+        "actual": "136295",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 3947,
+        "prompt_ms": 4487.256,
+        "predicted_n": 7,
+        "predicted_ms": 371.832
+      },
+      {
+        "expected": "592867",
+        "actual": "592867",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 3947,
+        "prompt_ms": 4487.084,
+        "predicted_n": 7,
+        "predicted_ms": 351.014
+      },
+      {
+        "expected": "785143",
+        "actual": "785143",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 15323,
+        "prompt_ms": 22454.552,
+        "predicted_n": 7,
+        "predicted_ms": 365.329
+      },
+      {
+        "expected": "136295",
+        "actual": "136295",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 15323,
+        "prompt_ms": 22441.067,
+        "predicted_n": 7,
+        "predicted_ms": 354.253
+      },
+      {
+        "expected": "592867",
+        "actual": "592867",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 15323,
+        "prompt_ms": 22442.976,
+        "predicted_n": 7,
+        "predicted_ms": 370.764
+      }
+    ]
+  },
+  "tcim": {
+    "top": [
+      14777,
+      334,
+      105635,
+      16,
+      14374,
+      10904,
+      114566,
+      103942,
+      9909,
+      820
+    ],
+    "first": 14777,
+    "length": 256,
+    "same_text": true,
+    "cache0": {
+      "match": true,
+      "reused": 0
+    },
+    "cache1": {
+      "match": true,
+      "reused": 29
+    },
+    "1k": {
+      "tokens": 995,
+      "answer": "785143"
+    },
+    "4k": {
+      "tokens": 3947,
+      "answer": "785143"
+    },
+    "15k": {
+      "tokens": 15323,
+      "answer": "785143"
+    }
+  }
+}

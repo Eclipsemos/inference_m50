@@ -1,6 +1,6 @@
 # Qwen3-30B-A3B 2507 性能对照与 M3.2 单层验证
 
-后摩现成包在一张 M50 上解码约 **10 token/s**。Intel Instruct 混合 INT4/INT8 是最接近的对照。两份 Intel 权重只测试了第 0 层，没有完整 48 层的板端速度，无法计算加速比。Qwen Thinking BF16 权重约 56.87 GiB，超过两张 24 GB 卡的总容量。
+后摩现成包在一张 M50 上解码约 **10 token/s**。本阶段的两份 Intel 权重只测试了第 0 层。后续已完成 [Instruct 全层适配](moe_full.md)和[单卡同机对照](moe_board.md)。Intel Thinking 尚无整模型板端速度。Qwen Thinking BF16 权重约 56.87 GiB，超过两张 24 GB 卡的总容量。
 
 ## 后摩整模型实测
 

@@ -1,0 +1,25 @@
+{
+  "model": "Intel-Instruct-2507-M50-adapted-16384.gguf",
+  "usage": {
+    "completion_tokens": 256,
+    "prompt_tokens": 29,
+    "total_tokens": 285,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  },
+  "timings": {
+    "cache_n": 0,
+    "prompt_n": 29,
+    "prompt_ms": 208.063,
+    "prompt_per_token_ms": 7.174586206896551,
+    "prompt_per_second": 139.38086060472068,
+    "predicted_n": 256,
+    "predicted_ms": 12787.222,
+    "predicted_per_token_ms": 49.9500859375,
+    "predicted_per_second": 20.019985576226016
+  },
+  "wall_ms": 13090.788954985328,
+  "system_fingerprint": "b6043-4a485c527",
+  "content_sha256": "3f21dde3cbbb17a458ad29ccf15c19a4296545e896c5313a2cd2644a09269cdb"
+}

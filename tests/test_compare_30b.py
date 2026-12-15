@@ -32,6 +32,16 @@ class ComparisonTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     timing(row)
 
+    def test_board_medians(self):
+        base = Path(__file__).resolve().parents[1] / "conversion/baselines/qwen30b-m50"
+        saved = json.loads((base / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["official"]["template"], saved["adapted"]["template"])
+        for name in ("official", "adapted"):
+            report = summarize([base / name / f"run{i}" for i in range(5)])
+            self.assertEqual(report["model"], saved[name]["model"])
+            for key, value in report["median"].items():
+                self.assertAlmostEqual(value, saved[name]["median"][key])
+
     def test_replay(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "run"

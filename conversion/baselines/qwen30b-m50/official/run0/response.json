@@ -1,0 +1,25 @@
+{
+  "model": "HiModel-Qwen3_2507-30b_a3b-p256-16K-b4-2core-1d-xh2-v1.4.0-20260527184720.gguf",
+  "usage": {
+    "completion_tokens": 256,
+    "prompt_tokens": 29,
+    "total_tokens": 285,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  },
+  "timings": {
+    "cache_n": 0,
+    "prompt_n": 29,
+    "prompt_ms": 184.988,
+    "prompt_per_token_ms": 6.378896551724138,
+    "prompt_per_second": 156.76692542218953,
+    "predicted_n": 256,
+    "predicted_ms": 24907.233,
+    "predicted_per_token_ms": 97.29387890625,
+    "predicted_per_second": 10.278138884395549
+  },
+  "wall_ms": 25129.998862015782,
+  "system_fingerprint": "b6043-4a485c527",
+  "content_sha256": "11e814b57544559557c28960491644650b16e5ec2cb4fe8210362906b44b93c0"
+}
