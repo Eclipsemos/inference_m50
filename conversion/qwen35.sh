@@ -22,7 +22,7 @@ if [[ -n "$kv_bits" ]]; then
     fi
     # Both experiments use the same attention operator. The default export
     # without M50_KV_BITS keeps the original MatMul-based graph.
-    out=$base/fa-kv$kv_bits
+    out=$base/fa-p8-kv$kv_bits
 fi
 for value in "$context" "$batch" "$jobs"; do
     [[ "$value" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "Expected positive integer: $value" >&2; exit 2; }
@@ -84,6 +84,15 @@ case "$stage" in
         ;;
     build)
         test ! -e "$out/build" || { echo "Build exists: $out/build" >&2; exit 1; }
+        if [[ -n "$kv_bits" ]]; then
+            PYTHONPATH="$here:$PYTHONPATH" python - "$quant" "$kv_bits" "$part" <<'PY'
+import sys
+from pathlib import Path
+from workflow import verify_export
+
+verify_export(Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3] == "first-block")
+PY
+        fi
         if (( batch > 1 )); then
             # Only the decode task receives llm_batch in the vendor build.py.
             # Probe that graph first, without repeating the prefill compilation.
@@ -112,7 +121,7 @@ case "$stage" in
         test -x "$tools/readhmm" || { echo "Place the x86_64 readhmm next to the converter" >&2; exit 1; }
         size=$context
         if (( context % 1024 == 0 )); then size=$((context / 1024))k; fi
-        dest=$out/Qwen3.5-0.8B-xh2-w8a16${kv_bits:+-fa-kv$kv_bits}-$size.gguf
+        dest=$out/Qwen3.5-0.8B-xh2-w8a16${kv_bits:+-fa-p8-kv$kv_bits}-$size.gguf
         staging=$(mktemp -d "$out/pack.XXXXXX")
         test ! -e "$dest" || { echo "Already exists: $dest" >&2; exit 1; }
         prefill=$out/build/qwen3.5-0.8b_prefill.hmm

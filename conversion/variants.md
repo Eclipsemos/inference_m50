@@ -90,16 +90,17 @@ M50_CONTEXT=32768 bash conversion/qwen35.sh pack
 
 在 ModelZoo v1.5.0 的 `hmodel/xh2/xhmodel_merak/xh_llm/models/qwen3_5/` 下，`qwen3_5_llm_model.py` 将 `flash_attention` 传给模型，`_hybrid_gated_delta_net.py` 中的 `HybridGatedAttentionMixin` 用 `LLMCacheV2` 更新 K、V。导出阶段启用 FlashAttention 后，算子可分别接收 Q、K、V、S、P 的位宽。默认 0.8B 工作流未开启该导出选项，原模型使用 MatMul。编译阶段的 `M50_FLASH` 是另一个选项。
 
-实验在同一 W8A16 量化检查点上显式启用导出阶段的 FlashAttention，保持 Q、S、P 为 16 位，只改变 K、V，避免把算子切换的影响归入位宽差异。当前已在本地验证原厂 YAML、参数传递和已有 HMM 描述，尚未验证此混合精度组合能否导出、编译或在板端运行。
+实验在同一 W8A16 量化检查点上显式启用导出阶段的 FlashAttention，保持 Q、S 为 16 位、P 为 8 位，只改变 K、V。初试时导出器接受了 P 为 16 位的配置。检查转换镜像中的 `tcim/hmcc_converter/xh2_op_converter.py` 发现 XH2 前端只允许显式的 `p_bits=8`，因此将两组的 P 同时调为 8。原始 MatMul 版本与本实验存在算子和精度差异。
 
-在[转换镜像](README.md)中先试前四层。未设置 `M50_KV_BITS` 时保持原流程。显式指定 16 会启用 FlashAttention 对照组，分别写入 `fa-kv16/` 和 `fa-kv8/`，保留原有模型。
+在[转换镜像](README.md)中先试前四层。未设置 `M50_KV_BITS` 时保持原流程。显式指定 16 会启用 FlashAttention 对照组，分别写入 `fa-p8-kv16/` 和 `fa-p8-kv8/`，保留原有模型。下面先用 2048 做同长度对照，再编译 32K 实验组。
 
 ```bash
 set -e
 for bits in 16 8; do
     M50_KV_BITS=$bits bash conversion/qwen35.sh export-block
-    M50_KV_BITS=$bits M50_CONTEXT=32768 M50_PART=first-block bash conversion/qwen35.sh build
+    M50_KV_BITS=$bits M50_CONTEXT=2048 M50_PART=first-block bash conversion/qwen35.sh build
 done
+M50_KV_BITS=8 M50_CONTEXT=32768 M50_PART=first-block bash conversion/qwen35.sh build
 ```
 
 只有两张 HMM 中每个 KV 输入的类型、形状、字节步长、分块布局与预期一致，且共享状态匹配，才算通过图检查。若算子使缓存变为分页布局，需先确认运行时如何绑定。检查通过后再运行完整模型对照。
@@ -109,12 +110,49 @@ set -e
 for bits in 16 8; do
     M50_KV_BITS=$bits bash conversion/qwen35.sh export
     M50_KV_BITS=$bits bash conversion/qwen35.sh compare
-    M50_KV_BITS=$bits M50_CONTEXT=32768 bash conversion/qwen35.sh build
-    M50_KV_BITS=$bits M50_CONTEXT=32768 bash conversion/qwen35.sh pack
+done
+M50_KV_BITS=8 M50_CONTEXT=32768 bash conversion/qwen35.sh build
+M50_KV_BITS=8 M50_CONTEXT=32768 bash conversion/qwen35.sh pack
+```
+
+两组完整 HMONNX 均在 GPU 上通过 5 条 BF16 参考输出对照，包含停止标记的 43 个 token 全部一致。最长输入为 546 token。此对照覆盖导出阶段，仍需在 XH2 上复测编译图和长文。32K 的 INT16 前四层预填充图编译期间内存持续增加，给该容器设置 32 GiB 限额后编译失败。该次失败无法证明硬件不支持此组合。
+
+### 编译结果
+
+以下为 `readhmm --input --output --mem_usage` 实测静态分配，单位为 MiB。表中每行的两张图都通过了共享状态检查。显式 FlashAttention 将 K 与 V 均按 token 连续存放，INT8 时两者最后两维的步长均为 256、1。这里的 INT8 表示图输入的存储类型，编译中间表示标注为 G32E8。
+
+| 层数 | 上下文 | KV | 共享 KV 大小 | 预填充总量 | 解码总量 |
+|---|---|---|---:|---:|---:|
+| 4 | 2K | INT16 | 4 | 487.28 | 473.66 |
+| 4 | 2K | INT8 | 2 | 484.15 | 469.66 |
+| 4 | 32K | INT8 | 32 | 543.30 | 529.66 |
+| 24 | 32K | INT8 | 192 | 1175.24 | 1120.54 |
+
+相比原 32K MatMul 构建，完整模型 KV 减少 192 MiB。预填充工作区从 8.11 增至 37.56 MiB，解码工作区从 0.15 增至 32.02 MiB。单图总量分别减少约 162.48 和 160.16 MiB，不能将两者相加作为板端显存节省量。
+
+完整模型的 1046 项权重头与原 32K 构建逐项相同，1022 项共享。生成文件 `Qwen3.5-0.8B-xh2-w8a16-fa-p8-kv8-32k.gguf` 共 1680843264 字节，本次 SHA-256 为 `7e0b9e459bbd15c7330af78d439f4915f436453c510e091e3af88eecc84125ac`。
+
+前缀检查点按输入的字节步长识别 K 的布局。显式 FlashAttention 版本在提示未填满最后一个块时备份该块的 K 和 V。原有转置 K 布局仍只备份 V。主机模拟测试覆盖两种布局，板端回归测试需加载新 GGUF 后再运行。
+
+## 单卡矩阵乘法基准
+
+转换镜像 v1.5.0 的标准 ONNX `MatMulInteger` 探测返回 `NotImplementedError`。使用标准浮点 `MatMul` 编译出单卡双核 HMM，输入和输出均为 FP16。通过编译器的 `perf_info.json` 和 MLIR 检查张量引擎的两路操作数均为 8 位共享指数格式 G32E8，关闭稀疏计算。此测试只能测得该格式的有效吞吐，不能验证纯整数 INT8 峰值。
+
+在转换容器内运行以下命令，使用空的输出目录。已编译并校验 2048 和 4096 阶 HMM。额外尝试的 8192 阶任务运行 30 分钟后仍未生成目标算子中间表示，本次手动停止，未得到可测试的模型。
+
+```bash
+python conversion/build_matmul.py /hmdd/mm-g32e8 2048 4096
+```
+
+将同名的 HMM 和 JSON 放在板端同一目录，设置 `MM_DIR` 指向该目录。选择一张卡，按矩阵大小分别运行。
+
+```bash
+for n in 2048 4096; do
+    "$py" inference/bench_matmul.py "$MM_DIR/matmul_$n.hmm" --device 0
 done
 ```
 
-复用 32K 板端测试和显存采样，分别比较两组的实际 KV 字节数、参考输出、长文检索与速度。成功缩小 KV 需要以实际张量占用为准，不能仅凭导出参数判断。
+脚本校验哈希，生成两个独立的方阵，元素从 −1、0、1 中均匀抽样。10 次预热后检查结果是否有限，并在 32×32 的采样网格上核对 FP32 参考值。计时 50 次同步执行，包含卡上数据转换和同步开销，排除主机输入上传、输出下载与校验。乘加按两次操作计，`effective_tops = 2 × n³ / 中位耗时（纳秒） / 1000`。
 
 ## 前四层实验
 

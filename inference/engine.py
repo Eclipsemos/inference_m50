@@ -21,7 +21,7 @@ class Checkpoint:
     ids: list
     logits: np.ndarray
     states: list
-    value_blocks: list
+    cache_blocks: list
 
 
 class QwenEngine:
@@ -81,12 +81,17 @@ class QwenEngine:
 
             self.vision = Vision(projector, self.devices, width)
         self.states = {}
-        self.values = []
+        self.row_caches = []
         for name in kv:
             tensor = self.prefill.get_dev_input(name)
             self.decode.set_dev_input(name, tensor)
-            if "_vcache_input" in name:
-                self.values.append(tensor)
+            # Explicit FlashAttention stores K in the same row layout as V.
+            # The original transposed K has no contiguous token rows.
+            if "_vcache_input" in name or (
+                "_kcache_input" in name
+                and tensor.info.stride[2] > tensor.info.stride[3]
+            ):
+                self.row_caches.append(tensor)
         outputs = {
             self.prefill.get_output_name(i)
             for i in range(self.prefill.get_num_outputs())
@@ -137,11 +142,10 @@ class QwenEngine:
         module.run(sync=True)
 
     def _save(self, ids, logits):
-        # The XH2 decoder rewrites packed V rows inside the last incomplete
-        # block. Restoring only the recurrent states changes subsequent logits.
+        # Protect packed rows in the incomplete block from subsequent decoding.
         blocks = []
         if len(ids) % self.chunk:
-            for tensor in self.values:
+            for tensor in self.row_caches:
                 info = tensor.info
                 size = self.chunk * info.stride[2]
                 for head in range(info.shape[1]):
@@ -165,7 +169,7 @@ class QwenEngine:
         if start:
             checkpoint = self.checkpoints[start]
             logits = checkpoint.logits
-            for tensor, offset, data in checkpoint.value_blocks:
+            for tensor, offset, data in checkpoint.cache_blocks:
                 tensor.buffer().copy_from_host(data, offset)
             for saved, state in zip(checkpoint.states, self.states.values()):
                 saved.copy_to(state)

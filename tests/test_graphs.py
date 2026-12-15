@@ -74,7 +74,7 @@ class WorkflowChecks(unittest.TestCase):
         attention = trial["export"]["model"]["flash_attention"]
         self.assertEqual(
             attention,
-            dict(enable=True, q_bits=16, k_bits=8, v_bits=8, s_bits=16, p_bits=16),
+            dict(enable=True, q_bits=16, k_bits=8, v_bits=8, s_bits=16, p_bits=8),
         )
         attention.update(k_bits=16, v_bits=16)
         self.assertEqual(trial, control)
@@ -108,6 +108,19 @@ class GraphChecks(unittest.TestCase):
         prefill["input"][1]["block_layout"] = [1, 1, 256, 1]
         with self.assertRaisesRegex(ValueError, "kcache_input layout"):
             check_kv(prefill, 32768, 6, 16)
+
+    def test_token_major_flash_keys(self):
+        pair = [graph(phase) for phase in ("prefill", "decode")]
+        for g in pair:
+            for i in range(1, 13, 2):
+                for key in ("stride", "block_layout"):
+                    g["input"][i][key] = g["input"][i + 1][key].copy()
+        self.assertEqual(check_pair(*pair, 32768, 6), 384 << 20)
+        with self.assertRaisesRegex(ValueError, "kcache_input"):
+            check_pair(pair[0], graph("decode"), 32768, 6)
+        pair[1]["input"][1] = graph("decode")["input"][1]
+        with self.assertRaisesRegex(ValueError, "uniform K layout"):
+            check_pair(*pair, 32768, 6)
 
     def test_context_variants(self):
         for ctx in (32768, 262144):

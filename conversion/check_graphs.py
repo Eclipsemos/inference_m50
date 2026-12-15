@@ -22,6 +22,7 @@ def check_kv(graph, context, blocks, bits):
         for kind in ("k", "v")
     }
     seen = set()
+    key_layouts = set()
     for index, t in enumerate(graph["input"]):
         name = t["name"]
         if not name.endswith(("_kcache_input", "_vcache_input")):
@@ -31,8 +32,9 @@ def check_kv(graph, context, blocks, bits):
         seen.add(name)
         expect(name, t["shape"], [1, 2, context, 256])
         expect(name, t["dtype"], f"INT{bits}")
-        # K advances one element per token. V advances an entire head row.
-        if name.endswith("_kcache_input"):
+        # MatMul exports transpose K. Explicit FlashAttention may store
+        # K in token-major order like V. Both require matching strides.
+        if name.endswith("_kcache_input") and t["stride"][2] == width:
             tail = [width, context * width]
             block = [256 // width, 1]
         else:
@@ -40,9 +42,12 @@ def check_kv(graph, context, blocks, bits):
             block = [1, 256 // width]
         expect(f"{name} stride", t["stride"], [size, size // 2, *tail])
         expect(f"{name} layout", t["block_layout"], [1, 1, *block])
+        if name.endswith("_kcache_input"):
+            key_layouts.add(tuple(tail))
         if "mem_usage" in graph:
             expect(f"{name} bytes", graph["mem_usage"]["inout"][index], size)
     expect("KV inputs", seen, expected)
+    expect("uniform K layout", len(key_layouts), 1)
     return size * len(seen)
 
 
