@@ -5,11 +5,17 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
+import shutil
 import time
 
 import requests
 
-from autoround import Checkpoint
+if __package__:
+    from .autoround import Checkpoint
+    from .moe_block import selection
+else:
+    from autoround import Checkpoint
+    from moe_block import selection
 
 
 def read_range(url, start, size):
@@ -45,7 +51,23 @@ def request_range(url, start, size):
         return bytes(data)
 
 
-def fetch(directory, output, linears):
+def block_ranges(checkpoint, max_size=8 << 20):
+    shards = {}
+    for _, shard, start, size in selection(checkpoint):
+        shards.setdefault(shard, []).append((start, start + size))
+    for shard, spans in shards.items():
+        merged = []
+        for start, end in sorted(spans):
+            if merged and start <= merged[-1][1] + 32768:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        for start, end in merged:
+            for pos in range(start, end, max_size):
+                yield shard, pos, min(max_size, end - pos)
+
+
+def fetch(directory, output, linears, block=False):
     meta = json.loads((directory / "metadata.json").read_text(encoding="utf-8-sig"))
     repo, revision = meta["id"], meta["sha"]
     if not re.fullmatch(r"(Intel|Qwen)/[\w.-]+", repo) or not re.fullmatch(
@@ -98,6 +120,22 @@ def fetch(directory, output, linears):
         list(pool.map(tensor, keys))
         for name in linears:
             checkpoint.layers[name].unpack(checkpoint.packed(name))
+        if block:
+            if not checkpoint.layers:
+                raise ValueError("The block export requires a quantized checkpoint")
+            for name in ("config.json", "model.safetensors.index.json"):
+                if directory.resolve() != output.resolve():
+                    shutil.copyfile(directory / name, output / name)
+            dest = output / "block0"
+            dest.mkdir(exist_ok=True)
+
+            def slice_range(task):
+                shard, pos, size = task
+                file = dest / f"{shard}.{pos}.{size}.slice"
+                if not file.exists() or file.stat().st_size != size:
+                    file.write_bytes(read_range(base + shard, pos, size))
+
+            list(pool.map(slice_range, block_ranges(checkpoint)))
     print(repo, revision, len(shards), "headers,", len(keys), "sample tensors")
 
 
@@ -106,5 +144,8 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--linear", action="append", default=[])
+    parser.add_argument(
+        "--block", action="store_true", help="fetch the first MoE block"
+    )
     args = parser.parse_args()
-    fetch(args.directory, args.output, args.linear)
+    fetch(args.directory, args.output, args.linear, args.block)

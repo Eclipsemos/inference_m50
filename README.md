@@ -10,6 +10,8 @@
 
 [Qwen3-30B-A3B 兼容性复检](conversion/autoround.md)记录了 BF16 和两份 Intel AutoRound 的分片校验、单层权重导入及与后摩 GPTQ 转换函数的数值对照。
 
+[Qwen3-30B-A3B 性能对照](conversion/moe_block.md)列出后摩单卡实测、两份 Intel 权重的单层编译和仿真结果，以及复测整模型的条件。
+
 ## 在 XH2 主机运行
 
 实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2 驱动及 TCIM Runtime 1.5.0、Python 3.10、NumPy 2.2.6 和 tokenizers 0.22.2。请先安装厂商驱动和带 `tcim_lite` 的 Python 运行时，并准备以下后摩模型文件。
