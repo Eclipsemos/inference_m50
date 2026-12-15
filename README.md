@@ -4,7 +4,7 @@
 
 每张卡常驻一个独立模型实例，每次处理一个请求。双卡模式可并行回答两条请求。35B 双芯模型的互连要求与实测结果见[后摩推理引擎分析](houmo-xh2-openness.md)。
 
-从原始权重开始构建文本模型，请参考 [M2 量化、编译和封装流程](conversion/README.md)。[显存分析与编译实验](conversion/variants.md)记录了 256K 模型的分阶段占用、32K 构建和 Batch 2 的测试结果。
+从原始权重开始构建文本模型，请参考 [M2 量化、编译和封装流程](conversion/README.md)。自编译 32K 模型建议使用默认 INT16 KV。显式 FlashAttention 的 INT8 KV 实验版未通过长文检索。详见[显存分析、板端验收与单卡矩阵基准](conversion/variants.md)。
 
 ## 在 XH2 主机运行
 
