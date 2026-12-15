@@ -1,0 +1,20 @@
+{"messages":[{"role":"user","content":"只写数字。43 减去 18 再乘 6，结果是多少？"}],"reference":"150"}
+{"messages":[{"role":"user","content":"只写最简分数，计算 1/6 + 1/4。"}],"reference":"5/12"}
+{"messages":[{"role":"user","content":"只回答是或否。所有甲都是乙，所有乙都是丙，那么所有丙都是甲吗？"}],"reference":"否"}
+{"messages":[{"role":"user","content":"把 2024 年 2 月 28 日的下一天用 YYYY-MM-DD 写出，只给日期。"}],"reference":"2024-02-29"}
+{"messages":[{"role":"user","content":"按出现顺序提取两个产品代码，用英文逗号连接，不加空格。原文为「上周 A42 到货，今天 B73 退货」。"}],"reference":"A42,B73"}
+{"messages":[{"role":"user","content":"把“金木水火土”逆序写出，不加任何符号。"}],"reference":"土火水木金"}
+{"messages":[{"role":"user","content":"将姓名小林、年龄26转为紧凑 JSON，键依次为 name 和 age，不要代码块。"}],"reference":"{\"name\":\"小林\",\"age\":26}"}
+{"messages":[{"role":"user","content":"请将下面的英文翻译成中文，只输出译文。The train will arrive at the station at nine tomorrow morning."}],"reference":"火车将于明天上午九点到达车站。"}
+{"messages":[{"role":"user","content":"Complete the sequence and reply with only the missing number. 3, 6, 12, 24, ?"}],"reference":"48"}
+{"messages":[{"role":"user","content":"Give the chemical formula for carbon dioxide, using plain ASCII and nothing else."}],"reference":"CO2"}
+{"messages":[{"role":"user","content":"What does Python print for print([x*x for x in range(5) if x%2])? Output only the list."}],"reference":"[1, 9]"}
+{"messages":[{"role":"user","content":"Write the single Python expression that sorts the list items in descending order without mutating it. No code fences."}],"reference":"sorted(items, reverse=True)"}
+{"messages":[{"role":"user","content":"只返回下面 Python 代码打印的字符串。print('shanghai'[1:6:2])"}],"reference":"hnh"}
+{"messages":[{"role":"user","content":"请用一句话说明二分查找的前提条件与时间复杂度。"}],"reference":"二分查找要求数据有序，时间复杂度为 O(log n)。"}
+{"messages":[{"role":"user","content":"用一句中文解释 HTTP 状态码 404 的含义。"}],"reference":"HTTP 状态码 404 表示服务器找不到请求的资源。"}
+{"messages":[{"role":"user","content":"简述植物光合作用的原料和产物，限一句话。"}],"reference":"植物利用光能，将二氧化碳和水转化为有机物，并释放氧气。"}
+{"messages":[{"role":"user","content":"请用一句话解释为什么月球表面看起来会发光。"}],"reference":"月球本身不发光，我们看到的是它表面反射的太阳光。"}
+{"messages":[{"role":"user","content":"In one sentence, explain what a database transaction is."}],"reference":"A database transaction is a group of operations that either all succeed or all fail together."}
+{"messages":[{"role":"user","content":"Explain in one sentence why ice floats on water."}],"reference":"Ice floats on water because it is less dense than liquid water."}
+{"messages":[{"role":"user","content":"用一句话概括。仓库周一入库 32 台，周二发出 19 台，此前没有库存。"}],"reference":"仓库目前还剩 13 台。"}

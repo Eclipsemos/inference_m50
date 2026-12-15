@@ -1,0 +1,208 @@
+{
+  "model": "Intel-Instruct-2507-M50-adapted-16384-b4.gguf",
+  "runs": [
+    {
+      "prefill_ms": 207.033,
+      "prefill_tokens_s": 140.07428767394572,
+      "decode_tokens_s": 9.91773394655922,
+      "tpot_ms": 100.829484375,
+      "total_s": 26.019381000000003,
+      "e2e_tokens_s": 9.838819762852928,
+      "wall_ms": 26107.26285399869,
+      "text_sha256": "7637f954439db9ea9f26bae7d6615fa892bd94d1036e597321668bdff8ed553e"
+    },
+    {
+      "prefill_ms": 205.018,
+      "prefill_tokens_s": 141.45099454682028,
+      "decode_tokens_s": 9.97368039247679,
+      "tpot_ms": 100.263890625,
+      "total_s": 25.872574,
+      "e2e_tokens_s": 9.894647513618088,
+      "wall_ms": 25947.52253900515,
+      "text_sha256": "7637f954439db9ea9f26bae7d6615fa892bd94d1036e597321668bdff8ed553e"
+    },
+    {
+      "prefill_ms": 204.949,
+      "prefill_tokens_s": 141.4986167290399,
+      "decode_tokens_s": 10.067317319482383,
+      "tpot_ms": 99.331328125,
+      "total_s": 25.633769,
+      "e2e_tokens_s": 9.98682636174181,
+      "wall_ms": 25690.239944000496,
+      "text_sha256": "7637f954439db9ea9f26bae7d6615fa892bd94d1036e597321668bdff8ed553e"
+    },
+    {
+      "prefill_ms": 201.884,
+      "prefill_tokens_s": 143.64684670404787,
+      "decode_tokens_s": 10.156121405799215,
+      "tpot_ms": 98.46278515625,
+      "total_s": 25.408357,
+      "e2e_tokens_s": 10.07542518392669,
+      "wall_ms": 25472.431610978674,
+      "text_sha256": "7637f954439db9ea9f26bae7d6615fa892bd94d1036e597321668bdff8ed553e"
+    },
+    {
+      "prefill_ms": 200.622,
+      "prefill_tokens_s": 144.55044810638913,
+      "decode_tokens_s": 10.26393385151231,
+      "tpot_ms": 97.42853125,
+      "total_s": 25.142326,
+      "e2e_tokens_s": 10.182033277271163,
+      "wall_ms": 25194.01230898802,
+      "text_sha256": "7637f954439db9ea9f26bae7d6615fa892bd94d1036e597321668bdff8ed553e"
+    }
+  ],
+  "median": {
+    "prefill_ms": 204.949,
+    "prefill_tokens_s": 141.4986167290399,
+    "decode_tokens_s": 10.067317319482383,
+    "tpot_ms": 99.331328125,
+    "total_s": 25.633769,
+    "e2e_tokens_s": 9.98682636174181,
+    "wall_ms": 25690.239944000496
+  },
+  "retrieval": {
+    "model": "Intel-Instruct-2507-M50-adapted-16384-b4.gguf",
+    "runs": [
+      {
+        "expected": "785143",
+        "actual": "785143",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 995,
+        "prompt_ms": 1075.699,
+        "predicted_n": 7,
+        "predicted_ms": 596.926
+      },
+      {
+        "expected": "136295",
+        "actual": "136295",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 995,
+        "prompt_ms": 1076.404,
+        "predicted_n": 7,
+        "predicted_ms": 590.975
+      },
+      {
+        "expected": "592867",
+        "actual": "592867",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 995,
+        "prompt_ms": 1079.659,
+        "predicted_n": 7,
+        "predicted_ms": 574.115
+      },
+      {
+        "expected": "785143",
+        "actual": "785143",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 3947,
+        "prompt_ms": 4451.211,
+        "predicted_n": 7,
+        "predicted_ms": 621.147
+      },
+      {
+        "expected": "136295",
+        "actual": "136295",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 3947,
+        "prompt_ms": 4453.995,
+        "predicted_n": 7,
+        "predicted_ms": 571.601
+      },
+      {
+        "expected": "592867",
+        "actual": "592867",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 3947,
+        "prompt_ms": 4449.725,
+        "predicted_n": 7,
+        "predicted_ms": 649.389
+      },
+      {
+        "expected": "785143",
+        "actual": "785143",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 15323,
+        "prompt_ms": 22277.689,
+        "predicted_n": 7,
+        "predicted_ms": 700.065
+      },
+      {
+        "expected": "136295",
+        "actual": "136295",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 15323,
+        "prompt_ms": 22270.184,
+        "predicted_n": 7,
+        "predicted_ms": 692.136
+      },
+      {
+        "expected": "592867",
+        "actual": "592867",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 15323,
+        "prompt_ms": 22280.648,
+        "predicted_n": 7,
+        "predicted_ms": 651.633
+      }
+    ],
+    "median_prompt_ms": {
+      "995": 1076.404,
+      "3947": 4451.211,
+      "15323": 22277.689
+    }
+  },
+  "template": {
+    "template": {
+      "prompt": "<|im_start|>user\n请用中文分点介绍卫星通信的基本原理、典型应用和主要限制，约五百字。<|im_end|>\n<|im_start|>assistant\n"
+    },
+    "ids": [
+      151644,
+      872,
+      198,
+      14880,
+      11622,
+      104811,
+      17177,
+      27442,
+      100157,
+      105635,
+      104516,
+      105166,
+      105318,
+      5373,
+      101460,
+      99892,
+      33108,
+      99558,
+      104108,
+      3837,
+      94237,
+      110923,
+      18600,
+      1773,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+    ]
+  },
+  "device0": {
+    "samples": 88,
+    "before_mib": 22274.3,
+    "min_free_mib": 2692.01,
+    "after_mib": 22274.3,
+    "additional_gib": 19.12333,
+    "mean_power_w": 8.4995
+  }
+}

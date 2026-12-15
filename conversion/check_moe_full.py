@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import onnx
 
-from moe_full import Checkpoint, half, projection, quantize8
+from moe_full import Checkpoint, half, projection, quantize4, quantize8
 
 
 def region(tensor, path):
@@ -24,7 +24,7 @@ def region(tensor, path):
     return offset, n
 
 
-def check_graph(path, source, check_payload):
+def check_graph(path, source, check_payload, head_bits):
     onnx.checker.check_model(str(path))
     m = onnx.load(path, load_external_data=False)
     g = m.graph
@@ -72,12 +72,23 @@ def check_graph(path, source, check_payload):
             for key in n.input:
                 if key.endswith("qweight"):
                     bits = a["hmfp_weight_man_bit"]
-                    if bits != (4 if "expert_" in key else 8):
+                    expected = 4 if "expert_" in key else 8
+                    if key == "lm_head.qweight":
+                        expected = head_bits
+                    if bits != expected:
                         raise ValueError(key)
                     widths[key] = bits
     if len(widths) != 385:
         raise ValueError("Missing or duplicate quantized matrices")
     if check_payload:
+        gamma = half(source.read("model.norm.weight"))
+        head = half(source.read("lm_head.weight"))
+        for start in range(0, len(head), 4096):
+            sl = slice(start, start + 4096)
+            q, s = quantize4(head[sl], gamma) if head_bits == 4 else quantize8(head[sl])
+            np.testing.assert_array_equal(q, read("lm_head.qweight")[:, :, sl])
+            np.testing.assert_array_equal(s, read("lm_head.scale_or_exp")[:, :, sl])
+        del head
         for i in range(48):
             p = f"model.layers.{i}."
             q, s = quantize8(half(source.read(p + "mlp.gate.weight")))
@@ -109,8 +120,10 @@ def check_graph(path, source, check_payload):
 
 def check(directory, source):
     meta = json.loads((directory / "meta.json").read_text())
-    a = check_graph(directory / meta["decode_onnx"], source, True)
-    b = check_graph(directory / meta["prefill_onnx"], source, False)
+    scheme = meta["quant_scheme"]["nodes"]["lm_head"]
+    head_bits = {"w4a8h0_ssfp": 4, "w8a8h0_ssfp": 8}[scheme]
+    a = check_graph(directory / meta["decode_onnx"], source, True, head_bits)
+    b = check_graph(directory / meta["prefill_onnx"], source, False, head_bits)
     if a != b:
         raise ValueError("Different shared weights")
     print("Verified 48 gates, 48 expert projections and 48 attention projections")

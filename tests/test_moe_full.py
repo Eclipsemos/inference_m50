@@ -8,6 +8,7 @@ import unittest
 import numpy as np
 
 from conversion.build_moe_full import verify
+from conversion.astra_head import quantize4
 from conversion.link_moe_full import options
 from conversion.check_moe_router import attention, routing
 from conversion.moe_full import expand, half, name_at, quantize8, write_tensor
@@ -19,6 +20,22 @@ except ImportError:
 
 
 class WeightTests(unittest.TestCase):
+    def test_head4_groups(self):
+        w = np.random.default_rng(3).normal(size=(17, 128)).astype("f2")
+        w[0] = 0
+        gamma = np.linspace(0.1, 1.0, 128, dtype="f2")
+        q, s = quantize4(w, gamma, chunk=7)
+        self.assertEqual(q.shape, (2, 64, 17))
+        self.assertEqual(s.shape, (2, 1, 17))
+        self.assertTrue(np.all((q >= -8) & (q <= 7)))
+        self.assertTrue(np.all(np.isfinite(s) & (s > 0)))
+        self.assertTrue(np.all(q[:, :, 0] == 0))
+        q2, s2 = quantize4(w, gamma)
+        np.testing.assert_array_equal(q2, q)
+        np.testing.assert_array_equal(s2, s)
+        with self.assertRaises(ValueError):
+            quantize4(w, np.zeros_like(gamma))
+
     def test_linker_options_match_phase(self):
         opts = "{'target': 'xh2', 'output_name': 'decode'}"
         log = f'Running 1/1 command:  hmcc-link --model-build-option="{opts}" --model-kernel decode'
@@ -110,9 +127,30 @@ class WeightTests(unittest.TestCase):
                 )
         result = dict(info=info, input=inputs, output=[dict(shape=[1, 1, 151936])])
         verify(result, "decode", 16384)
+        with self.assertRaises(ValueError):
+            verify(result, "decode", 16384, batch=4)
+        inputs[0]["shape"] = [1, 256, 2048]
+        info["custom_msg"] = json.dumps(
+            dict(ndevice=1, llm_batch=1, context_length=16384, is_prefill=True)
+        )
+        verify(result, "prefill", 16384, batch=4)
+        info["custom_msg"] = json.dumps(
+            dict(ndevice=1, llm_batch=4, context_length=16384, is_prefill=False)
+        )
+        inputs[0]["shape"] = [4, 1, 2048]
+        result["output"][0]["shape"] = [4, 1, 151936]
+        for lane in range(1, 4):
+            inputs.extend(
+                dict(p, name=f"{p['name']}_batch{lane}") for p in inputs[1:99]
+            )
+        verify(result, "decode", 16384, batch=4)
+        inputs[-1]["dtype"] = "INT16"
+        with self.assertRaises(ValueError):
+            verify(result, "decode", 16384, batch=4)
+        inputs[-1]["dtype"] = "INT8"
         inputs[-1]["name"] = inputs[-2]["name"]
         with self.assertRaises(ValueError):
-            verify(result, "decode", 16384)
+            verify(result, "decode", 16384, batch=4)
 
 
 @unittest.skipUnless(onnx, "Requires ONNX")
@@ -157,8 +195,10 @@ class GraphTests(unittest.TestCase):
         m = h.make_model(
             h.make_graph(nodes, "test", list(map(value, names)), [value("logits")])
         )
-        expand(m, 48, 151936)
+        m.graph.node[-1].attribute.append(h.make_attribute("hmfp_weight_man_bit", 8))
+        expand(m, 48, 151936, head_bits=4)
         g = m.graph
+        self.assertEqual(g.node[-1].attribute[0].i, 4)
         self.assertEqual(len(g.input), 99)
         self.assertEqual(g.node[-2].input[0], "l47_res")
         self.assertEqual(g.node[4].input[0], "l0_res")

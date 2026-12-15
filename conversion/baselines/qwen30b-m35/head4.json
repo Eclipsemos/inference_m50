@@ -1,0 +1,208 @@
+{
+  "model": "Astra-v2-head4-16384.gguf",
+  "runs": [
+    {
+      "prefill_ms": 199.139,
+      "prefill_tokens_s": 145.62692390742143,
+      "decode_tokens_s": 20.19957655059564,
+      "tpot_ms": 49.50598828125,
+      "total_s": 12.872671999999998,
+      "e2e_tokens_s": 19.887091040616898,
+      "wall_ms": 12932.484348013531,
+      "text_sha256": "e9b5f021dd4d021ddddc8e2302db3a4a6597d51fc622102f2137dc3cbf25df31"
+    },
+    {
+      "prefill_ms": 199.414,
+      "prefill_tokens_s": 145.42609846851275,
+      "decode_tokens_s": 20.433070957271017,
+      "tpot_ms": 48.94026953125,
+      "total_s": 12.728123000000002,
+      "e2e_tokens_s": 20.112942026094498,
+      "wall_ms": 12787.141280976357,
+      "text_sha256": "e9b5f021dd4d021ddddc8e2302db3a4a6597d51fc622102f2137dc3cbf25df31"
+    },
+    {
+      "prefill_ms": 199.279,
+      "prefill_tokens_s": 145.5246162415508,
+      "decode_tokens_s": 20.43404628199734,
+      "tpot_ms": 48.93793359375,
+      "total_s": 12.727390000000002,
+      "e2e_tokens_s": 20.11410037721795,
+      "wall_ms": 12781.56265799771,
+      "text_sha256": "e9b5f021dd4d021ddddc8e2302db3a4a6597d51fc622102f2137dc3cbf25df31"
+    },
+    {
+      "prefill_ms": 205.986,
+      "prefill_tokens_s": 140.78626702785627,
+      "decode_tokens_s": 20.611020132780055,
+      "tpot_ms": 48.517734375,
+      "total_s": 12.626526000000002,
+      "e2e_tokens_s": 20.274777084369838,
+      "wall_ms": 12707.486611005152,
+      "text_sha256": "e9b5f021dd4d021ddddc8e2302db3a4a6597d51fc622102f2137dc3cbf25df31"
+    },
+    {
+      "prefill_ms": 205.564,
+      "prefill_tokens_s": 141.07528555583664,
+      "decode_tokens_s": 20.748093586545444,
+      "tpot_ms": 48.19719921875,
+      "total_s": 12.544047,
+      "e2e_tokens_s": 20.40808680005743,
+      "wall_ms": 12596.44021501299,
+      "text_sha256": "e9b5f021dd4d021ddddc8e2302db3a4a6597d51fc622102f2137dc3cbf25df31"
+    }
+  ],
+  "median": {
+    "prefill_ms": 199.414,
+    "prefill_tokens_s": 145.42609846851275,
+    "decode_tokens_s": 20.43404628199734,
+    "tpot_ms": 48.93793359375,
+    "total_s": 12.727390000000002,
+    "e2e_tokens_s": 20.11410037721795,
+    "wall_ms": 12781.56265799771
+  },
+  "retrieval": {
+    "model": "Astra-v2-head4-16384.gguf",
+    "runs": [
+      {
+        "expected": "785143",
+        "actual": "785143",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 995,
+        "prompt_ms": 1081.954,
+        "predicted_n": 7,
+        "predicted_ms": 272.13
+      },
+      {
+        "expected": "136295",
+        "actual": "136295",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 995,
+        "prompt_ms": 1083.451,
+        "predicted_n": 7,
+        "predicted_ms": 271.555
+      },
+      {
+        "expected": "592867",
+        "actual": "592867",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 995,
+        "prompt_ms": 1076.761,
+        "predicted_n": 7,
+        "predicted_ms": 270.694
+      },
+      {
+        "expected": "785143",
+        "actual": "785143",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 3947,
+        "prompt_ms": 4465.727,
+        "predicted_n": 7,
+        "predicted_ms": 343.124
+      },
+      {
+        "expected": "136295",
+        "actual": "136295",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 3947,
+        "prompt_ms": 4466.314,
+        "predicted_n": 7,
+        "predicted_ms": 330.237
+      },
+      {
+        "expected": "592867",
+        "actual": "592867",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 3947,
+        "prompt_ms": 4461.204,
+        "predicted_n": 7,
+        "predicted_ms": 321.287
+      },
+      {
+        "expected": "785143",
+        "actual": "785143",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 15323,
+        "prompt_ms": 22394.221,
+        "predicted_n": 7,
+        "predicted_ms": 363.897
+      },
+      {
+        "expected": "136295",
+        "actual": "136295",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 15323,
+        "prompt_ms": 22327.991,
+        "predicted_n": 7,
+        "predicted_ms": 374.938
+      },
+      {
+        "expected": "592867",
+        "actual": "592867",
+        "correct": true,
+        "finish": "stop",
+        "prompt_n": 15323,
+        "prompt_ms": 22354.748,
+        "predicted_n": 7,
+        "predicted_ms": 369.277
+      }
+    ],
+    "median_prompt_ms": {
+      "995": 1081.954,
+      "3947": 4465.727,
+      "15323": 22354.748
+    }
+  },
+  "template": {
+    "template": {
+      "prompt": "<|im_start|>user\n请用中文分点介绍卫星通信的基本原理、典型应用和主要限制，约五百字。<|im_end|>\n<|im_start|>assistant\n"
+    },
+    "ids": [
+      151644,
+      872,
+      198,
+      14880,
+      11622,
+      104811,
+      17177,
+      27442,
+      100157,
+      105635,
+      104516,
+      105166,
+      105318,
+      5373,
+      101460,
+      99892,
+      33108,
+      99558,
+      104108,
+      3837,
+      94237,
+      110923,
+      18600,
+      1773,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+    ]
+  },
+  "device0": {
+    "samples": 44,
+    "before_mib": 22274.3,
+    "min_free_mib": 5082.34,
+    "after_mib": 22274.3,
+    "additional_gib": 16.78902,
+    "mean_power_w": 8.4857
+  }
+}

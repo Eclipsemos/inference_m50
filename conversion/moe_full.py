@@ -12,9 +12,11 @@ import shutil
 import numpy as np
 
 if __package__:
+    from .astra_head import quantize4
     from .autoround import Checkpoint
     from .moe_block import PREFIX, positive_scale
 else:
+    from astra_head import quantize4
     from autoround import Checkpoint
     from moe_block import PREFIX, positive_scale
 
@@ -129,7 +131,7 @@ def name_at(name, i):
     )
 
 
-def expand(model, layers, vocab):
+def expand(model, layers, vocab, head_bits=8):
     """Repeat only the residual block. Keep rotary inputs and final head shared."""
     import onnx
 
@@ -197,6 +199,8 @@ def expand(model, layers, vocab):
         n.input[:] = [f"l{layers - 1}_" + last if v == last else v for v in n.input]
         if n.op_type == "Linear" and n.input[1] == "lm_head.qweight":
             for a in n.attribute:
+                if a.name == "hmfp_weight_man_bit":
+                    a.i = head_bits
                 if a.name == "out_features":
                     a.i = vocab
                 if a.name == "mode":
@@ -279,9 +283,19 @@ def save_embedding(source, output, vocab=151936):
     torch.save({"weight": torch.from_numpy(embedding)}, output / "token_embedding.pt")
 
 
-def export(source, template, output, layers=48, vocab=151936, defer_embedding=False):
+def export(
+    source,
+    template,
+    output,
+    layers=48,
+    vocab=151936,
+    defer_embedding=False,
+    head_bits=8,
+):
     import onnx
 
+    if head_bits not in (4, 8):
+        raise ValueError("Expected W4 or W8 output head")
     output.mkdir(parents=True)
     original = json.loads((source.directory / "config.json").read_text())
     config = dict(original)
@@ -308,7 +322,7 @@ def export(source, template, output, layers=48, vocab=151936, defer_embedding=Fa
     meta = json.loads((template / "meta.json").read_text())
     meta.update(hf_model_path=str(hf.resolve()), model_name=output.name)
     meta["kv_cache"]["num_decoder_layers"] = layers
-    nodes = {"lm_head": "w8a8h0_ssfp"}
+    nodes = {"lm_head": f"w{head_bits}a8h0_ssfp"}
     stats = []
     weightpath = output / "weights.data"
     with weightpath.open("xb") as f:
@@ -325,7 +339,12 @@ def export(source, template, output, layers=48, vocab=151936, defer_embedding=Fa
                 nodes[f"model.layers.{i}." + key] = "w8a8h0_ssfp"
         key = "model.norm.norm.get_weight"
         tensors[key] = write_tensor(f, key, half(source.read("model.norm.weight")))
-        q, s = quantize8(half(source.read("lm_head.weight")[:vocab]))
+        head = half(source.read("lm_head.weight")[:vocab])
+        if head_bits == 4:
+            q, s = quantize4(head, half(source.read("model.norm.weight")))
+        else:
+            q, s = quantize8(head)
+        del head
         for name, array in (("lm_head.qweight", q), ("lm_head.scale_or_exp", s)):
             tensors[name] = write_tensor(f, name, array)
     del q, s, array
@@ -333,7 +352,7 @@ def export(source, template, output, layers=48, vocab=151936, defer_embedding=Fa
     for phase in ("decode", "prefill"):
         path = template / meta[phase + "_onnx"]
         model = onnx.load(path, load_external_data=False)
-        expand(model, layers, vocab)
+        expand(model, layers, vocab, head_bits)
         set_weights(model, layers, path, tensors)
         dest = output / "hmonnx" / phase / (phase + ".onnx")
         dest.parent.mkdir(parents=True)
@@ -343,7 +362,7 @@ def export(source, template, output, layers=48, vocab=151936, defer_embedding=Fa
         print(phase, len(model.graph.node), len(model.graph.input), flush=True)
         del model
     (output / "audit.json").write_text(
-        json.dumps(dict(revision=REV, layers=stats), indent=2)
+        json.dumps(dict(revision=REV, layers=stats, head_bits=head_bits), indent=2)
     )
     (output / "meta.json").write_text(json.dumps(meta, indent=2))
 
@@ -354,5 +373,12 @@ if __name__ == "__main__":
     parser.add_argument("template", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--layers", type=int, default=48, choices=range(1, 49))
+    parser.add_argument("--head-bits", type=int, default=8, choices=(4, 8))
     args = parser.parse_args()
-    export(verify_source(args.source), args.template, args.output, args.layers)
+    export(
+        verify_source(args.source),
+        args.template,
+        args.output,
+        args.layers,
+        head_bits=args.head_bits,
+    )

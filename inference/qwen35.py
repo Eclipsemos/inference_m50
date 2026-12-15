@@ -28,6 +28,11 @@ def parse_args():
         "--no-mtp", action="store_true", help="Disable draft proposals for Qwen3.6"
     )
     parser.add_argument("--no-cache", action="store_true", help="Disable prompt reuse")
+    parser.add_argument(
+        "--astra",
+        choices=("fast", "overlap"),
+        help="Opt into Astra decoding on the adapted Qwen3 MoE 16K b1 graph",
+    )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--serve", action="store_true")
     modes.add_argument("--chat", action="store_true")
@@ -131,7 +136,22 @@ def main():
     args.alias = args.alias or model.path.stem
     engines = []
     for device in args.devices:
-        engine = QwenEngine(model, device, mtp=not args.no_mtp, projector=args.mmproj)
+        if args.astra:
+            from astra import Astra
+
+            engine = Astra(
+                model,
+                device,
+                mode=args.astra,
+                mtp=not args.no_mtp,
+                projector=args.mmproj,
+            )
+            if not engine.supported:
+                raise ValueError("Astra requires the adapted Qwen3 MoE 16K b1 graph")
+        else:
+            engine = QwenEngine(
+                model, device, mtp=not args.no_mtp, projector=args.mmproj
+            )
         engines.append(engine)
         print(
             f"{engine.prefill.get_backend_name()} device={device} "

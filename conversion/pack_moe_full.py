@@ -10,14 +10,22 @@ import sys
 from build_moe_full import verify
 
 
-def pack(directory, tools, context):
+def pack(directory, tools, context, batch=1):
     from houmo_gguf import HoumoGGUF
     import numpy as np
     import torch
 
     root = directory / f"build-{context}"
     out = root / "pack"
-    model = root / f"Intel-Instruct-2507-M50-adapted-{context}.gguf"
+    suffix = "" if batch == 1 else f"-b{batch}"
+    scheme = json.loads((directory / "meta.json").read_text())["quant_scheme"]["nodes"][
+        "lm_head"
+    ]
+    prefix = {
+        "w4a8h0_ssfp": "Astra-v2-head4",
+        "w8a8h0_ssfp": "Intel-Instruct-2507-M50-adapted",
+    }[scheme]
+    model = root / f"{prefix}-{context}{suffix}.gguf"
     if model.exists():
         raise FileExistsError(model)
     files = {}
@@ -28,7 +36,7 @@ def pack(directory, tools, context):
                 ["readhmm", "--input", "--output", "--mem_usage", hmm]
             )
         )
-        verify(info, phase, context)
+        verify(info, phase, context, batch)
         files[phase] = hmm
     out.mkdir()
     for item in (directory / "hf_config").iterdir():
@@ -82,5 +90,6 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--tools", type=Path, default=Path("/hmdd/gguf-tools"))
     parser.add_argument("--context", type=int, default=16384)
+    parser.add_argument("--batch", type=int, choices=(1, 4), default=1)
     args = parser.parse_args()
-    pack(args.directory.resolve(), args.tools.resolve(), args.context)
+    pack(args.directory.resolve(), args.tools.resolve(), args.context, args.batch)

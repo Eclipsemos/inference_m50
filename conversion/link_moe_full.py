@@ -33,7 +33,7 @@ def options(log, name):
     raise ValueError("No matching linker options")
 
 
-def link(base, phase, context, log):
+def link(base, phase, context, log, batch=1):
     name = f"qwen3_30b_a3b_{phase}"
     directory = base / f"build-{context}" / phase
     work = directory / "tcim" / name
@@ -67,7 +67,7 @@ def link(base, phase, context, log):
     info = json.loads(
         subprocess.check_output(["readhmm", "--input", "--output", "--mem_usage", tmp])
     )
-    verify(info, phase, context)
+    verify(info, phase, context, batch)
     if target.exists():
         target.rename(target.with_suffix(".hmm.incomplete"))
     tmp.rename(target)
@@ -81,5 +81,6 @@ if __name__ == "__main__":
     parser.add_argument("phase", choices=["prefill", "decode"])
     parser.add_argument("log", type=Path)
     parser.add_argument("--context", default=16384, type=int)
+    parser.add_argument("--batch", type=int, choices=(1, 4), default=1)
     args = parser.parse_args()
-    link(args.directory.resolve(), args.phase, args.context, args.log)
+    link(args.directory.resolve(), args.phase, args.context, args.log, args.batch)

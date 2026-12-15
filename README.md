@@ -16,6 +16,8 @@
 
 [Qwen3-30B-A3B 单卡实测](conversion/moe_board.md)对照后摩官方 b4 包与 Intel Instruct 适配 b1 包。单请求 29 个输入、256 个输出 token，五轮解码中位数分别为 10.31 和 20.11 token/s。适配版预填充较慢。
 
+[M3.5 同权重批次对照与 Astra 实验](conversion/moe_batch.md)固定 Intel Instruct 适配权重和工具链，单请求 b1、b4 分别为 20.04 和 10.07 token/s。两者长文检索均为 9/9。项目 Python 引擎在 b1 上可选 `--astra fast`，六轮中位数由 19.50 提升到 21.76 token/s。
+
 ## 在 XH2 主机运行
 
 实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2 驱动及 TCIM Runtime 1.5.0、Python 3.10、NumPy 2.2.6 和 tokenizers 0.22.2。请先安装厂商驱动和带 `tcim_lite` 的 Python 运行时，并准备以下后摩模型文件。

@@ -1,0 +1,28 @@
+{
+  "post_frontend": {
+    "activations": {
+      "8-bit": {
+        "count": 577,
+        "size_bytes": 861145088
+      }
+    },
+    "weights": {
+      "4-bit": {
+        "count": 144,
+        "size_bytes": 14495514624
+      },
+      "8-bit": {
+        "count": 241,
+        "size_bytes": 1229717504
+      }
+    }
+  },
+  "pre_layout": {
+    "activations": {
+      "8-bit": {
+        "count": 244,
+        "size_bytes": 596736
+      }
+    }
+  }
+}
