@@ -167,6 +167,46 @@ M50_KV_BITS=8 M50_CONTEXT=32768 bash conversion/qwen35.sh pack
 "$py" inference/check_qwen35.py "$CUSTOM_GGUF" --reference reference.json --device 1 --retrieval
 ```
 
+### 2048 上下文的首个 token 对照
+
+在相同的 24 层 FlashAttention + P8 导出上，用两个 GPU 分别保存每条提示的输入 ID 和首个生成位置的原始 logits。5 组输入 ID 完全相同。每组 248320 个词表分数，KV16 与 KV8 的首选 token 全部一致，前 3 名的 ID 和顺序也都一致。按 23、25、20、17、546 token 的样例顺序，逐词表均方根误差分别为 0.1211、0.2602、0.0839、0.1008、0.0876。
+
+在转换容器内运行。`M50_FIRST_LOGITS` 指向一个尚不存在的 NPZ 文件。此模式只保存提示 ID 和首个位置的原始分数，保留原来的完整生成对照结果。
+
+```bash
+set -e
+for bits in 16 8; do
+    dir=/hmdd/exp08/fa-p8-kv$bits
+    M50_KV_BITS=$bits M50_FIRST_LOGITS="$dir/first.npz" bash conversion/qwen35.sh compare
+    M50_KV_BITS=$bits M50_CONTEXT=2048 bash conversion/qwen35.sh build
+    M50_KV_BITS=$bits M50_CONTEXT=2048 bash conversion/qwen35.sh pack
+done
+python inference/compare_logits.py /hmdd/exp08/fa-p8-kv{16,8}/first.npz
+```
+
+两组 24 层 HMM 均通过共享状态校验。以下为 `readhmm` 静态统计，单位为 MiB。
+
+| 缓存类型 | 共享 KV | 预填充总量 | 解码总量 | 预填充权重 | 解码权重 |
+|---|---:|---:|---:|---:|---:|
+| INT8 | 12 | 965.62 | 910.58 | 859.47 | 859.43 |
+| INT16 | 24 | 979.10 | 924.58 | 859.47 | 859.43 |
+
+两个 GGUF 已封装并验证。两份 `shared.json` 的 1046 项权重头完全相同，其中 1022 项共享。词嵌入形状均为 `[248320, 1024]`。分别加载内嵌分词器，核对了全部 5 组输入 ID 和参考输出解码。以下哈希标识本次板端待测文件，重新构建请使用对应的 SHA256SUMS。
+
+| 构建 | 字节 | SHA-256 |
+|---|---:|---|
+| fa-p8-kv8-2k | 1680713984 | `ecee2ab8aac73523a9411d3706e9f9345614962359509f96fc9a7005f14de309` |
+| fa-p8-kv16-2k | 1680735360 | `f5b706cbb56af6a38180fce1cdb16359e5f86276e67146a1016a0f748010f61c` |
+
+预填充和解码的 MLIR 中各有 12 处 `xh2.attention`，两组均为 Q16、S16、FlashAttention。KV8 的 `kv_length_tile_size` 为 1024，KV16 为 512。若观察到板端差异，还需考虑分块策略的影响。
+
+板端比对时，为每个 GGUF 指定对应位宽的 `first.npz`。脚本按存档中的 ID 预填充，禁用前缀缓存，报告两边首选 ID 是否一致、GPU 首选 ID 在板端的排名和分数、全词表均方根误差及最大绝对误差。首选 token 不一致时返回非零状态。
+
+```bash
+"$py" inference/compare_logits.py first.npz "$CUSTOM_GGUF" --device 0
+"$py" inference/check_qwen35.py "$CUSTOM_GGUF" --reference reference.json --device 0 --boundary
+```
+
 ## 单卡矩阵乘法基准
 
 转换镜像 v1.5.0 的标准 ONNX `MatMulInteger` 探测返回 `NotImplementedError`。使用标准浮点 `MatMul` 编译出单卡双核 HMM，输入和输出均为 FP16。通过编译器的 `perf_info.json` 和 MLIR 检查张量引擎的两路操作数均为 8 位共享指数格式 G32E8，关闭稀疏计算。此测试只能测得该格式的有效吞吐，不能验证纯整数 INT8 峰值。
@@ -196,7 +236,7 @@ done
 | 1 | 2048 | 11.03 / 14.20 / 10.89 | 1.5578 | 11.03 |
 | 1 | 4096 | 26.02 / 25.66 / 25.74 | 5.3391 | 25.74 |
 
-单卡 4096 阶 G32E8 同步执行实测约 26 TOPS。要验证标称的 160 TOPS，还需要能确认纯 INT8 运算路径、稀疏条件与计时范围的测试程序。这组数据不能用来估算 INT8 峰值利用率。
+单卡 4096 阶 G32E8 同步执行实测约 26 TOPS。这组数据不能用来估算 INT8 峰值利用率。另见[厂商卷积基准、同尺寸稠密对照与纯整数算子探测](computing_perf.md)。
 
 ## 前四层实验
 

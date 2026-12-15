@@ -188,7 +188,11 @@ PY
             fi
             cp "${meta[0]}" "$out/hmquant/"
         fi
-        python "$here/compare.py" "$out"
+        compare_args=()
+        if [[ -n "${M50_FIRST_LOGITS:-}" ]]; then
+            compare_args+=(--first-logits "$M50_FIRST_LOGITS")
+        fi
+        python "$here/compare.py" "$out" "${compare_args[@]}"
         ;;
     *)
         echo "Usage: bash qwen35.sh {reference|ptq|export|export-block|build|pack|compare}" >&2
