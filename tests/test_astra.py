@@ -17,7 +17,7 @@ with patch.dict(
     from inference import engine
 
     with patch.dict(sys.modules, engine=engine):
-        from inference.astra import Astra, greedy
+        from inference.astra import Astra, DirectIO, greedy
 
 
 class Module:
@@ -28,6 +28,29 @@ class Module:
 
     def get_input_info(self, name):
         return SimpleNamespace(shape=(1, 1, 4))
+
+    def get_dev_input(self, key):
+        shape, dtype = {
+            "input_1": ((1, 1, 4), np.float16),
+            "valid_length": ((1,), np.int32),
+        }[key]
+        return SimpleNamespace(
+            info=SimpleNamespace(shape=shape, dtype=dtype, is_contiguous=lambda: True),
+            buffer=lambda: SimpleNamespace(
+                copy_from_host=lambda x: self.set_input(key, x.reshape(shape))
+            ),
+        )
+
+    def get_dev_output(self, key):
+        assert key == "logits"
+        return SimpleNamespace(
+            info=SimpleNamespace(
+                shape=(1, 1, 32), dtype=np.float16, is_contiguous=lambda: True
+            ),
+            buffer=lambda: SimpleNamespace(
+                copy_to_host=lambda dst: np.copyto(dst, self.values[0])
+            ),
+        )
 
     def set_input(self, key, value):
         assert not self.busy
@@ -59,6 +82,7 @@ def make(mode):
     engine = Astra.__new__(Astra)
     engine.supported = True
     engine.mode = mode
+    engine.direct = None
     engine.decode = Module()
     engine.embedding = np.arange(128, dtype="f2").reshape(32, 4)
     engine.block = 1
@@ -116,7 +140,7 @@ class Tests(unittest.TestCase):
         ):
             for stop in (set(), {31}, {3, 8}):
                 results = []
-                for mode in ("stock", "fast", "overlap"):
+                for mode in ("stock", "fast", "overlap", "direct"):
                     engine = make(mode)
                     tokens = list(engine.generate([2] * 16320, stop, 64, settings=cfg))
                     results.append((tokens, engine.decode.trace))
@@ -125,6 +149,29 @@ class Tests(unittest.TestCase):
                         list(engine.generate([2] * 16320, stop, 65))
                 self.assertEqual(results[0], results[1])
                 self.assertEqual(results[0], results[2])
+                self.assertEqual(results[0], results[3])
+
+    def test_direct_layout(self):
+        e = make("direct")
+        for embedding in (e.embedding.astype("f4"), e.embedding[::-1], e.embedding[:8]):
+            with self.assertRaises(ValueError):
+                DirectIO(e.decode, embedding)
+        output = e.decode.get_dev_output("logits")
+        output.info.is_contiguous = lambda: False
+        with patch.object(e.decode, "get_dev_output", return_value=output):
+            with self.assertRaisesRegex(ValueError, "logits"):
+                list(e.generate([1], set(), 3))
+        self.assertFalse(e.decode.trace)
+
+    def test_direct_reuse(self):
+        e = make("direct")
+        tokens = list(e.generate([1], set(), 32))
+        buf = e.direct.logits
+        stream = e.generate([1, 2], set(), 3)
+        next(stream)
+        stream.close()
+        self.assertEqual(tokens, list(e.generate([1], set(), 32)))
+        self.assertIs(buf, e.direct.logits)
 
     def test_close(self):
         engine = make("overlap")

@@ -20,6 +20,8 @@
 
 [独立 Astra 与 Intel 量化对照](conversion/independent/README.md)从 Qwen Instruct-2507 原始 BF16 重新量化全部 18,673 个线性矩阵。M50 单卡各测 10 次，Astra 与 Intel 适配版解码中位数分别为 20.10 和 20.12 token/s。报告另含板端逐题评分和 GPU 四套权重对照。
 
+[Astra 解码加速](conversion/independent/direct.md)固定独立 Astra 权重，使用项目 Python 引擎的 `--astra direct` 和 RK3588 大核。单卡五轮中位数从默认的 19.57 提高到 25.14 token/s。用相同大核运行 `fast` 已可达 24.90 token/s。
+
 ## 在 XH2 主机运行
 
 实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2 驱动及 TCIM Runtime 1.5.0、Python 3.10、NumPy 2.2.6 和 tokenizers 0.22.2。请先安装厂商驱动和带 `tcim_lite` 的 Python 运行时，并准备以下后摩模型文件。

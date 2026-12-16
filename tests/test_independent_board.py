@@ -3,10 +3,16 @@
 import unittest
 from collections import Counter
 
-from conversion.independent import board, choices
+from conversion.independent import board, choices, direct
 
 
 class BoardComparison(unittest.TestCase):
+    def test_direct_comparison(self):
+        results = direct.summary()
+        self.assertEqual(len(results), 7)
+        for row in results.values():
+            self.assertTrue(all(v > 0 for v in row.values()))
+
     def test_balanced_choices(self):
         items = list(choices.questions())
         self.assertEqual(len({item["prompt"] for item in items}), 128)

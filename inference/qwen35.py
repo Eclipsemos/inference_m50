@@ -30,7 +30,7 @@ def parse_args():
     parser.add_argument("--no-cache", action="store_true", help="Disable prompt reuse")
     parser.add_argument(
         "--astra",
-        choices=("fast", "overlap"),
+        choices=("fast", "overlap", "direct"),
         help="Opt into Astra decoding on the adapted Qwen3 MoE 16K b1 graph",
     )
     modes = parser.add_mutually_exclusive_group()

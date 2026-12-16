@@ -30,12 +30,44 @@ def selector(cfg):
     return Sampler(cfg).sample
 
 
+class DirectIO:
+    """Reuse dense, synchronous TCIM buffers for the single-token graph."""
+
+    def __init__(self, module, embedding):
+        if embedding.dtype != np.float16 or not embedding.flags.c_contiguous:
+            raise ValueError("Direct mode requires contiguous FP16 embeddings")
+        vocab, width = embedding.shape
+
+        def bind(get, name, shape, dtype):
+            tensor = get(name)
+            info = tensor.info
+            if (
+                tuple(info.shape) != shape
+                or info.dtype != dtype
+                or not info.is_contiguous()
+            ):
+                raise ValueError(f"Unsupported direct buffer layout for {name}")
+            return tensor.buffer()
+
+        self.frame = bind(module.get_dev_input, "input_1", (1, 1, width), np.float16)
+        self.position = bind(module.get_dev_input, "valid_length", (1,), np.int32)
+        self.output = bind(module.get_dev_output, "logits", (1, 1, vocab), np.float16)
+        self.logits = np.empty(vocab, dtype=np.float16)
+
+    def step(self, module, row, position):
+        self.frame.copy_from_host(row)
+        self.position.copy_from_host(position)
+        module.run(sync=True)
+        self.output.copy_to_host(self.logits)
+        return self.logits
+
+
 class Astra(QwenEngine):
     def __init__(self, model, device, *, mode="fast", **kwargs):
         super().__init__(model, device, **kwargs)
         self.mode = mode
-        if self.mode not in ("stock", "fast", "overlap"):
-            raise ValueError("Astra mode must be stock, fast or overlap")
+        if self.mode not in ("stock", "fast", "overlap", "direct"):
+            raise ValueError("Astra mode must be stock, fast, overlap or direct")
         shape = tuple(self.decode.get_input_info("input_1").shape)
         self.supported = (
             model.info.get("name") == "qwen3_30b_a3b_decode"
@@ -49,6 +81,9 @@ class Astra(QwenEngine):
             self.frame = np.empty(shape, dtype=np.float16)
             self.positions = np.arange(self.context, dtype=np.int32)
             self.one = np.ones(1, dtype=np.int32)
+            self.direct = None
+            if mode == "direct":
+                self.direct = DirectIO(self.decode, self.embedding)
 
     def generate(
         self, ids, stop_ids, limit, *, settings=Sampling(), cache=False, visual=None
@@ -71,6 +106,9 @@ class Astra(QwenEngine):
         row = self.frame[0, 0]
         embedding = np.asarray(self.embedding)
         overlap = self.mode == "overlap"
+        direct = self.mode == "direct"
+        if direct and self.direct is None:
+            self.direct = DirectIO(module, embedding)
         for step in range(limit):
             if token in stop_ids:
                 return
@@ -82,6 +120,14 @@ class Astra(QwenEngine):
             if not early:
                 yield token
             pos = len(ids) + step
+            if direct:
+                if step == 0:
+                    set_input("current_length", self.one)
+                logits = self.direct.step(
+                    module, embedding[token], self.positions[pos : pos + 1]
+                )
+                token = choose(logits)
+                continue
             row[:] = embedding[token]
             set_input("input_1", self.frame)
             set_input("valid_length", self.positions[pos : pos + 1])
