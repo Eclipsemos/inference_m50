@@ -25,6 +25,9 @@ def pack(directory, tools, context, batch=1):
         "w4a8h0_ssfp": "Astra-v2-head4",
         "w8a8h0_ssfp": "Intel-Instruct-2507-M50-adapted",
     }[scheme]
+    audit = directory / "audit.json"
+    if audit.is_file() and json.loads(audit.read_text()).get("independent"):
+        prefix = "Astra-BF16-Instruct-2507-M50"
     model = root / f"{prefix}-{context}{suffix}.gguf"
     if model.exists():
         raise FileExistsError(model)

@@ -18,6 +18,8 @@
 
 [M3.5 同权重批次对照与 Astra 实验](conversion/moe_batch.md)固定 Intel Instruct 适配权重和工具链，单请求 b1、b4 分别为 20.04 和 10.07 token/s。两者长文检索均为 9/9。项目 Python 引擎在 b1 上可选 `--astra fast`，六轮中位数由 19.50 提升到 21.76 token/s。
 
+[独立 Astra 与 Intel 量化对照](conversion/independent/README.md)从 Qwen Instruct-2507 原始 BF16 重新量化全部 18,673 个线性矩阵，记录四套权重的同口径 GPU 质量对照。
+
 ## 在 XH2 主机运行
 
 实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2 驱动及 TCIM Runtime 1.5.0、Python 3.10、NumPy 2.2.6 和 tokenizers 0.22.2。请先安装厂商驱动和带 `tcim_lite` 的 Python 运行时，并准备以下后摩模型文件。

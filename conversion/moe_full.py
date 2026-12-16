@@ -92,7 +92,14 @@ def projection(source, key, stats):
     return target, scale
 
 
-def layer_arrays(source, index, stats):
+def layer_arrays(source, index, stats, quantizer=None):
+    def convert(key):
+        if quantizer is not None:
+            return quantizer(key, stats)
+        if key.endswith(".mlp.gate"):
+            return quantize8(half(source.read(key + ".weight")))
+        return projection(source, key, stats)
+
     pre = f"model.layers.{index}."
     for norm in (
         "input_layernorm",
@@ -103,17 +110,17 @@ def layer_arrays(source, index, stats):
         yield pre + norm + ".norm.get_weight", half(source.read(pre + norm + ".weight"))
     for kind in "qkvo":
         key = pre + "self_attn." + kind + "_proj"
-        q, s = projection(source, key, stats)
+        q, s = convert(key)
         yield key + ".qweight", q
         yield key + ".scale_or_exp", s
     key = pre + "mlp.gate"
-    q, s = quantize8(half(source.read(key + ".weight")))
+    q, s = convert(key)
     yield key + ".qweight", q
     yield key + ".scale_or_exp", s
     for kind in ("up", "gate", "down"):
         for e in range(128):
             key = pre + f"mlp.experts.{e}.{kind}_proj"
-            q, s = projection(source, key, stats)
+            q, s = convert(key)
             if e == 0:
                 codes = np.empty((128, *q.shape), np.int8)
                 scales = np.empty((128, *s.shape), np.float16)
@@ -291,6 +298,7 @@ def export(
     vocab=151936,
     defer_embedding=False,
     head_bits=8,
+    quantizer=None,
 ):
     import onnx
 
@@ -299,7 +307,10 @@ def export(
     output.mkdir(parents=True)
     original = json.loads((source.directory / "config.json").read_text())
     config = dict(original)
-    del config["quantization_config"]
+    if quantizer is None:
+        del config["quantization_config"]
+    elif "quantization_config" in config or source.layers:
+        raise ValueError("Independent conversion requires BF16 weights")
     config.update(num_hidden_layers=layers, max_window_layers=layers, vocab_size=vocab)
     hf = output / "hf_config"
     hf.mkdir()
@@ -313,7 +324,9 @@ def export(
         "special_tokens_map.json",
         "added_tokens.json",
     ):
-        if vocab == 151936:
+        if vocab == 151936 and (
+            quantizer is None or (source.directory / name).is_file()
+        ):
             shutil.copyfile(source.directory / name, hf / name)
     for directory in (hf, output):
         (directory / "config.json").write_text(json.dumps(config, indent=2))
@@ -329,7 +342,7 @@ def export(
         tensors = {}
         for i in range(layers):
             counts = Counter()
-            for name, array in layer_arrays(source, i, counts):
+            for name, array in layer_arrays(source, i, counts, quantizer):
                 tensors[name] = write_tensor(f, name, array)
             if counts["projections"] != 388 or counts["weights"] != 622854144:
                 raise ValueError(i)
@@ -339,12 +352,15 @@ def export(
                 nodes[f"model.layers.{i}." + key] = "w8a8h0_ssfp"
         key = "model.norm.norm.get_weight"
         tensors[key] = write_tensor(f, key, half(source.read("model.norm.weight")))
-        head = half(source.read("lm_head.weight")[:vocab])
-        if head_bits == 4:
-            q, s = quantize4(head, half(source.read("model.norm.weight")))
+        if quantizer is not None:
+            q, s = quantizer("lm_head", Counter())
         else:
-            q, s = quantize8(head)
-        del head
+            head = half(source.read("lm_head.weight")[:vocab])
+            if head_bits == 4:
+                q, s = quantize4(head, half(source.read("model.norm.weight")))
+            else:
+                q, s = quantize8(head)
+            del head
         for name, array in (("lm_head.qweight", q), ("lm_head.scale_or_exp", s)):
             tensors[name] = write_tensor(f, name, array)
     del q, s, array
@@ -362,7 +378,14 @@ def export(
         print(phase, len(model.graph.node), len(model.graph.input), flush=True)
         del model
     (output / "audit.json").write_text(
-        json.dumps(dict(revision=REV, layers=stats, head_bits=head_bits), indent=2)
+        json.dumps(
+            dict(
+                revision=REV if quantizer is None else quantizer.revision,
+                layers=stats,
+                head_bits=head_bits,
+            ),
+            indent=2,
+        )
     )
     (output / "meta.json").write_text(json.dumps(meta, indent=2))
 
