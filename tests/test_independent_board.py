@@ -38,11 +38,19 @@ class BoardComparison(unittest.TestCase):
         result = board.report()
         pairs = result["choice_pairs"]
         self.assertEqual(sum(pairs.values()), 128)
-        for name in ("intel", "astra"):
+        for name in ("intel", "astra", "official"):
             entry = result[name]
             self.assertEqual(entry["short"]["tokens"], 172)
             self.assertEqual(entry["extended"]["tokens"], 1282)
             self.assertEqual(entry["combined"]["tokens"], 1454)
+            if name == "official":
+                continue
             self.assertEqual(entry["choices"]["correct"], pairs["both"] + pairs[name])
+            vs = result[f"{name}_official_pairs"]
+            self.assertEqual(sum(vs.values()), 128)
+            self.assertEqual(entry["choices"]["correct"], vs["both"] + vs[name])
+            self.assertEqual(
+                result["official"]["choices"]["correct"], vs["both"] + vs["official"]
+            )
             self.assertEqual(len(entry["server"]["decode_medians"]), 2)
             self.assertGreater(entry["server"]["samples"], 0)

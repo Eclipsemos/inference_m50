@@ -127,33 +127,51 @@ def choices(name, model):
     return stats, correct, (tokens, [r["prompt_sha256"] for r in rows])
 
 
-def report():
+def matched_quality():
+    """Compare the three deployed packages on identical token IDs."""
     board = json.loads((base / "board.json").read_bytes())
+    previous = json.loads((base.parent / "qwen30b-m50/summary.json").read_bytes())
+    models = {name: board[name]["model"] for name in ("intel", "astra")}
+    models["official"] = previous["official"]["model"]
     scores = {}
     answers = {}
     ids = {}
     result = {}
-    for name in ("intel", "astra"):
-        passes = [board[name], board[name + "2"]]
-        rows = scores[name] = quality(name, passes[0]["model"])
-        stats, answers[name], ids[name] = choices(name, passes[0]["model"])
+    for name, model in models.items():
+        rows = scores[name] = quality(name, model)
+        stats, answers[name], ids[name] = choices(name, model)
         result[name] = dict(
-            server=performance(passes),
             choices=stats,
             short=aggregate(rows[:20]),
             extended=aggregate(rows[20:]),
             combined=aggregate(rows),
         )
-    a, b = scores["astra"], scores["intel"]
-    if [r["ids"] for r in a] != [r["ids"] for r in b]:
-        raise ValueError("Tokenized cases differ")
-    if ids["astra"] != ids["intel"]:
-        raise ValueError("Tokenized choices differ")
-    result["choice_pairs"] = Counter(
-        "both" if x and y else "astra" if x else "intel" if y else "neither"
-        for x, y in zip(answers["astra"], answers["intel"])
-    )
-    result["astra_minus_intel_95"] = {m: interval(a, b, m) for m in ("hits", "log_ppl")}
+    for left, right in (
+        ("astra", "intel"),
+        ("astra", "official"),
+        ("intel", "official"),
+    ):
+        a, b = scores[left], scores[right]
+        if [r["ids"] for r in a] != [r["ids"] for r in b]:
+            raise ValueError("Tokenized cases differ")
+        if ids[left] != ids[right]:
+            raise ValueError("Tokenized choices differ")
+        key = "choice_pairs" if right == "intel" else f"{left}_official_pairs"
+        result[key] = Counter(
+            "both" if x and y else left if x else right if y else "neither"
+            for x, y in zip(answers[left], answers[right])
+        )
+        result[f"{left}_minus_{right}_95"] = {
+            m: interval(a, b, m) for m in ("hits", "log_ppl")
+        }
+    return result
+
+
+def report():
+    result = matched_quality()
+    board = json.loads((base / "board.json").read_bytes())
+    for name in ("intel", "astra"):
+        result[name]["server"] = performance([board[name], board[name + "2"]])
     return result
 
 
