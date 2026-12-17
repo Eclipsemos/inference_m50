@@ -1,0 +1,9 @@
+{
+  "corpus": "NeelNanda-pile-10k.jsonl",
+  "sha256": "ed865c5bf9e4c7185c2f44e1ebd278b594226f9f7eed2b77f156febb55035abc",
+  "calibration_tokens": 16384,
+  "held_out_tokens": 4096,
+  "calibration_sha256": "7a616b8d5bf80f90264ad76079ea38f266d6a373477a25fdfc31aba9683e9b80",
+  "held_out_sha256": "de690b25728dd94c60c42b35270975493dcd3e64c5f78d60e8cc09b38651c0dd",
+  "profile_sha256": "3b08f136ea3e2b4f2e73464e475f4595ed8eb412b971a62e3f528f1eebdb9ff9"
+}

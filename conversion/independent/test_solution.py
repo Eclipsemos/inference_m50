@@ -9,6 +9,7 @@ import unittest
 import numpy as np
 
 import calibration
+import corpus
 import model_io
 import solution as sol
 
@@ -181,6 +182,36 @@ class Tests(unittest.TestCase):
                 ratio = ((w - b) ** 2 * v).sum() / ((w - a) ** 2 * v).sum()
                 print(f"{name} synthetic weighted MSE ratio = {ratio:.6f}")
                 self.assertLess(ratio, 0.95)
+
+    def test_disjoint_windows(self):
+        lines = [json.dumps({"text": str(i) * 24}) for i in range(8)]
+        a = corpus.windows(lines + lines, list, 8, 8, 2507)
+        self.assertEqual(len(set(map(tuple, a))), 8)
+        np.testing.assert_array_equal(
+            a, corpus.windows(lines + lines, list, 8, 8, 2507)
+        )
+        with self.assertRaises(ValueError):
+            corpus.windows(lines + lines, list, 9, 8, 2507)
+
+    def test_routed_profile(self):
+        with tempfile.TemporaryDirectory(dir=".") as tmp:
+            model, _ = synthetic_model(Path(tmp))
+            ids = self.rng.integers(0, 160, (4, 24))
+            h, m = calibration.collect(model, ids, routed=True)
+            self.assertEqual(h.shape, (2, 4, 128))
+            self.assertFalse(np.array_equal(h[:, 0], h[:, 3]))
+            self.assertTrue(h.min() > 0 and m.min() > 0)
+            profile = Path(tmp) / "routed.npz"
+            np.savez(
+                profile,
+                version=2,
+                hidden=np.tile(h, (24, 32, 16)),
+                intermediate=np.tile(m, (24, 32, 12)),
+            )
+            sol.configure("numpy", profile)
+            np.testing.assert_array_equal(sol._importance(EXPERT)[:128], h[0, 3])
+            np.testing.assert_array_equal(sol._importance(DOWN)[:64], m[0, 3])
+            self.assertIsNone(sol._importance(ROUTER))
 
     def test_expert_output(self):
         # Exercise the real expert dimensions and measure the whole gated MLP.

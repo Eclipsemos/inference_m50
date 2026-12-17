@@ -1,0 +1,496 @@
+{
+  "model": "bf16",
+  "workload": "92537d9a0f80fc094e64bc61a6d32e50e16164d7b529c3996b8d30c0cf3bdeb9",
+  "original": {
+    "tokens": 1454,
+    "hits": 878,
+    "agreement": 1454,
+    "kl": 0.0,
+    "ppl": 11.997799639635339
+  },
+  "held_out": {
+    "tokens": 2048,
+    "hits": 1106,
+    "agreement": 2048,
+    "kl": 0.0,
+    "ppl": 8.416947313175218
+  },
+  "cases": [
+    {
+      "tokens": 3,
+      "hits": 2,
+      "ppl": 16.42366484677104,
+      "kl": 0.0,
+      "agreement": 3
+    },
+    {
+      "tokens": 4,
+      "hits": 3,
+      "ppl": 373.78478328472823,
+      "kl": 0.0,
+      "agreement": 4
+    },
+    {
+      "tokens": 1,
+      "hits": 1,
+      "ppl": 1.0000022006109168,
+      "kl": 0.0,
+      "agreement": 1
+    },
+    {
+      "tokens": 10,
+      "hits": 9,
+      "ppl": 1.0897375719393922,
+      "kl": 0.0,
+      "agreement": 10
+    },
+    {
+      "tokens": 6,
+      "hits": 6,
+      "ppl": 1.0000000096757795,
+      "kl": 0.0,
+      "agreement": 6
+    },
+    {
+      "tokens": 5,
+      "hits": 5,
+      "ppl": 1.0000578688095074,
+      "kl": 0.0,
+      "agreement": 5
+    },
+    {
+      "tokens": 11,
+      "hits": 11,
+      "ppl": 1.00000035884307,
+      "kl": 0.0,
+      "agreement": 11
+    },
+    {
+      "tokens": 9,
+      "hits": 8,
+      "ppl": 1.204219354885847,
+      "kl": 0.0,
+      "agreement": 9
+    },
+    {
+      "tokens": 2,
+      "hits": 2,
+      "ppl": 1.0000001871383752,
+      "kl": 0.0,
+      "agreement": 2
+    },
+    {
+      "tokens": 2,
+      "hits": 2,
+      "ppl": 1.0000057113971395,
+      "kl": 0.0,
+      "agreement": 2
+    },
+    {
+      "tokens": 6,
+      "hits": 6,
+      "ppl": 1.0000153792204203,
+      "kl": 0.0,
+      "agreement": 6
+    },
+    {
+      "tokens": 6,
+      "hits": 5,
+      "ppl": 1.5466204490719155,
+      "kl": 0.0,
+      "agreement": 6
+    },
+    {
+      "tokens": 2,
+      "hits": 1,
+      "ppl": 64.08722087267704,
+      "kl": 0.0,
+      "agreement": 2
+    },
+    {
+      "tokens": 16,
+      "hits": 14,
+      "ppl": 2.4162990939631173,
+      "kl": 0.0,
+      "agreement": 16
+    },
+    {
+      "tokens": 17,
+      "hits": 15,
+      "ppl": 1.3970107936603955,
+      "kl": 0.0,
+      "agreement": 17
+    },
+    {
+      "tokens": 16,
+      "hits": 11,
+      "ppl": 33.135228461306376,
+      "kl": 0.0,
+      "agreement": 16
+    },
+    {
+      "tokens": 16,
+      "hits": 12,
+      "ppl": 7.681723041082917,
+      "kl": 0.0,
+      "agreement": 16
+    },
+    {
+      "tokens": 17,
+      "hits": 13,
+      "ppl": 16.037343833148206,
+      "kl": 0.0,
+      "agreement": 17
+    },
+    {
+      "tokens": 13,
+      "hits": 12,
+      "ppl": 3.4774277472343105,
+      "kl": 0.0,
+      "agreement": 13
+    },
+    {
+      "tokens": 10,
+      "hits": 7,
+      "ppl": 18.380742178409896,
+      "kl": 0.0,
+      "agreement": 10
+    },
+    {
+      "tokens": 90,
+      "hits": 42,
+      "ppl": 21.197770958316845,
+      "kl": 0.0,
+      "agreement": 90
+    },
+    {
+      "tokens": 76,
+      "hits": 28,
+      "ppl": 71.34918389155413,
+      "kl": 0.0,
+      "agreement": 76
+    },
+    {
+      "tokens": 88,
+      "hits": 52,
+      "ppl": 11.806475570713555,
+      "kl": 0.0,
+      "agreement": 88
+    },
+    {
+      "tokens": 95,
+      "hits": 50,
+      "ppl": 17.400211419974354,
+      "kl": 0.0,
+      "agreement": 95
+    },
+    {
+      "tokens": 80,
+      "hits": 36,
+      "ppl": 16.202362930745817,
+      "kl": 0.0,
+      "agreement": 80
+    },
+    {
+      "tokens": 92,
+      "hits": 43,
+      "ppl": 25.50409997350699,
+      "kl": 0.0,
+      "agreement": 92
+    },
+    {
+      "tokens": 83,
+      "hits": 44,
+      "ppl": 12.12751943552939,
+      "kl": 0.0,
+      "agreement": 83
+    },
+    {
+      "tokens": 76,
+      "hits": 38,
+      "ppl": 31.55394653257531,
+      "kl": 0.0,
+      "agreement": 76
+    },
+    {
+      "tokens": 77,
+      "hits": 34,
+      "ppl": 19.372463709585606,
+      "kl": 0.0,
+      "agreement": 77
+    },
+    {
+      "tokens": 72,
+      "hits": 40,
+      "ppl": 17.783140802950843,
+      "kl": 0.0,
+      "agreement": 72
+    },
+    {
+      "tokens": 75,
+      "hits": 39,
+      "ppl": 16.92948080105466,
+      "kl": 0.0,
+      "agreement": 75
+    },
+    {
+      "tokens": 70,
+      "hits": 31,
+      "ppl": 14.905954385213661,
+      "kl": 0.0,
+      "agreement": 70
+    },
+    {
+      "tokens": 78,
+      "hits": 58,
+      "ppl": 9.722092080122799,
+      "kl": 0.0,
+      "agreement": 78
+    },
+    {
+      "tokens": 100,
+      "hits": 82,
+      "ppl": 2.989060502568968,
+      "kl": 0.0,
+      "agreement": 100
+    },
+    {
+      "tokens": 47,
+      "hits": 39,
+      "ppl": 6.934656896225098,
+      "kl": 0.0,
+      "agreement": 47
+    },
+    {
+      "tokens": 83,
+      "hits": 77,
+      "ppl": 2.427386526754386,
+      "kl": 0.0,
+      "agreement": 83
+    },
+    {
+      "tokens": 64,
+      "hits": 29,
+      "ppl": 10.209238017173487,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 31,
+      "ppl": 10.40580208845046,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 40,
+      "ppl": 9.537879610520152,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 31,
+      "ppl": 13.487447617345365,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 38,
+      "ppl": 5.590965854062225,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 33,
+      "ppl": 9.093148849770213,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 34,
+      "ppl": 6.903436563037296,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 22,
+      "ppl": 15.490367678955081,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 32,
+      "ppl": 6.525128315130091,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 64,
+      "ppl": 1.0027092309044225,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 30,
+      "ppl": 19.437924962408808,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 30,
+      "ppl": 8.204279592176963,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 44,
+      "ppl": 4.204956030151244,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 47,
+      "ppl": 2.983914799340378,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 29,
+      "ppl": 13.594900627284185,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 22,
+      "ppl": 13.3659823023739,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 27,
+      "ppl": 16.109336216690252,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 43,
+      "ppl": 3.31687303526391,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 29,
+      "ppl": 11.927700489109673,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 31,
+      "ppl": 19.420785751796725,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 25,
+      "ppl": 25.30109383958212,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 34,
+      "ppl": 9.888354308927347,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 29,
+      "ppl": 8.826382501066043,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 52,
+      "ppl": 1.9768192828977844,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 37,
+      "ppl": 6.878314920694892,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 27,
+      "ppl": 22.645800292418546,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 41,
+      "ppl": 5.026418288107436,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 35,
+      "ppl": 7.604067121944904,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 56,
+      "ppl": 1.3008935833010355,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 22,
+      "ppl": 33.29152238256556,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 34,
+      "ppl": 11.979548509189128,
+      "kl": 0.0,
+      "agreement": 64
+    },
+    {
+      "tokens": 64,
+      "hits": 28,
+      "ppl": 13.650744397493337,
+      "kl": 0.0,
+      "agreement": 64
+    }
+  ]
+}

@@ -43,10 +43,12 @@ def configure(backend="auto", profile=None):
     stats = None
     if profile is not None:
         with np.load(profile, allow_pickle=False) as f:
-            if f["version"].item() != 1:
+            version = f["version"].item()
+            if version not in (1, 2):
                 raise ValueError("Unknown calibration version")
             stats = (f["hidden"], f["intermediate"])
-        for a, shape in zip(stats, [(48, 2048), (48, 128, 768)]):
+        shape_hidden = (48, 2048) if version == 1 else (48, 128, 2048)
+        for a, shape in zip(stats, [shape_hidden, (48, 128, 768)]):
             if (
                 a.shape != shape
                 or a.dtype != np.float32
@@ -83,7 +85,8 @@ def _importance(name):
     layer, expert, op = m.groups()
     if op == "down":
         return _profile[1][int(layer), int(expert)]
-    return _profile[0][int(layer)]
+    hidden = _profile[0][int(layer)]
+    return hidden if hidden.ndim == 1 else hidden[int(expert)]
 
 
 def _snap(s, xp):

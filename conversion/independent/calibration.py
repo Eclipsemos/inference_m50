@@ -32,7 +32,7 @@ def _smooth(v, count):
     return 1.0 + (a - 1.0) * (count / (count + 64.0))
 
 
-def collect(model, ids, xp=np):
+def collect(model, ids, xp=np, *, routed=False):
     """Single layer-streaming prefill. Only the two MoE input statistics survive."""
     c = model.config
     if not c["norm_topk_prob"] or c["hidden_act"] != "silu" or c["rope_scaling"]:
@@ -94,7 +94,7 @@ def collect(model, ids, xp=np):
         out = (probs @ v).swapaxes(1, 2).reshape(n, heads * d)
         return linear(out, prefix + "o_proj")
 
-    hidden = np.ones((layers, h), np.float32)
+    hidden = np.ones((layers, experts, h) if routed else (layers, h), np.float32)
     intermediate = np.ones((layers, experts, m), np.float32)
     state = device(model.get("model.embed_tokens.weight")[ids.ravel()])
     for layer in range(layers):
@@ -102,7 +102,8 @@ def collect(model, ids, xp=np):
         p = f"model.layers.{layer}."
         state = state + attention(norm(state, p + "input_layernorm"), p + "self_attn.")
         x = norm(state, p + "post_attention_layernorm")
-        hidden[layer] = host(_smooth((x * x).mean(0), n))
+        shared = _smooth((x * x).mean(0), n)
+        hidden[layer] = host(shared)
 
         # A softmax over selected logits equals renormalized top-k softmax.
         logits = host(linear(x, p + "mlp.gate"))
@@ -126,7 +127,18 @@ def collect(model, ids, xp=np):
             g = linear(rows, prefix + "gate_proj")
             u = linear(rows, prefix + "up_proj")
             a = (g / (1.0 + xp.exp((-g).clip(-80.0, 80.0)))) * u
-            down_stats[e] = _smooth((a * a).mean(0), count)
+            if routed:
+                # The expert contribution is multiplied by its routing probability.
+                # Use squared probability for the diagonal output-error estimate.
+                weight = device(probs.ravel()[loc, None] ** 2)
+                weight = weight / weight.sum().clip(1.0e-20, None)
+                effective = 1 / (weight * weight).sum()
+                local = _smooth(((rows * rows) * weight).sum(0), effective)
+                blend = effective / (effective + 128.0)
+                hidden[layer, e] = host(shared + (local - shared) * blend)
+                down_stats[e] = _smooth(((a * a) * weight).sum(0), effective)
+            else:
+                down_stats[e] = _smooth((a * a).mean(0), count)
             if layer + 1 < layers:
                 out = linear(a, prefix + "down_proj")
                 # Each token can occur only once in this expert's assignment.

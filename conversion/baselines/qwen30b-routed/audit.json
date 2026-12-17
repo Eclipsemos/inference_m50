@@ -1,0 +1,205 @@
+{
+  "revision": "0d7cf23991f47feeb3a57ecb4c9cee8ea4a17bfe",
+  "layers": [
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    },
+    {
+      "projections": 388,
+      "weights": 622854144
+    }
+  ],
+  "head_bits": 8,
+  "independent": true,
+  "linear_matrices": 18673,
+  "hashes": {
+    "src/solution.py": "3dd0eac719a6b2434b07935d388abead4140bade9eb83cbac58e292dd0a9fcf6",
+    "src/calibration.py": "02e2424154868620a1a87bb945ca9b5fbb3c23ace68f9217b2305e0c02e02881",
+    "probe.npz": "3b08f136ea3e2b4f2e73464e475f4595ed8eb412b971a62e3f528f1eebdb9ff9"
+  }
+}
