@@ -1,8 +1,9 @@
-"""Check Qwen3.5-0.8B readhmm JSON against the intended compilation settings."""
+"""Check Qwen3.5-0.8B GGUF or readhmm JSON against the intended compilation settings."""
 
 import argparse
 import json
 from pathlib import Path
+import sys
 
 
 def expect(label, value, expected):
@@ -109,18 +110,28 @@ def check_pair(prefill, decode, context, blocks, *, kv_bits=16):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
+    parser.add_argument(
+        "source", type=Path, help="GGUF file or directory of readhmm JSON"
+    )
     parser.add_argument("context", type=int)
     parser.add_argument("--part", choices=("full", "first-block"), default="full")
     parser.add_argument("--batch", type=int, default=1)
     parser.add_argument("--kv-bits", type=int, choices=(8, 16), default=16)
     args = parser.parse_args()
     blocks = 6 if args.part == "full" else 1
+    if args.source.is_file() and not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
     def read(phase):
-        return json.loads(
-            (args.directory / f"{phase}.json").read_text(encoding="utf-8")
-        )
+        if args.source.is_file():
+            from inference.hmm import inspect_model
+
+            entry = "decoder.hmm" if phase == "decode" else "prefill.hmm"
+            graph = inspect_model(args.source, entry)
+            if "models" in graph:
+                parser.error("Expected a single-device HMM0 graph")
+            return graph
+        return json.loads((args.source / f"{phase}.json").read_text(encoding="utf-8"))
 
     if args.batch > 1:
         if args.kv_bits != 16:

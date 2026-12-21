@@ -24,6 +24,8 @@
 
 [Astra 解码加速](conversion/independent/direct.md)固定独立 Astra 权重，使用项目 Python 引擎的 `--astra direct` 和 RK3588 大核。单卡五轮中位数从默认的 19.57 提高到 25.14 token/s。用相同大核运行 `fast` 已可达 24.90 token/s。
 
+[M4 后摩软件依赖与模型格式](conversion/m4.md)记录 12 个 ARM64 文件的 REA 分析结果。现在可以用 Python 标准库直接读取 XH2 GGUF、HMM0 和 HMMS 的图信息、张量布局与内存描述，并离线检查 Qwen3.5-0.8B 的 KV 布局。
+
 ## 在 XH2 主机运行
 
 实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2 驱动及 TCIM Runtime 1.5.0、Python 3.10、NumPy 2.2.6 和 tokenizers 0.22.2。请先安装厂商驱动和带 `tcim_lite` 的 Python 运行时，并准备以下后摩模型文件。

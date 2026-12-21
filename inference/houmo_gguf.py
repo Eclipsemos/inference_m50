@@ -6,15 +6,13 @@ import mmap
 import struct
 from pathlib import Path
 
-import numpy as np
-
-
 # Byte widths of fixed-size GGUF metadata types, indexed by gguf_type.
 _WIDTH = (1, 1, 2, 2, 4, 4, 4, 1, None, None, 8, 8, 8)
 _STRING, _ARRAY = 8, 9
 
 
-def _directory(data):
+def _directory(data, *, inspection=False):
+    """Read container offsets. Only metadata inspection may accept multi-device packages."""
     pos = 0
 
     def read(fmt):
@@ -67,7 +65,9 @@ def _directory(data):
 
     if not alignment or alignment & (alignment - 1):
         raise ValueError("Invalid GGUF alignment")
-    if (info.get("target"), info.get("device_num"), info.get("batch")) != ("xh2", 1, 1):
+    if not isinstance(info, dict) or info.get("target") != "xh2":
+        raise ValueError("Expected XH2 hmm.info")
+    if not inspection and (info.get("device_num"), info.get("batch")) != (1, 1):
         raise ValueError("Expected a single-device XH2 batch-1 model")
 
     entries = {}
@@ -119,6 +119,8 @@ class HoumoGGUF:
                         raise ValueError(f"Expected a single-device HMM in {name}")
                 if projector:
                     return
+                import numpy as np
+
                 start, size = self.files["quant_embedding.bin"]
                 rank, vocab, width, dtype = struct.unpack_from("<4I", data, start)
                 if (rank, dtype) != (2, 1) or size != 16 + vocab * width * 2:

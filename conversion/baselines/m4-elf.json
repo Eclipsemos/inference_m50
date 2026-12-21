@@ -1,0 +1,149 @@
+{
+  "bin/hmmstrip": {
+    "architecture": "arm64",
+    "bytes": 2517960,
+    "needed": [
+      "libpthread.so.0",
+      "libm.so.6",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "sha256": "50931e4182f4aa09f4e0f6d5bdde5eb1ed6b1fa550ed02fa70ad1fb1d9e401ef"
+  },
+  "bin/readhmm": {
+    "architecture": "arm64",
+    "bytes": 2221440,
+    "needed": [
+      "libpthread.so.0",
+      "libm.so.6",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "sha256": "6b0bc9b2ce8a461ee2c05b745b2fa9552a529f9a3315857ba393e0a0b91f74e0"
+  },
+  "bin/test_bandwidth": {
+    "architecture": "arm64",
+    "bytes": 2447208,
+    "needed": [
+      "libtcim_runtime_lite.so",
+      "libpthread.so.0",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "sha256": "d9d42615c76f724af80da4e9382cb6e4abb7fd6812ff8108e0d03eb027d43e32"
+  },
+  "bin/tester": {
+    "architecture": "arm64",
+    "bytes": 1735048,
+    "needed": [
+      "libtcim_tester.so",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "sha256": "3e081b1017d4882dd5ca5d869959f8e399825665c7b754e32e6c2de8898725cc"
+  },
+  "lib/libtcim_dev_ctrl.so": {
+    "architecture": "arm64",
+    "bytes": 622240,
+    "needed": [
+      "libdl.so.2",
+      "libpthread.so.0",
+      "libstdc++.so.6",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "sha256": "f36b3f0fcd56f5650ca61a917c672c7b114ba12d398cbc45caf333f2d18bb2f7"
+  },
+  "lib/libtcim_runtime_lite.so": {
+    "architecture": "arm64",
+    "bytes": 4602520,
+    "needed": [
+      "libdl.so.2",
+      "libpthread.so.0",
+      "libtcimblas.so",
+      "libstdc++.so.6",
+      "libm.so.6",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "sha256": "d2142e72aaf5cbdf9157a47c55d40a72de051b1c7d713711435904d2a97842f6"
+  },
+  "lib/libtcim_tester.so": {
+    "architecture": "arm64",
+    "bytes": 1331824,
+    "needed": [
+      "libtcim_runtime_lite.so",
+      "libpthread.so.0",
+      "libstdc++.so.6",
+      "libm.so.6",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "sha256": "ebf238fac08203857efad3682b083f4a853cdc9eb2907cd8d83080ff27ce81d8"
+  },
+  "lib/libtcimblas.so": {
+    "architecture": "arm64",
+    "bytes": 43112,
+    "needed": [
+      "libm.so.6",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "sha256": "41424ac24ce1d68393b85959ebc3a65607ad8fc8602104ee8711e6d79aa20c3a"
+  },
+  "scripts/hmmstrip": {
+    "architecture": "arm64",
+    "bytes": 692520,
+    "needed": [
+      "libpthread.so.0",
+      "libstdc++.so.6",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "sha256": "0d241a008357c77f5bf2ba0be8096940f72c0046b49ccdb46ba752f19cd51ba0"
+  },
+  "scripts/readhmm": {
+    "architecture": "arm64",
+    "bytes": 2153720,
+    "needed": [
+      "libpthread.so.0",
+      "libm.so.6",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "sha256": "95fa8d7032c1825ec4ded20b04720e58695f56c332e86ff5797a8a13def8ccbc"
+  },
+  "tcim_lite/pydev_ctrl.cpython-39-aarch64-linux-gnu.so": {
+    "architecture": "arm64",
+    "bytes": 195992,
+    "needed": [
+      "libtcim_dev_ctrl.so",
+      "libstdc++.so.6",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "sha256": "c8c4ac2caeb9f11dde1cc20779d0594c4fb6d34d0499f2f06fb78386b696b370"
+  },
+  "tcim_lite/pytcim.cpython-39-aarch64-linux-gnu.so": {
+    "architecture": "arm64",
+    "bytes": 446264,
+    "needed": [
+      "libtcim_runtime_lite.so",
+      "libstdc++.so.6",
+      "libgcc_s.so.1",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "sha256": "91fa158bad8c015d6665dc1053dbacb3a9cb233c9ea94fdc5de62bef27dfb05e"
+  }
+}
