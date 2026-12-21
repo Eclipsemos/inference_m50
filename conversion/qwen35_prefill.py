@@ -51,7 +51,7 @@ def expand(steps, chunk=CHUNK):
                 raise ValueError("Unrecognized split projection")
         for i in range(chunk):
             yield s, i, builder(*args, row=i, **options) if builder else s.data
-    if len(products) != 336:
+    if len(products) not in (336, 672):
         raise ValueError("Unexpected prefill product count")
 
 

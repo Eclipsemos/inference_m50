@@ -1,4 +1,4 @@
-"""Compile the Qwen3.5-0.8B text tower from the original BF16 checkpoint."""
+"""Compile the Qwen3.5 0.8B or 2B text tower from the original BF16 checkpoint."""
 
 import argparse
 import json
@@ -65,11 +65,14 @@ def fp32(x):
 
 
 def validate(config):
+    if (config.get("hidden_size"), config.get("intermediate_size")) not in (
+        (1024, 3584),
+        (2048, 6144),
+    ):
+        raise ValueError("Unsupported Qwen3.5 text dimensions")
     required = dict(
         model_type="qwen3_5_text",
         num_hidden_layers=24,
-        hidden_size=1024,
-        intermediate_size=3584,
         head_dim=256,
         num_attention_heads=8,
         num_key_value_heads=2,
@@ -87,7 +90,7 @@ def validate(config):
         layer_types=TYPES * 6,
     )
     if any(config.get(k) != v for k, v in required.items()):
-        raise ValueError("Expected the Qwen3.5-0.8B text architecture")
+        raise ValueError("Expected the Qwen3.5 0.8B or 2B text architecture")
     rope = config["rope_parameters"]
     if (rope["rope_theta"], rope["partial_rotary_factor"], rope["rope_type"]) != (
         1e7,
@@ -117,12 +120,16 @@ def compile_text(root, capacity=256, *, te=False, fused=False, narrow=False):
     shared = {} if fused else None
     cfg = json.loads((root / "config.json").read_text(encoding="utf8"))["text_config"]
     validate(cfg)
+    width = cfg["hidden_size"]
+    intermediate = cfg["intermediate_size"]
     if type(capacity) is not int or not 1 <= capacity <= cfg["max_position_embeddings"]:
         raise ValueError("Invalid context capacity")
     files = list(root.glob("*.safetensors"))
     if len(files) != 1:
         raise ValueError("Expected the original unsharded checkpoint")
     raw = read_weights(files[0])
+    if raw[TABLE].shape != (VOCAB, width):
+        raise ValueError("Embedding width differs from configuration")
     constants = {TABLE: raw[TABLE]}
     steps = []
 
@@ -153,10 +160,10 @@ def compile_text(root, capacity=256, *, te=False, fused=False, narrow=False):
             build_pointwise(op, (1, size), threaded=fused and size >= 32), args, dst
         )
 
-    x = emit(kernels.lookup(VOCAB, 1024), ("token", TABLE), "embedding")
+    x = emit(kernels.lookup(VOCAB, width), ("token", TABLE), "embedding")
     for index, kind in enumerate(cfg["layer_types"]):
         p = f"layers.{index}."
-        z = norm(x, p + "input_layernorm", (1, 1024), p + "input")
+        z = norm(x, p + "input_layernorm", (1, width), p + "input")
         if kind == "linear_attention":
             a = p + "linear_attn."
             qkv = linear(z, a + "in_proj_qkv", p + "qkv")
@@ -167,7 +174,7 @@ def compile_text(root, capacity=256, *, te=False, fused=False, narrow=False):
                     [raw[a + "in_proj_" + s + ".weight"] for s in ("a", "b")]
                 ),
             )
-            emit(kernels.projection(1024, 32), (z, ab), p + "ab")
+            emit(kernels.projection(width, 32), (z, ab), p + "ab")
             emit(split_ab(), (p + "ab",), p + "a", p + "b")
             beta = point("sigmoid", 16, p + "beta", p + "b")
             decay = emit(
@@ -235,18 +242,18 @@ def compile_text(root, capacity=256, *, te=False, fused=False, narrow=False):
             gate = point("sigmoid", 2048, p + "sigmoid", p + "gate")
             h = point("mul", 2048, p + "gated", gate, h)
             out = linear(h, a + "o_proj", p + "attn")
-        r = point("add", 1024, p + "skip", x, out)
-        h = norm(r, p + "post_attention_layernorm", (1, 1024), p + "post")
+        r = point("add", width, p + "skip", x, out)
+        h = norm(r, p + "post_attention_layernorm", (1, width), p + "post")
         gate = linear(h, p + "mlp.gate_proj", p + "ff_gate")
         up = linear(h, p + "mlp.up_proj", p + "up")
-        h = point("swiglu", 3584, p + "ff", gate, up)
+        h = point("swiglu", intermediate, p + "ff", gate, up)
         h = linear(h, p + "mlp.down_proj", p + "down")
-        x = point("add", 1024, p + "y", r, h)
-    final = norm(x, "norm", (1, 1024), "final")
+        x = point("add", width, p + "y", r, h)
+    final = norm(x, "norm", (1, width), "final")
     if te:
         qwen35_te.project(emit, weight, final, raw[TABLE], "logits", shared=shared)
     else:
-        emit(kernels.projection(1024, VOCAB), (final, TABLE), "logits")
+        emit(kernels.projection(width, VOCAB), (final, TABLE), "logits")
     outputs = ("logits",)
     programs = {
         0: Program(steps, constants, outputs, plan(steps, constants, outputs), {})
@@ -272,7 +279,8 @@ def specialize(programs):
             step = Step(qwen35_te.matmul(n, narrow=True), step.inputs, step.outputs)
             replaced += 1
         steps.append(step)
-    if replaced != 458 or plan(steps, p.constants, p.outputs) != p.plan:
+    expected = {1024: 458, 2048: 916}[p.constants[TABLE].shape[1]]
+    if replaced != expected or plan(steps, p.constants, p.outputs) != p.plan:
         raise ValueError("Unexpected projection count or tensor layout")
     return {0: Program(steps, p.constants, p.outputs, p.plan, p.blocks)}
 

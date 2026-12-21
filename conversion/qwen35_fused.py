@@ -41,7 +41,7 @@ def _normalize(c, x, w, y, width, take, eps):
 
 
 def rms(shape):
-    if shape not in ((1, 1024), (16, 128), (1, 8, 256), (1, 2, 256)):
+    if shape not in ((1, 1024), (1, 2048), (16, 128), (1, 8, 256), (1, 2, 256)):
         raise ValueError("Unsupported parallel normalization shape")
     n = shape[-1]
     rows = shape[-2]

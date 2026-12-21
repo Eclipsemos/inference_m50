@@ -1,4 +1,4 @@
-# 后摩 M50 推理引擎 · M7.7
+# 后摩 M50 推理引擎 · M7.8
 
 CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversion/driver.md)。Python 直接调用 Linux XH2A 内核驱动，管理显存、传输数据并提交计算。推理无需安装后摩 CLI、TCIM Runtime、HAL 或 SDK。默认服务加载含可信 XH2 预编译 HMM 图的后摩 GGUF，支持分词器、FP16 词向量和已验证的文本、视觉及 MTP 图。
 
@@ -95,6 +95,8 @@ CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversi
 [M7.6 并行注意力](conversion/m7.md#m76-并行注意力和-kv-缓存) 支持分头计算、并行追加 KV 和当前行直读。
 
 [M7.7 同一模型跨卡切分](conversion/m7.md#m77-同一模型跨卡切分) 两卡各自驻留部分模型权重和状态。
+
+[M7.8 扩展至 2B](conversion/m7.md#m78-扩展至-qwen35-2b) 验证原始权重导入、单卡推理和 14+10 层切分。
 
 ## 在 XH2 主机运行
 

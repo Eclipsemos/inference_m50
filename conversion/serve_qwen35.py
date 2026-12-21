@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import numpy as np
 
-from .qwen35 import TextModel, load, parallel_attention
+from .qwen35 import TextModel, load, parallel_attention, TABLE
 from .qwen35_cache import PrefixCache
 
 MODEL = "qwen3.5-0.8b-xh2"
@@ -19,13 +19,13 @@ CHAT = "/v1/chat/completions"
 RAW = "/v1/completions"
 
 
-def parse(body, chat, tokenizer, capacity):
+def parse(body, chat, tokenizer, capacity, model_id=MODEL):
     field = "messages" if chat else "prompt"
     allowed = {"model", field, "n", "stream", "temperature", "max_tokens"}
     if (
         not isinstance(body, dict)
         or body.keys() - allowed
-        or body.get("model") != MODEL
+        or body.get("model") != model_id
     ):
         raise ValueError("Check model name and supported request fields")
     count = body.get("max_tokens", 16)
@@ -162,7 +162,7 @@ class Handler(BaseHTTPRequestHandler):
                     data=[
                         dict(
                             object="model",
-                            id=MODEL,
+                            id=self.server.model_id,
                             owned_by="local",
                             created=self.server.created,
                         )
@@ -182,7 +182,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 65536:
                 return self.error(413, "Expected 1 to 65536 bytes")
             body = json.loads(self.rfile.read(size))
-            ids, count = parse(body, chat, tok, self.server.capacity)
+            ids, count = parse(
+                body, chat, tok, self.server.capacity, self.server.model_id
+            )
         except (ValueError, RecursionError):
             return self.error(
                 400, "Invalid request, unsupported options or context exceeded"
@@ -203,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(
             200,
             dict(
-                model=MODEL,
+                model=self.server.model_id,
                 created=int(time()),
                 id=("chatcmpl-" if chat else "cmpl-") + uuid4().hex,
                 object="chat.completion" if chat else "text_completion",
@@ -234,6 +236,9 @@ def build(model, tokenizer, devices, port, entries=2, parallel=False):
         programs = parallel_attention(programs)
     workers = [Worker(programs, d, entries) for d in devices]
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.model_id = {1024: MODEL, 2048: "qwen3.5-2b-xh2"}[
+        programs[0].constants[TABLE].shape[1]
+    ]
     server.daemon_threads = False
     server.tokenizer = tok
     server.created = int(time())
@@ -259,7 +264,10 @@ if __name__ == "__main__":
         args.entries,
         args.parallel_attention,
     ) as service:
-        print(f"Serving {MODEL} on http://127.0.0.1:{service.server_port}", flush=True)
+        print(
+            f"Serving {service.model_id} on http://127.0.0.1:{service.server_port}",
+            flush=True,
+        )
         try:
             service.serve_forever()
         except KeyboardInterrupt:

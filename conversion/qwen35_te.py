@@ -138,7 +138,7 @@ def _partial(c, ptr):
 
 @lru_cache(None, typed=True)
 def reduce_tile(n, count, *, row=0, rendezvous=True, residual=False):
-    if not 0 < n <= N or n % 32 or not 1 <= count <= 4:
+    if not 0 < n <= N or n % 32 or count not in (1, 2, 3, 4, 6):
         raise ValueError("Invalid TE reduction")
     inputs = [_matrix(f"y{i}", N, (ROWS, n)) for i in range(count)]
     if residual:
@@ -197,7 +197,7 @@ def matmul(n, *, narrow=False):
 def project(emit, weight, src, w, dst, *, shared=None):
     """Split K into 1024 values and N into 2048 outputs per physical product."""
     n, k = w.shape
-    if k not in (1024, 2048, 3584) or n % 32 or n <= 0:
+    if k not in (1024, 2048, 3584, 6144) or n % 32 or n <= 0:
         raise ValueError("Unexpected projection shape")
     if shared is not None and (src, k) in shared:
         tiles = shared[src, k]

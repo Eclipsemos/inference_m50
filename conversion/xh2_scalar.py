@@ -22,7 +22,7 @@ def shape_size(shape, limit=2**27):
 
 
 def tensor(name, shape, dtype="float32"):
-    size = shape_size(shape, 2**28 if dtype == "int16" else 2**27)
+    size = shape_size(shape, 2**29 if dtype == "int16" else 2**27)
     kind, width = {
         "float32": (8194, 4),
         "int32": (8192, 4),
