@@ -15,9 +15,17 @@ from inference import m50_runtime
 
 class RuntimeChoice(unittest.TestCase):
     def test_default(self):
-        vendor = object()
         with (
             patch.dict(os.environ, {}, clear=True),
+            patch.object(m50_runtime, "import_module") as load,
+        ):
+            self.assertIs(m50_runtime.get_runtime(), load.return_value)
+            load.assert_called_once_with(".xh2_runtime", "inference")
+
+    def test_explicit_vendor(self):
+        vendor = object()
+        with (
+            patch.dict(os.environ, M50_RUNTIME="vendor"),
             patch.dict(sys.modules, tcim_lite=SimpleNamespace(runtime=vendor)),
         ):
             self.assertIs(m50_runtime.get_runtime(), vendor)
@@ -48,7 +56,9 @@ class NativeMatmul(unittest.TestCase):
         from inference.bench_matmul import benchmark
 
         device = int(os.environ.get("M50_TEST_DEVICE", "0"))
-        with patch.dict(os.environ, M50_RUNTIME="native"):
+        with patch.dict(
+            os.environ, M50_RUNTIME=os.environ.get("M50_RUNTIME", "driver")
+        ):
             rt = m50_runtime.get_runtime()
             benchmark(Path(MATMUL), device, 1, 2)
         option = rt.Option(device)

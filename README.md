@@ -1,6 +1,6 @@
-# 后摩 M50 推理引擎 · M1.5
+# 后摩 M50 推理引擎 · M4.7
 
-使用 Python 和后摩 TCIM Runtime 在 XH2 上运行 Qwen 文本与视觉模型。程序从后摩 GGUF 中读取分词器和 FP16 词向量，按文件偏移加载预编译的 `prefill.hmm` 和 `decoder.hmm`。CLI 和 HTTP 服务默认使用 `tcim_lite`，也可通过 `M50_RUNTIME=native` 选择项目的 C++ 绑定。
+CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversion/driver.md)。Python 直接调用 Linux XH2A 内核驱动，管理显存、传输数据并提交计算。推理无需安装后摩 CLI、TCIM Runtime、HAL 或 SDK。模型仍需包含可信的 XH2 预编译 HMM 图，当前支持后摩 GGUF 中的分词器、FP16 词向量和已验证的文本、视觉及 MTP 图。
 
 每张卡常驻一个独立模型实例，每次处理一个请求。双卡模式可并行回答两条请求。35B 双芯模型的互连要求与实测结果见[后摩推理引擎分析](houmo-xh2-openness.md)。
 
@@ -36,23 +36,26 @@
 
 ## 在 XH2 主机运行
 
-实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2 驱动及 TCIM Runtime 1.5.0、Python 3.10、NumPy 2.2.6 和 tokenizers 0.22.2。以下命令使用厂商驱动和带 `tcim_lite` 的 Python 运行时。仅安装了 C++ SDK 的用户可按 [M4.4 构建说明](conversion/runtime.md)运行。
+实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2A 驱动 1.5.0、固件 1.4.3、系统 Python 3.10、NumPy 1.21.5 和 tokenizers 0.22.2。当前用户需能读写所选卡的设备节点。视觉模型另需 OpenCV。以下为默认模型文件名。
 
 ```text
 HiModel_xh2_qwen3.5_0.8b_256_256k_b1_1chip_2cores_v1.3.0_20260429.gguf
 ```
 
-在仓库根目录执行。按实际安装位置调整前两个变量。
+在仓库根目录执行。按实际安装位置调整模型路径。若系统已有 NumPy，可省略安装 NumPy 的步骤。
 
 ```bash
-export M50_PYTHON="$HOME/cv-v1.5.0/.venv/bin/python"
+export M50_PYTHON=python3
+export M50_RUNTIME=driver
 export M50_MODEL="/media/$USER/ssd/HiModel_xh2_qwen3.5_0.8b_256_256k_b1_1chip_2cores_v1.3.0_20260429.gguf"
-"$M50_PYTHON" -c 'import numpy, tcim_lite'
+"$M50_PYTHON" -m pip install --target inference/deps numpy==2.2.6
 "$M50_PYTHON" -m pip install --target inference/deps --no-deps tokenizers==0.22.2
 ./inference/run.sh --device 0 -n 32 '中国的首都是哪里？请只回答城市名称。'
 ```
 
 预期回答为“北京”。标准输出为回答，标准错误显示设备、耗时、token 数及停止原因。`-n` 限制新生成的 token 数，默认 128。脚本也接受 `-m` 指定模型文件。
+
+启动日志应显示 `Xh2Driver` 和 `runtime=xh2_runtime`。驱动路径失败时会直接报错。历史对照可以显式指定 `M50_RUNTIME=vendor` 使用厂商 Python 包，或按 [M4.4 构建说明](conversion/runtime.md)指定 `M50_RUNTIME=native` 使用依赖 TCIM 的 C++ 扩展。
 
 ## 交互与流式生成
 
@@ -89,7 +92,7 @@ curl -N http://127.0.0.1:8081/v1/chat/completions \
 | Qwen3.5-0.8B | v1.3.0，256K | 默认模型，已验证双卡独立并发 |
 | Qwen3.5-0.8B 自编译 | v1.5.0，W8A16，256K | 两张 LQ50 分别通过 5 条 BF16 输出对照，见[板端验收](conversion/README.md#板端验收) |
 | Qwen3-30B-A3B 2507 | v1.4.0，16K，b4 | 使用解码器第 0 个批次位置 |
-| Qwen3-30B-A3B Instruct 2507 自编译 | v1.5.0，16K，b1 | [Intel 混合量化适配包](conversion/moe_board.md)，直接使用 TCIM 运行，已验证单请求生成与前缀复用 |
+| Qwen3-30B-A3B Instruct 2507 自编译 | v1.5.0，16K，b1 | [Intel 混合量化适配包](conversion/moe_board.md)已验证单请求生成与前缀复用，独立 Astra 包已验证 direct 解码 |
 | Qwen3.6-27B MTP | v1.5.0，128K | 文件名含 Qwen3.8，内部名称为 `qwen3.6-27b_decode`。每轮最多提议 4 个 token，目标模型逐位置验证，`--no-mtp` 关闭提议 |
 | Qwen3-VL-8B | v1.3.0，32K | 单图、固定 448×448 投影器，依赖 OpenCV |
 

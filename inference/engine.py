@@ -1,4 +1,4 @@
-"""Stateful TCIM execution. One engine owns one device and serves one request at a time."""
+"""Stateful XH2 execution. One engine owns one device and serves one request at a time."""
 
 from dataclasses import dataclass
 
@@ -46,14 +46,14 @@ class QwenEngine:
             "qwen3-vl_decode",
         ):
             raise ValueError("Unsupported XH2 graph. See README for tested GGUF builds")
-        backend = "Xh2HalBackend"
+        backend = getattr(runtime, "BACKEND", "Xh2HalBackend")
         if not 0 <= device < runtime.get_device_num(backend):
             raise ValueError(f"Unavailable XH2 device {device}")
         self.plan = None
         if managed_kv:
             if not hasattr(runtime.Buffer, "allocate"):
                 raise ValueError(
-                    "Managed KV requires M50_RUNTIME=native and a rebuilt extension"
+                    "Managed KV requires the driver backend or a recent native extension"
                 )
             if __package__:
                 from .runtime_plan import bind_pair, plan_pair

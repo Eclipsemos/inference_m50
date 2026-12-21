@@ -1,6 +1,5 @@
 """Exercise checkpoint copies using small host buffers in both K layouts."""
 
-import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from inference import mtp, sampling
+from inference.engine import QwenEngine
 
 
 class CacheLayout(unittest.TestCase):
@@ -52,14 +51,7 @@ class CacheLayout(unittest.TestCase):
             files={"prefill.hmm": (0, 1), "decoder.hmm": (1, 1)},
             info={"name": "qwen3.5-0.8b_decode", "context_length": 8},
         )
-        with patch.dict(
-            sys.modules,
-            mtp=mtp,
-            sampling=sampling,
-            tcim_lite=SimpleNamespace(runtime=runtime),
-        ):
-            from inference.engine import QwenEngine
-
+        with patch("inference.engine.get_runtime", return_value=runtime):
             engine = QwenEngine(model, 0)
         ids = [1] * 5
         engine._save(ids, None)

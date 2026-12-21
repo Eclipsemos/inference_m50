@@ -10,9 +10,13 @@ from time import perf_counter_ns
 from chat import Chat, encode_prompt
 from engine import QwenEngine
 from houmo_gguf import HoumoGGUF
+from m50_runtime import get_runtime
 
 
 def free_memory(device):
+    runtime = get_runtime()
+    if getattr(runtime, "BACKEND", None) == "Xh2Driver":
+        return runtime.free_bytes(device) / (1 << 20)
     text = subprocess.check_output(
         ["hm_smi", "-d", str(device), "-a"], text=True, timeout=20
     )

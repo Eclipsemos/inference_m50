@@ -1,0 +1,417 @@
+"""Single-device HMM0 execution on XH2A Linux. No vendor userspace libraries."""
+
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import ExitStack
+from dataclasses import dataclass
+from math import prod
+from threading import Lock
+from weakref import WeakValueDictionary
+
+import numpy as np
+
+if __package__:
+    from . import xh2_device as driver
+    from .hmm import _graph, _Reader
+    from .hmm_execution import describe
+    from .hmm_weights import _open, _segments
+    from .xh2_packet import parameters, schedule
+else:
+    import xh2_device as driver
+    from hmm import _graph, _Reader
+    from hmm_execution import describe
+    from hmm_weights import _open, _segments
+    from xh2_packet import parameters, schedule
+
+
+BACKEND = "Xh2Driver"
+_devices = WeakValueDictionary()
+_lock = Lock()
+
+
+def get_device_num(backend=BACKEND):
+    return driver.count() if backend == BACKEND else 0
+
+
+def free_bytes(index):
+    return _device(index).free_bytes()
+
+
+def _device(index):
+    with _lock:
+        dev = _devices.get(index)
+        if dev is None:
+            dev = _devices[index] = driver.Device(index)
+        return dev
+
+
+class DevManager:
+    def __init__(self, ids, backend=BACKEND):
+        if len(ids) != 1 or not 0 <= ids[0] < get_device_num(backend):
+            raise ValueError("Expected one available XH2 card")
+        self.device = _device(ids[0])
+
+
+class WeightManager:
+    def __init__(self, devices):
+        self.device = devices.device
+        self.sources = {}
+        self.workspace = None
+
+    def reserve(self, n):
+        if self.workspace is None or self.workspace.size < n:
+            self.workspace = self.device.allocate(n)
+
+
+class Option:
+    def __init__(self, device=0):
+        self.manager = (
+            device
+            if isinstance(device, WeightManager)
+            else WeightManager(DevManager([device]))
+        )
+        self.extent = None
+        self.dummy = set()
+
+    def set_model_offset(self, offset, size):
+        if offset < 0 or size <= 0:
+            raise ValueError("Invalid graph extent")
+        self.extent = (offset, size)
+
+    def set_dummy_tensors(self, names):
+        self.dummy = set(names)
+
+    def enable_host_lazy_loading(self, lazy):
+        # File mappings are always demand paged.
+        if not lazy:
+            raise ValueError("Driver runtime uses demand-paged files")
+
+
+@dataclass(frozen=True)
+class Info:
+    shape: tuple
+    stride: tuple
+    dtype: type
+    size: int
+
+    @classmethod
+    def parse(cls, tensor, size):
+        info = cls(
+            tuple(tensor["shape"]),
+            tuple(tensor["stride"]),
+            np.dtype(tensor["dtype"].lower()).type,
+            size,
+        )
+        if (
+            not info.shape
+            or len(info.shape) != len(info.stride)
+            or min(info.shape) <= 0
+            or min(info.stride) < 0
+            or np.dtype(info.dtype).kind not in "iuf"
+            or info.mem_size > size
+            or info.logical > size
+        ):
+            raise ValueError(f"Invalid tensor span for {tensor['name']}")
+        return info
+
+    @property
+    def logical(self):
+        return prod(self.shape) * np.dtype(self.dtype).itemsize
+
+    @property
+    def mem_size(self):
+        return (
+            sum((n - 1) * s for n, s in zip(self.shape, self.stride))
+            + np.dtype(self.dtype).itemsize
+        )
+
+    def is_contiguous(self):
+        step = np.dtype(self.dtype).itemsize
+        for n, s in reversed(list(zip(self.shape, self.stride))):
+            if n > 1 and step != s:
+                return False
+            step *= n
+        return True
+
+    def host(self):
+        return np.ndarray(
+            self.shape,
+            self.dtype,
+            buffer=np.zeros(self.mem_size, np.uint8),
+            strides=self.stride,
+        )
+
+
+class Tensor:
+    def __init__(self, info, region):
+        if region.size < info.size:
+            raise ValueError("Invalid device tensor extent")
+        self.info = info
+        self._region = region
+
+    def buffer(self):
+        return self._region
+
+    def numpy(self):
+        raise ValueError("Expected a host ND tensor")
+
+    def set_zero(self):
+        self._region.zero()
+
+    def copy_to(self, other):
+        if self.info != other.info:
+            raise ValueError("Tensor layout mismatch")
+        self._region.copy_to(other.buffer())
+
+    def clone(self):
+        other = Tensor(self.info, self._region.device.allocate(self._region.size))
+        self.copy_to(other)
+        return other
+
+
+class Buffer:
+    @classmethod
+    def allocate(cls, size, device):
+        return cls(_device(device).allocate(size))
+
+    def __init__(self, region):
+        self.region = region
+
+    def tensor(self, info, offset, size):
+        return Tensor(info, self.region.slice(offset, size))
+
+
+class Host:
+    def __init__(self, array):
+        self.array = array
+
+    def numpy(self):
+        return self.array
+
+
+def _upload(device, data):
+    src = np.frombuffer(data, dtype=np.uint8)
+    region = device.allocate(src.nbytes)
+    region.copy_from_host(src)
+    return region
+
+
+def _table(device, buffers):
+    return _upload(device, np.array([b.ipu for b in buffers], dtype="<u8"))
+
+
+def _weights(reader, manager):
+    # File offsets of stripped decoder entries resolve against a previously
+    # loaded prefill. Limit host staging and individual device allocations.
+    segments = _segments(reader)
+    shared = manager.sources
+    loaded = {}
+    regions = []
+    block = None
+    start = 0
+    for i, (key, offset) in enumerate(segments):
+        size, _ = key
+        if offset is None:
+            if key not in shared:
+                raise ValueError(f"Missing external weight {i}")
+            regions.append(shared[key])
+            continue
+        if block is None or offset + size > start + block.size:
+            start = offset
+            end = start + size
+            for (length, _), pos in segments[i + 1 :]:
+                if pos is None:
+                    continue
+                if pos + length - start > 512 << 20:
+                    break
+                end = pos + length
+            block = manager.device.allocate(end - start)
+            for p in range(start, end, 8 << 20):
+                chunk = reader.data[p : min(end, p + (8 << 20))]
+                block.copy_from_host(np.frombuffer(chunk, np.uint8), p - start)
+        part = block.slice(offset - start, size)
+        loaded[key] = part
+        regions.append(part)
+    if not regions:
+        return None, ()
+    result = _table(manager.device, regions)
+    shared.update(loaded)
+    # Later graphs may publish the same key. A table always owns the exact
+    # allocations referenced by its device addresses.
+    return result, regions
+
+
+class Stream:
+    def __init__(self, auto_yield=True):
+        self.executor = ThreadPoolExecutor(1)
+        self.jobs = []
+
+    def submit(self, fn, *args):
+        self.jobs.append(self.executor.submit(fn, *args))
+
+    def sync(self):
+        jobs, self.jobs = self.jobs, []
+        # A failed submission must not let the caller rebind live buffers.
+        if len(jobs) > 1:
+            wait(jobs)
+        for job in jobs:
+            job.result()
+
+
+@dataclass
+class RunOption:
+    rounds: int = 1
+
+
+class Module:
+    def __init__(self, r, option):
+        graph = _graph(r)
+        layout = describe(r, True)
+        kernel = layout["kernel"]
+        self.cores = layout["core_num"]
+        if self.cores not in (1, 2) or (layout["tile_num"], kernel["entry"]) != (
+            16,
+            0x40000,
+        ):
+            raise ValueError("Expected an XH2 16-tile graph with one or two cores")
+        self.manager = option.manager
+        self.device = self.manager.device
+        self.inputs = {}
+        self.outputs = {}
+        sizes = iter(graph["mem_usage"]["inout"])
+        for key, infos in (("input", self.inputs), ("output", self.outputs)):
+            for t in graph[key]:
+                if t["name"] in infos:
+                    raise ValueError("Duplicate tensor name")
+                infos[t["name"]] = Info.parse(t, next(sizes))
+        self.dummy = option.dummy.copy()
+        if self.dummy - self.inputs.keys():
+            raise ValueError("Unknown dummy inputs")
+        self.tensors = {}
+        self.stream = Stream()
+        self.io = None
+        start = kernel["file_offset"] + kernel["section_offset"]
+        self.code = _upload(
+            self.device, r.data[start : start + kernel["section_bytes"]]
+        )
+        self.sched = _upload(self.device, schedule())
+        self.workspace_size = layout["workspace"]["size"]
+        if self.workspace_size:
+            self.manager.reserve(self.workspace_size)
+        self.weight_count = layout["weight_count"]
+        self.weights, self.weight_regions = _weights(r, self.manager)
+
+    def get_backend_name(self):
+        return BACKEND
+
+    def get_core_num(self):
+        return self.cores
+
+    def get_num_inputs(self):
+        return len(self.inputs)
+
+    def get_num_outputs(self):
+        return len(self.outputs)
+
+    def get_input_name(self, i):
+        return list(self.inputs)[i]
+
+    def get_output_name(self, i):
+        return list(self.outputs)[i]
+
+    def get_input_info(self, name):
+        return self.inputs[name]
+
+    def get_output_info(self, name):
+        return self.outputs[name]
+
+    def _get(self, name, output):
+        key = (output, name)
+        if key not in self.tensors:
+            if not output and name in self.dummy:
+                raise ValueError(f"Unbound device input {name}")
+            info = (self.outputs if output else self.inputs)[name]
+            self.tensors[key] = Tensor(info, self.device.allocate(info.size))
+        return self.tensors[key]
+
+    def get_dev_input(self, name):
+        return self._get(name, False)
+
+    def get_dev_output(self, name):
+        return self._get(name, True)
+
+    def _bind(self, name, t, output):
+        info = (self.outputs if output else self.inputs)[name]
+        if t.buffer().device is not self.device or t.info != info:
+            raise ValueError(f"Device or layout mismatch for {name}")
+        self.sync()
+        self.tensors[output, name] = t
+        self.io = None
+
+    def set_dev_input(self, name, t):
+        self._bind(name, t, False)
+
+    bind_cache = set_dev_input
+
+    def set_dev_output(self, name, t):
+        self._bind(name, t, True)
+
+    def set_input(self, name, value):
+        info = self.inputs[name]
+        if value.shape != info.shape:
+            raise ValueError(f"Unexpected input shape for {name}")
+        if value.dtype != info.dtype:
+            raise ValueError(f"Unexpected input dtype for {name}")
+        self.sync()
+        b = self.get_dev_input(name).buffer()
+        if info.is_contiguous():
+            b.copy_from_host(np.ascontiguousarray(value))
+        else:
+            host = info.host()
+            host[...] = value
+            b.copy_from_host(host.base)
+
+    def get_output(self, name):
+        self.sync()
+        info = self.outputs[name]
+        host = info.host()
+        self.get_dev_output(name).buffer().copy_to_host(host.base)
+        return Host(host)
+
+    def set_stream(self, stream):
+        self.sync()
+        self.stream = stream
+
+    def run(self, sync=False, run_option=None):
+        if self.io is None:
+            refs = [self.get_dev_input(n).buffer() for n in self.inputs]
+            refs.extend(self.get_dev_output(n).buffer() for n in self.outputs)
+            self.io = _table(self.device, refs)
+        workspace = self.manager.workspace if self.workspace_size else None
+        packet = parameters(
+            self.sched.ipu,
+            workspace.ipu if workspace else 0,
+            self.io.ipu,
+            len(self.tensors),
+            self.weights.ipu if self.weights else 0,
+            self.weight_count,
+        )
+        rounds = run_option.rounds if run_option else 1
+        if sync:
+            self.sync()
+            self.device.submit(self.code, packet, rounds, self.cores)
+        else:
+            self.stream.submit(self._execute, workspace, packet, rounds)
+
+    def _execute(self, workspace, packet, rounds):
+        # The bound method and workspace keep the launch's allocations live.
+        self.device.submit(self.code, packet, rounds, self.cores)
+
+    def sync(self):
+        self.stream.sync()
+
+
+def load(path, option):
+    with ExitStack() as stack:
+        data = _open(stack, path)
+        start, size = option.extent or (0, len(data))
+        return Module(_Reader(data, start, size), option)

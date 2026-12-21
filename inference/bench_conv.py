@@ -46,7 +46,7 @@ def worker(index, path, device, count, barrier, times):
     runtime = get_runtime()
 
     sleep(index * 0.1)
-    devices = runtime.DevManager([device], "Xh2HalBackend")
+    devices = runtime.DevManager([device], getattr(runtime, "BACKEND", "Xh2HalBackend"))
     weights = runtime.WeightManager(devices)
     module = runtime.load(str(path), runtime.Option(weights))
     stream = runtime.Stream(True)

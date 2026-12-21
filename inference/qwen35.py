@@ -31,7 +31,7 @@ def parse_args():
     parser.add_argument(
         "--managed-kv",
         action="store_true",
-        help="Plan KV memory and share one stream per engine (M50_RUNTIME=native)",
+        help="Plan KV memory and share one stream per engine (driver or native)",
     )
     parser.add_argument(
         "--astra",

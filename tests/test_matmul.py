@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,7 +55,7 @@ class MatmulChecks(unittest.TestCase):
                 precision="G32E8",
             )
             path.with_suffix(".json").write_text(json.dumps(report))
-            with patch.dict(sys.modules, tcim_lite=SimpleNamespace(runtime=runtime)):
+            with patch("inference.m50_runtime.get_runtime", return_value=runtime):
                 with patch(
                     "inference.bench_matmul.perf_counter_ns",
                     side_effect=[0, 100, 300, 600, 800, 1000],
