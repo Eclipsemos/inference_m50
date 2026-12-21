@@ -1,0 +1,262 @@
+"""Time identical streamed token requests against the vendor and project paths."""
+
+import argparse
+from contextlib import contextmanager
+import gc
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+from threading import Thread
+from time import perf_counter, sleep
+from urllib.request import Request, urlopen
+
+import numpy as np
+from inference.engine import QwenEngine
+from inference.houmo_gguf import HoumoGGUF
+from inference import xh2_runtime as rt
+from .qwen35 import load, parallel_attention, TextModel, TABLE
+
+PROMPTS = ([760, 6511, 314, 9338, 369], [96328, 102357, 96878])
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for data in iter(lambda: f.read(1 << 20), b""):
+            h.update(data)
+    return h.hexdigest()
+
+
+def measure(url, ids, n):
+    req = Request(
+        url + "/completion",
+        json.dumps(
+            dict(
+                prompt=ids,
+                n_predict=n,
+                temperature=0,
+                return_tokens=True,
+                cache_prompt=False,
+                ignore_eos=True,
+                stream=True,
+            )
+        ).encode(),
+        {"Content-Type": "application/json"},
+    )
+    start = perf_counter()
+    tokens = []
+    arrivals = []
+    with urlopen(req, timeout=100) as response:
+        for line in response:
+            if not line.startswith(b"data: "):
+                continue
+            event = json.loads(line[6:])
+            if event["tokens"]:
+                tokens.extend(event["tokens"])
+                arrivals.extend([perf_counter() - start] * len(event["tokens"]))
+            if event["stop"]:
+                if (
+                    event["tokens_evaluated"] != len(ids)
+                    or event["tokens_predicted"] != n
+                    or event["timings"]["cache_n"] != 0
+                    or len(tokens) != n
+                    or arrivals[-1] <= arrivals[0]
+                ):
+                    raise ValueError("Unexpected token count, timing or prefix reuse")
+                break
+        else:
+            raise ValueError("Missing terminal event")
+    return dict(
+        ids=ids,
+        tokens=tokens,
+        first=arrivals[0],
+        last=arrivals[-1],
+        total=perf_counter() - start,
+        decode_tps=(n - 1) / (arrivals[-1] - arrivals[0]),
+    )
+
+
+class Stream(BaseHTTPRequestHandler):
+    """Private benchmark adapter, bound to loopback for this process only."""
+
+    def do_POST(self):
+        size = int(self.headers["Content-Length"])
+        if self.path != "/completion" or not 0 < size <= 4096:
+            return self.send_error(400)
+        body = json.loads(self.rfile.read(size))
+        ids = body["prompt"]
+        n = body["n_predict"]
+        if ids not in PROMPTS or type(n) is not int or not 2 <= n <= 64:
+            return self.send_error(400)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def event(**data):
+            self.wfile.write(("data: " + json.dumps(data) + "\n\n").encode())
+            self.wfile.flush()
+
+        for t in self.server.generate(ids, n):
+            event(tokens=[t], stop=False)
+        event(
+            tokens=[],
+            stop=True,
+            tokens_evaluated=len(ids),
+            tokens_predicted=n,
+            timings=dict(cache_n=0),
+        )
+
+
+@contextmanager
+def project(path, device, independent):
+    if independent:
+        programs = parallel_attention(load(path))
+        if programs[0].constants[TABLE].shape[1] != 1024:
+            raise ValueError("Expected the 0.8B comparison model")
+        model = TextModel(programs, device, chunk_size=4)
+        model.bind()
+
+        def generate(ids, n):
+            model.reset()
+            model.prefill(ids[:-1])
+            token = ids[-1]
+            for _ in range(n):
+                scores = model.forward(token)
+                if not np.isfinite(scores).all():
+                    raise ValueError("Invalid scores")
+                token = int(scores.argmax())
+                yield token
+    else:
+        engine = QwenEngine(HoumoGGUF(path), device, mtp=False)
+        if engine.prefill.get_backend_name() != "Xh2Driver":
+            raise ValueError("Set M50_RUNTIME=driver")
+
+        def generate(ids, n):
+            yield from engine.generate(ids, set(), n, cache=False)
+            if engine.stats.cached:
+                raise ValueError("Unexpected cache hit")
+
+    with HTTPServer(("127.0.0.1", 0), Stream) as server:
+        server.generate = generate
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@contextmanager
+def vendor(root, gguf, device, port):
+    url = f"http://127.0.0.1:{port}"
+    env = dict(
+        os.environ,
+        LD_LIBRARY_PATH=str(root / "lib") + ":" + os.environ.get("LD_LIBRARY_PATH", ""),
+    )
+    cmd = [
+        str(root / "bin/llama-server"),
+        "-m",
+        str(gguf),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--device",
+        str(device),
+        "-np",
+        "1",
+        "-ngl",
+        "99",
+        "--no-warmup",
+    ]
+    proc = subprocess.Popen(cmd, env=env)
+    try:
+        for _ in range(90):
+            if proc.poll() is not None:
+                raise ValueError("Vendor server exited")
+            try:
+                with urlopen(url + "/health", timeout=2) as r:
+                    if json.load(r)["status"] == "ok":
+                        break
+            except OSError:
+                pass
+            sleep(1)
+        else:
+            raise TimeoutError("Vendor startup")
+        yield url
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def run(root, gguf, compiled, port, rounds, n):
+    if rounds < 1 or not 2 <= n <= 64:
+        raise ValueError("Invalid trial length")
+    before = [rt.free_bytes(d) for d in (0, 1)]
+    trials = []
+    for backend in ("vendor", "driver", "compiled"):
+        path = compiled if backend == "compiled" else gguf
+        digest = sha(path)
+        with (
+            vendor(root, path, 0, port)
+            if backend == "vendor"
+            else project(path, 0, backend == "compiled")
+        ) as url:
+            resident = [rt.free_bytes(d) for d in (0, 1)]
+            if resident[0] >= before[0] or resident[1] != before[1]:
+                raise ValueError("Expected only card 0 in use by this test")
+            measure(url, PROMPTS[0], 2)
+            samples = [measure(url, ids, n) for _ in range(rounds) for ids in PROMPTS]
+        gc.collect()
+        after = [rt.free_bytes(d) for d in (0, 1)]
+        if after != before:
+            raise ValueError(f"Device memory changed after {backend}")
+        trials.append(
+            dict(
+                backend=backend,
+                sha256=digest,
+                free_loaded=resident,
+                free_after=after,
+                samples=samples,
+            )
+        )
+        print(backend, "finished", flush=True)
+    return dict(
+        device=0,
+        free_before=before,
+        rounds=rounds,
+        n=n,
+        trials=trials,
+        server_sha256=sha(root / "bin/llama-server"),
+    )
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("root", type=Path)
+    p.add_argument("gguf", type=Path)
+    p.add_argument("compiled", type=Path)
+    p.add_argument("--port", type=int, default=18079)
+    p.add_argument("--rounds", type=int, default=3)
+    p.add_argument("--tokens", type=int, default=8)
+    p.add_argument("-o", type=Path, required=True)
+    args = p.parse_args()
+    row = run(
+        args.root.resolve(),
+        args.gguf,
+        args.compiled,
+        args.port,
+        args.rounds,
+        args.tokens,
+    )
+    with args.o.open("x") as f:
+        print(json.dumps(row), file=f)
