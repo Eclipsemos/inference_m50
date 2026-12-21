@@ -57,7 +57,7 @@ def verify(path):
                 ]:
                     raise ValueError(f"readelf section extent mismatch at {i}")
             symbols = re.findall(
-                r"^\s*(\d+):\s+([0-9a-f]+)\s+(\d+)\s+(\w+)\s+\w+\s+\w+\s+\w+[ \t]*(.*)$",
+                r"^\s*(\d+):\s+([0-9a-f]+)\s+(0x[0-9a-f]+|\d+)\s+(\w+)\s+\w+\s+\w+\s+\w+[ \t]*(.*)$",
                 text,
                 re.M,
             )
@@ -66,7 +66,7 @@ def verify(path):
             for (index, addr, size, kind, name), sym in zip(
                 symbols, elf["symbols"], strict=True
             ):
-                if (int(addr, 16), int(size), kind == "FUNC", name.strip()) != (
+                if (int(addr, 16), int(size, 0), kind == "FUNC", name.strip()) != (
                     sym["address"],
                     sym["bytes"],
                     sym["type"] == 2,

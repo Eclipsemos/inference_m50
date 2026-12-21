@@ -14,9 +14,9 @@ from inference.xh2_ops import inspect_operator
 
 
 def inputs(n):
-    """Sylvester Hadamard matrix times signed values, exact in FP16 for n<=2048."""
-    if not 1 <= n <= 2048 or n & (n - 1):
-        raise ValueError("Expected a power of two up to 2048")
+    """The signed sums are even for n>1, exactly representable through 4096."""
+    if not 1 <= n <= 4096 or n & (n - 1):
+        raise ValueError("Expected a power of two up to 4096")
     a = np.ones((1, 1), dtype=np.int8)
     b = np.random.default_rng(51).choice(np.array([-1, 1], dtype=np.int8), size=(n, n))
     y = b.astype(np.int16)

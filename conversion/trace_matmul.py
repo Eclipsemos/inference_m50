@@ -20,6 +20,10 @@ SCHED = 0x1008020000
 DEFAULT = (0x1100000000, 0x1200000000, 0x1300000000, 0x1400000000)
 RELOCATED = (0x1131234040, 0x1323238040, 0x1237890080, 0x1418000540)
 REFERENCE = "bf0aa0a28c55f69a99a0f3f5029045a8db78e59cb766a68919ad0042f54bae9c"
+REFERENCES = {
+    2048: REFERENCE,
+    4096: "7f21c1e7af461df014353ee88e0b6da3aa2dd3904aa404c76d08b9abe6dd29d6",
+}
 
 _LOAD = {"ld": 8, "lw": 4, "lwu": 4, "lhu": 2, "lh": 2, "lb": 1, "lbu": 1}
 _STORE = {"sd": 8, "sw": 4, "sh": 2, "sb": 1}
@@ -175,14 +179,16 @@ def compare(reference, generated, buffers):
 
 def verify(path):
     data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != REFERENCE:
-        raise ValueError("Expected the M2 MatMul 2048 reference")
+    digest = hashlib.sha256(data).hexdigest()
+    if digest not in REFERENCES.values():
+        raise ValueError("Expected an M2 MatMul 2048 or 4096 reference")
+    n = next(n for n, value in REFERENCES.items() if value == digest)
     elf = inspect_file(path, hashes=True)[path.name]["elf"]
     start = elf["upload_file_offset"]
     reference = data[start : start + elf["upload_bytes"]]
-    image, size = generate()
+    image, size = generate(n)
     return dict(
-        reference_sha256=REFERENCE,
+        reference_sha256=digest,
         reference_upload=elf["upload_sha256"],
         generated_upload=hashlib.sha256(image).hexdigest(),
         code_bytes=size,

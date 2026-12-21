@@ -1,49 +1,72 @@
-"""Generate a standalone 2048-square XH2 G32E8 MatMul for the project runtime."""
+"""Generate an XH2 G32E8 MatMul that fits one native tile."""
 
 import argparse
 from pathlib import Path
 
 from .build_generated import dims, package
-from inference.xh2_te import MATRIX_BYTES, N, WORK_BYTES
-from inference.xh2_te_codegen import generate
+from inference.xh2_te import N, LARGE
+from inference.xh2_te_codegen import assemble
 
 
-def _matrix(name):
-    stride = (MATRIX_BYTES, 2 * N, 2)
+def _matrix(name, n, shape):
+    size = 2 * n * n
+    stride = (size, 2 * n, 2)
     block = (1, 1, 128 if name == "y" else 256)
     if name == "b":
-        stride = (MATRIX_BYTES, 2, 2 * N)
+        stride = (size, 2, 2 * n)
         block = (1, 256, 1)
     return {
         0: 5,
         1: 4098,
         2: name,
-        3: dims((1, N, N)),
-        4: MATRIX_BYTES,
+        3: dims((1, *shape)),
+        4: size,
         5: dims(stride),
         6: dims(block),
         8: 0,
     }
 
 
-def build():
-    image, code_size = generate()
+def build(n=N):
+    if type(n) is not int or n not in (N, LARGE):
+        raise ValueError("Expected native tile size 2048 or 4096")
+    return build_shape(n, n, n)
+
+
+def build_shape(m, k, n):
+    """Keep native strides and allocation sizes even for partial tiles."""
+    if any(type(d) is not int or not 1 <= d <= LARGE for d in (m, k, n)):
+        raise ValueError(
+            "One HMM requires M, K and N in 1..4096. Use MatMulPlan for larger shapes"
+        )
+    tile = N if max(m, k, n) <= N else LARGE
+    image, code_size, functions = assemble(tile)
+    shapes = ((m, k), (k, n), (m, n))
     return package(
-        "m53_te_matmul_2048",
+        "m53_te_matmul_2048"
+        if tile == N and m == k == n == N
+        else f"m54_te_matmul_{tile}",
         image,
-        *map(_matrix, "aby"),
+        *(
+            _matrix(name, tile, shape)
+            for name, shape in zip("aby", shapes, strict=True)
+        ),
         cores=2,
-        workspace=WORK_BYTES,
+        workspace=tile * tile,
         code_size=code_size,
+        functions=functions,
     )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-o", "--output", type=Path, required=True)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--size", type=int, choices=[N, LARGE], default=N)
+    group.add_argument("--shape", type=int, nargs=3, metavar=("M", "K", "N"))
     args = parser.parse_args()
     try:
-        data = build()
+        data = build_shape(*args.shape) if args.shape else build(args.size)
         with args.output.open("xb") as f:
             f.write(data)
     except (OSError, ValueError) as exc:

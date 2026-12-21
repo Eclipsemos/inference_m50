@@ -267,7 +267,11 @@ class Module:
         graph = _graph(r)
         layout = describe(r, True)
         kernel = layout["kernel"]
-        self.generated_te = layout["name"] == "m53_te_matmul_2048"
+        self.generated_te = layout["name"] in (
+            "m53_te_matmul_2048",
+            "m54_te_matmul_2048",
+            "m54_te_matmul_4096",
+        )
         self.cores = layout["core_num"]
         if self.cores not in (1, 2) or (layout["tile_num"], kernel["entry"]) != (
             16,
@@ -364,7 +368,15 @@ class Module:
             raise ValueError(f"Unexpected input dtype for {name}")
         self.sync()
         b = self.get_dev_input(name).buffer()
-        if info.is_contiguous():
+        if self.generated_te and info.logical < info.size:
+            # The TE reads the entire physical tile, even after the last logical
+            # row/column. Clear the full allocation on every input replacement.
+            raw = np.zeros(info.size, np.uint8)
+            np.ndarray(info.shape, info.dtype, buffer=raw, strides=info.stride)[...] = (
+                value
+            )
+            b.copy_from_host(raw)
+        elif info.is_contiguous():
             b.copy_from_host(np.ascontiguousarray(value))
         else:
             host = info.host()
@@ -422,3 +434,8 @@ def load(path, option):
         data = _open(stack, path)
         start, size = option.extent or (0, len(data))
         return Module(_Reader(data, start, size), option)
+
+
+def load_bytes(data, option):
+    """Load a standalone generated HMM0 directly from memory."""
+    return Module(_Reader(data, 0, len(data)), option)

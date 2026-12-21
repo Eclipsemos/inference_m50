@@ -1,8 +1,9 @@
-"""Two-core XH2 G32E8 schedule for a fixed FP16 2048-square product."""
+"""Two-core XH2 G32E8 schedules for native FP16 square products."""
 
 from typing import NamedTuple
 
 N = 2048
+LARGE = 4096
 MATRIX_BYTES = 2 * N * N
 WORK_BYTES = N * N
 
@@ -53,25 +54,27 @@ def _exchange(tile):
         )
 
 
-def _layout(mask, half, block, i):
+def _layout(mask, half, block, i, large):
     # Six trans_layout descriptors per producer block. The last is shorter.
-    off = (half << 28) + (block << 16) + (i * 0x3000000)
+    off = ((half << 28) + i * 0x3000000) * (2 if large else 1) + (block << 16)
     slot = (i % 4) * 0xC0000000000000
+    base = 0xA000000000000000 if large else 0xC0000000
     tail = i == 5
     return (
         40,
-        slot + 0xC0000000 + off,
+        base + slot + off,
         0x40004018063F1001 if tail else 0x4000401806BF1001,
-        0x400000010203F003 if tail else 0x40000001020BF003,
+        (0x400000010203F003 if tail else 0x40000001020BF003) + (large << 32),
         mask,
-        (slot >> 8) + 0x270000239 + (off >> 2) + i % 2,
+        (slot >> 8) + (0xA0000240000239 if large else 0x270000239) + (off >> 2) + i % 2,
     )
 
 
-def _prepare(core, tile, half, block, parity):
+def _prepare(core, tile, half, block, parity, large=False):
     # Tiles 0/1 and 2/3 alternate issuing the layout and distribution packets.
     # Both sides observe the same sequence of twelve completion events.
     mask = (0x100 + (1 << (tile * 2 + core))) << 48
+    base = 0xA0000000 if large else 0
     if block == 0:
         event = 0x37 + parity
         yield (
@@ -79,7 +82,7 @@ def _prepare(core, tile, half, block, parity):
             0,
             0,
             0,
-            0,
+            base << 32,
             0x400000000300000F,
             0x300000F,
             0x16A,
@@ -89,15 +92,15 @@ def _prepare(core, tile, half, block, parity):
         yield (
             44,
             0x400000000300000F,
-            0,
+            base,
             mask + 0x41 + parity * 32,
-            0x1200800000400 + event,
+            0x1200800000400 + (base >> 2) + event,
         )
         yield (60, event)
     producer = tile // 2 == parity
     if producer:
-        yield _layout(mask, half, block, 0)
-        yield _layout(mask, half, block, 1)
+        yield _layout(mask, half, block, 0, large)
+        yield _layout(mask, half, block, 1, large)
     shared = (0x100 + (0x11 << (core + 2 * (tile % 2)))) << 48
     for row in range(3):
         if producer:
@@ -105,7 +108,7 @@ def _prepare(core, tile, half, block, parity):
             yield (60, 0x3A)
             if row < 2:
                 for i in range(2 * row + 2, 2 * row + 4):
-                    yield _layout(mask, half, block, i)
+                    yield _layout(mask, half, block, i, large)
         for col in (0, 2, 1, 3):
             event = 0x3B + parity * 48 + (tile % 2) * 12 + col * 3 + (0, 2, 1)[row]
             if producer:
@@ -113,10 +116,11 @@ def _prepare(core, tile, half, block, parity):
                 yield (
                     44,
                     0x400000004201F003 if row == 2 and col % 2 else 0x400000004205F003,
-                    lane * 0x600000,
+                    base + lane * 0x600000,
                     shared + (0x40 << col) + 1 + parity * 32,
                     (0, 0xC00000000000, 0x600000000000)[row]
                     + 0x2000000400
+                    + (base >> 2)
                     + lane * 0x180000
                     + event,
                 )
@@ -239,14 +243,20 @@ def _active(core, tile):
         yield (64, route + event)
 
 
-def schedule(hart):
-    """Emit (group, operands...) or a single SYSTEM immediate per record."""
+def program(hart, n=N):
+    """Emit packets, SYSTEM immediates and shared slab calls in hart order."""
     if type(hart) is not int or not 0 <= hart < 32:
         raise ValueError("Expected XH2 hart 0..31")
+    if type(n) is not int or n not in (N, LARGE):
+        raise ValueError("Expected native tile size 2048 or 4096")
     core, tile, lane = hart // 16, hart // 4 % 4, hart % 4
     if lane:
         yield from _barrier()
         yield from _barrier()
+    elif n == LARGE:
+        from .xh2_te_large import active
+
+        yield from active(core, tile)
     else:
         yield from _active(core, tile)
     yield (0xF00,)
@@ -263,3 +273,12 @@ def schedule(hart):
     yield (0xF20,)
     yield (0xFD0,)
     yield (0xFC0,)
+
+
+def schedule(hart, n=N):
+    """Expand calls for inspection of the dynamic command stream."""
+    for row in program(hart, n):
+        if row[0] == "call":
+            yield from row[1]
+        else:
+            yield row

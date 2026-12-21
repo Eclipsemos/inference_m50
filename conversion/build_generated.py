@@ -10,15 +10,22 @@ from inference.xh2_vector import OPS, compile_matmul, compile_vector
 _EMPTY_WEIGHTS = object()
 
 
-def _elf(image, code_size=None):
-    """One executable LOAD, one sized symbol, and a shared ELF string table."""
+def _elf(image, code_size=None, functions=()):
+    """One executable LOAD with contiguous functions and a shared string table."""
     names = b"\0kernel_entry\0.strtab\0.symtab\0"
+    entries = [(0, 1)]
+    for start, name in functions:
+        if start % 4 or start <= entries[-1][0] or start >= (code_size or len(image)):
+            raise ValueError("Invalid function offset")
+        entries.append((start, len(names)))
+        names += name.encode("ascii") + b"\0"
     base = 0x40000
     offset = 4096
     size = len(image)
     strings = offset + size
     symbols = (strings + len(names) + 7) & ~7
-    sections = symbols + 48
+    table_size = 24 * (1 + len(entries))
+    sections = symbols + table_size
     buf = bytearray(sections + 4 * 64)
     struct.pack_into(
         "<16sHHIQQQIHHHHHH",
@@ -42,14 +49,24 @@ def _elf(image, code_size=None):
     struct.pack_into("<IIQQQQQQ", buf, 64, 1, 5, offset, base, base, size, size, 4096)
     buf[offset:strings] = image
     buf[strings : strings + len(names)] = names
-    struct.pack_into(
-        "<IBBHQQ", buf, symbols + 24, 1, 0x12, 0, 1, base, code_size or size
-    )
+    ends = [off for off, _ in entries[1:]] + [code_size or size]
+    for i, (start, name) in enumerate(entries):
+        struct.pack_into(
+            "<IBBHQQ",
+            buf,
+            symbols + 24 * (i + 1),
+            name,
+            0x12,
+            0,
+            1,
+            base + start,
+            ends[i] - start,
+        )
     for i, row in enumerate(
         [
             (1, 1, 6, base, offset, size, 0, 0, 4, 0),
             (names.index(b".strtab"), 3, 0, 0, strings, len(names), 0, 0, 1, 0),
-            (names.index(b".symtab"), 2, 0, 0, symbols, 48, 2, 1, 8, 24),
+            (names.index(b".symtab"), 2, 0, 0, symbols, table_size, 2, 1, 8, 24),
         ],
         1,
     ):
@@ -153,8 +170,10 @@ def build(op, *dims, strides=(1, 1, 1)):
     return package("m52_" + op, image, a, b, y)
 
 
-def package(name, image, a, b, y, *, cores=1, workspace=0, code_size=None):
-    elf = _elf(image, code_size)
+def package(
+    name, image, a, b, y, *, cores=1, workspace=0, code_size=None, functions=()
+):
+    elf = _elf(image, code_size, functions)
     return _serialize(
         {
             1: name,

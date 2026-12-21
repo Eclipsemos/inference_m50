@@ -1,0 +1,20 @@
+{
+  "reference_sha256": "7f21c1e7af461df014353ee88e0b6da3aa2dd3904aa404c76d08b9abe6dd29d6",
+  "reference_upload": "1acfe6acef10e5fc666c9e621b0b714dd0dda602d6173d8fc7125ec65a2eeff9",
+  "generated_upload": "63286d254ad8e9fc27cc762bc6dc5df3e1d705c7b26be7d1e1957bc783037425",
+  "code_bytes": 117828,
+  "upload_bytes": 129112,
+  "harts": 32,
+  "default": {
+    "stream_sha256": "2b76284339d3c0e2aec6a1c6a1cc1440c099edde7586ed6d7ae66e6836ba9a2c",
+    "custom": 173336,
+    "system": 352,
+    "te": 4096
+  },
+  "relocated": {
+    "stream_sha256": "8d208dfaf954351cd5baea9d72df44686b2b2d8717f72d5da197ea48a2ef9086",
+    "custom": 173336,
+    "system": 352,
+    "te": 4096
+  }
+}

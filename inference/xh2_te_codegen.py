@@ -1,26 +1,30 @@
-"""Lower the fixed XH2 tensor schedule to position-relative control code."""
+"""Lower XH2 tensor schedules to position-relative control code."""
 
+from collections import Counter
 from functools import lru_cache
+from itertools import groupby
 import struct
 
 from .xh2_isa import Instruction, PACKETS, F3, SYSTEM, decode
-from .xh2_te import Address, schedule
+from .xh2_te import Address, N, LARGE, program
 from .xh2_vector import IO_OFFSET, _emit
 
 WORKSPACE_OFFSET = 296
 PAGE = 2048
+PAGE_REGS = (28, 29, 30, 7, 8, 9, 10, 11, 12, 13, 18, 19)
 
 
-def _jump(offset):
+def _jump(offset, rd=0):
     if offset % 4 or not 0 < offset < 1 << 20:
         raise ValueError("Dispatch target out of range")
     word = (
         ((offset >> 1 & 1023) << 21)
         | ((offset >> 11 & 1) << 20)
         | (offset & 0xFF000)
+        | (rd << 7)
         | 0x6F
     )
-    if decode(word) != Instruction("jal", 0, imm=offset):
+    if decode(word) != Instruction("jal", rd, imm=offset):
         raise ValueError("Jump round trip failed")
     return word
 
@@ -34,12 +38,12 @@ def _pool(plans):
                 v = arg.addend if isinstance(arg, Address) else arg
                 if v >= 2048:
                     constants.setdefault(v, len(constants) * 8)
-    if len(constants) * 8 > 3 * PAGE:
+    if len(constants) * 8 > len(PAGE_REGS) * PAGE:
         raise ValueError("Constant pool overflow")
     return constants
 
 
-def _issue(plan, constants):
+def _issue(plan, constants, pinned=None):
     # Each packet has at most eight inputs. Prepare all operands before issue.
     for key, *args in plan:
         if key in SYSTEM:
@@ -47,11 +51,14 @@ def _issue(plan, constants):
             continue
         registers = []
         for i, arg in enumerate(args):
+            if pinned and arg in pinned:
+                registers.append(pinned[arg])
+                continue
             value = arg.addend if isinstance(arg, Address) else arg
             reg = 20 + i
             if value >= 2048:
                 page, off = divmod(constants[value], PAGE)
-                yield _emit(Instruction("ld", reg, 28 + page, None, off))
+                yield _emit(Instruction("ld", reg, PAGE_REGS[page], None, off))
             elif value:
                 yield _emit(Instruction("addi", reg, 0, None, value))
             else:
@@ -71,11 +78,70 @@ def _issue(plan, constants):
             raise ValueError("Excess packet operands")
 
 
-@lru_cache(maxsize=1)
-def generate():
+def _slab_code(words, body, constants, symbols, hart):
+    # The 4096 slab reuses layout masks and mode words. x5 is dead after
+    # dispatch. x1 returns from the slab and x6 from a distribution sequence.
+    pages = (8 * len(constants) + PAGE - 1) // PAGE
+    spare = (5, 31, *PAGE_REGS[pages:])
+    frequent = Counter(v for _, *args in body for v in args if v >= 2048)
+    pinned = {}
+    for reg, (v, _) in zip(spare, frequent.most_common()):
+        page, off = divmod(constants[v], PAGE)
+        words.append(_emit(Instruction("ld", reg, PAGE_REGS[page], None, off)))
+        pinned[v] = reg
+    # Factor only identical runs of distribution packets and waits.
+    routines = {}
+    for shared, group in groupby(body, key=lambda row: row[0] in (44, 60)):
+        rows = tuple(group)
+        if shared and len(rows) >= 10:
+            routines.setdefault(rows, []).append(len(words))
+            words.append(0)
+        else:
+            words.extend(_issue(rows, constants, pinned))
+    words.append(0x8067)  # jalr x0, 0(x1)
+    for i, (rows, positions) in enumerate(routines.items()):
+        symbols.append((4 * len(words), f"hart_{hart}_dist_{i}"))
+        for pos in positions:
+            words[pos] = _jump(4 * (len(words) - pos), rd=6)
+        words.extend(_issue(rows, constants, pinned))
+        words.append(0x30067)  # jalr x0, 0(x6)
+
+
+def _lower(words, plan, constants, symbols, hart):
+    # A hart exits at SYSTEM 0xfc0. Its shared slab routine follows that exit.
+    calls = []
+    for row in plan:
+        if row[0] == "call":
+            calls.append(len(words))
+            words.append(0)
+        else:
+            words.extend(_issue((row,), constants))
+    if calls:
+        symbols.append((4 * len(words), f"hart_{hart}_slab"))
+        for pos in calls:
+            words[pos] = _jump(4 * (len(words) - pos), rd=1)
+        _slab_code(words, _body(plan), constants, symbols, hart)
+
+
+def _body(plan):
+    bodies = [r[1] for r in plan if r[0] == "call"]
+    if any(body is not bodies[0] for body in bodies):
+        raise ValueError("Expected a single shared slab per hart")
+    return bodies[0] if bodies else ()
+
+
+def generate(n=N):
     """Return (LOAD bytes, executable prefix size). No model or SDK input."""
-    plans = [list(schedule(h)) for h in range(32)]
-    constants = _pool(plans)
+    return assemble(n)[:2]
+
+
+@lru_cache(maxsize=2, typed=True)
+def assemble(n):
+    """Include function offsets so the ELF inspector can resolve calls."""
+    plans = [list(program(h, n)) for h in range(32)]
+    constants = _pool(
+        [r for r in plan if r[0] != "call"] + list(_body(plan)) for plan in plans
+    )
     prologue = [
         Instruction("csrrs", 5, 0, None, 0xCF3),
         Instruction("srli", 5, 5, None, 24),
@@ -100,19 +166,22 @@ def generate():
                 0,
             ]
         )
+    symbols = []
     for hart, plan in enumerate(plans):
+        if n == LARGE:
+            symbols.append((4 * len(words), f"hart_{hart}"))
         pos = dispatch + hart * 3 + 2
         words[pos] = _jump(4 * (len(words) - pos))
-        words.extend(_issue(plan, constants))
+        _lower(words, plan, constants, symbols, hart)
     code_bytes = 4 * len(words)
     pool_start = (code_bytes + 7) & ~7
     for page in range(pages):
         pos = bases + 2 * page
         delta = pool_start + page * PAGE - 4 * pos
         hi = (delta + 2048) & ~4095
-        reg = 28 + page
+        reg = PAGE_REGS[page]
         words[pos] = hi | (reg << 7) | 0x17
         words[pos + 1] = _emit(Instruction("addi", reg, reg, None, delta - hi))
     code = struct.pack(f"<{len(words)}I", *words)
     pool = struct.pack(f"<{len(constants)}Q", *constants)
-    return code + bytes(pool_start - code_bytes) + pool, code_bytes
+    return code + bytes(pool_start - code_bytes) + pool, code_bytes, tuple(symbols)

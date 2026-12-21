@@ -11,12 +11,12 @@ from time import perf_counter_ns
 import numpy as np
 
 from .build_te import build
-from .trace_matmul import REFERENCE
+from .trace_matmul import REFERENCES
 from .verify_matmul_ops import inputs
 from .verify_upload import readback
 from inference import xh2_runtime as rt
 from inference.hmm_executable import inspect_file
-from inference.xh2_te import N, WORK_BYTES
+from inference.xh2_te import N
 
 PAD = 65536
 FILL = 0xA5
@@ -26,17 +26,18 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def samples(with_reference):
-    a, b, target = inputs(N)
+def samples(with_reference, size=None):
+    n = N if size is None else size
+    a, b, target = inputs(n)
     yield "hadamard", a, b, target
     rng = np.random.default_rng(53)
-    b = rng.integers(-3, 4, size=(1, N, N), dtype=np.int16).astype("<f2")
-    yield "identity", np.eye(N, dtype="<f2")[None], b, b
-    perm = rng.permutation(N)
-    yield "permutation", np.eye(N, dtype="<f2")[perm][None], b, b[:, perm, :]
+    b = rng.integers(-3, 4, size=(1, n, n), dtype=np.int16).astype("<f2")
+    yield "identity", np.eye(n, dtype="<f2")[None], b, b
+    perm = rng.permutation(n)
+    yield "permutation", np.eye(n, dtype="<f2")[perm][None], b, b[:, perm, :]
     # Inexact under BFP. Use the original compiled result as the bitwise oracle.
     if with_reference:
-        a, b = rng.standard_normal((2, 1, N, N), dtype=np.float32).astype("<f2")
+        a, b = rng.standard_normal((2, 1, n, n), dtype=np.float32).astype("<f2")
         yield "fractional", a, b, None
 
 
@@ -49,7 +50,7 @@ def guarded(module):
         regions.append(region)
         return region.slice(PAD, n)
 
-    module.manager.workspace = allocate(WORK_BYTES)
+    module.manager.workspace = allocate(module.workspace_size)
     for name, info in [*module.inputs.items(), *module.outputs.items()]:
         tensor = rt.Tensor(info, allocate(info.size))
         (module.set_dev_output if name == "y" else module.set_dev_input)(name, tensor)
@@ -65,7 +66,7 @@ def check_guards(regions):
                 raise ValueError("Tensor or workspace guard changed")
 
 
-def run(paths, index, rounds):
+def run(paths, index, rounds, size=N):
     modules = {}
     guards = []
     hashes = {}
@@ -76,7 +77,7 @@ def run(paths, index, rounds):
         modules[label] = module
         hashes[label] = readback(module, elf)
     results = {}
-    for name, a, b, target in samples("reference" in paths):
+    for name, a, b, target in samples("reference" in paths, size):
         for label, module in modules.items():
             module.set_input("a", a)
             module.set_input("b", b)
@@ -123,24 +124,26 @@ def run(paths, index, rounds):
     )
 
 
-def verify(index, reference=None, rounds=21):
+def verify(index, reference=None, rounds=21, size=N):
     if rounds < 1:
         raise ValueError("Expected at least one iteration")
     with TemporaryDirectory() as tmp:
         paths = {}
         if reference:
-            if digest(reference.read_bytes()) != REFERENCE:
-                raise ValueError("Expected the M2 MatMul 2048 reference")
+            if digest(reference.read_bytes()) != REFERENCES[size]:
+                raise ValueError(f"Expected the M2 MatMul {size} reference")
             paths["reference"] = reference
-        generated = Path(tmp) / "m53.hmm"
-        data = build()
+        generated = Path(tmp) / "generated.hmm"
+        data = build(size)
         generated.write_bytes(data)
         paths["generated"] = generated
         before = rt.free_bytes(index)
-        result = run(paths, index, rounds)
+        result = run(paths, index, rounds, size)
         result.update(
             hmm_sha256=digest(data), free_before=before, free_after=rt.free_bytes(index)
         )
+        if result["free_after"] != before:
+            raise ValueError("Device free memory changed")
         return result
 
 
@@ -149,5 +152,6 @@ if __name__ == "__main__":
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--rounds", type=int, default=21)
+    parser.add_argument("--size", type=int, choices=REFERENCES, default=N)
     args = parser.parse_args()
-    print(json.dumps(verify(args.device, args.reference, args.rounds)))
+    print(json.dumps(verify(args.device, args.reference, args.rounds, args.size)))
