@@ -40,3 +40,20 @@ print(mod.get_output("y").numpy())
 [Attention(heads, kv_heads, dim, capacity, device=0)](attention.py) 接受 [token, head, dim] 的 FP32 Q、K、V。查询头数须为 KV 头数的整数倍。Q、K 在调用前完成旋转。单个 HMM0 将 K/V 追加到设备输出缓冲区，逐头计算缩放点积、对可见前缀做 Softmax，再加权求和。临时分数每次只用一行，工作区为 4 × capacity 字节。每个调用对象处理一个序列，跨块共享同一对设备缓存。reset() 仅将逻辑位置归零，后续访问限定在新序列已写入的范围内。
 
 主机在提交前拒绝越界，生成代码也检查位置。直接使用底层图时需绑定历史输出，保证位置合法且历史已初始化。执行 `python -m conversion.verify_attention` 可复测 MHA、GQA 和 MQA。[两卡结果](baselines/m58/sathex.jsonl)对比一次预填充、四段处理和逐 token 执行，最大绝对误差 2.39×10⁻⁷ 以内。每段之后逐元素检查有效 KV 内容，验证达到容量后拒绝追加。
+
+## M5.9 · 完整稠密解码层
+
+[DecoderBlock](block.py) 接收 FP32 权重字典和 `Config`，七个投影矩阵采用 [输入,输出] 排列并自动量化为 W4 或 W8。两次前置 RMSNorm、Q/K/V、可选逐头 Q/K 归一化、RoPE、因果注意力、输出投影、两次残差、SwiGLU 门控前馈组成 17 或 19 个 HMM0。主机按顺序提交，每个算子的输出直接绑定为后续输入。权重、KV 和中间激活都保留在卡上，主机传入隐藏状态、位置和旋转表，读取最终隐藏状态。一个实例同时管理一条序列，可用 reset() 从头开始。
+
+```python
+from conversion.block import DecoderBlock, Config
+from conversion.verify_block import example
+
+cfg = Config(4, 2, 8, 65, 11, bits=4, group=7)
+weights, x = example(cfg)
+layer = DecoderBlock(cfg, weights, device=0)
+prefill = layer(x[:6])
+decode = layer(x[6:7])
+```
+
+执行 `python -m conversion.verify_block`。[两卡各三种配置](baselines/m59/sathex.jsonl)覆盖 MHA、MQA、GQA，INT4 和 INT8，含 Q/K 归一化开关。独立 CPU 对照重新逐组量化，用稠密矩阵、复数旋转和显式因果掩码计算。全段逐项核对中间结果，再比较四段及逐 token 输出和 KV。全部中间值最大绝对误差低于 1.45×10⁻⁶，层输出低于 8.32×10⁻⁷。测试使用固定种子合成的 32 或 64 维隐藏状态，范围是单个无偏置、无 MoE 的解码层。
