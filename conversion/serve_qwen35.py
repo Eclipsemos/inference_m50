@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import numpy as np
 
-from .qwen35 import TextModel, load
+from .qwen35 import TextModel, load, parallel_attention
 from .qwen35_cache import PrefixCache
 
 MODEL = "qwen3.5-0.8b-xh2"
@@ -218,7 +218,7 @@ class Handler(BaseHTTPRequestHandler):
         )
 
 
-def build(model, tokenizer, devices, port, entries=2):
+def build(model, tokenizer, devices, port, entries=2, parallel=False):
     from tokenizers import Tokenizer
 
     if not devices or len(set(devices)) != len(devices):
@@ -230,6 +230,8 @@ def build(model, tokenizer, devices, port, entries=2):
     ):
         raise ValueError("Check Qwen3.5 tokenizer")
     programs = load(model)
+    if parallel:
+        programs = parallel_attention(programs)
     workers = [Worker(programs, d, entries) for d in devices]
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = False
@@ -247,9 +249,15 @@ if __name__ == "__main__":
     parser.add_argument("--devices", type=int, nargs="+", default=[0])
     parser.add_argument("--port", type=int, default=18068)
     parser.add_argument("--entries", type=int, default=2)
+    parser.add_argument("--parallel-attention", action="store_true")
     args = parser.parse_args()
     with build(
-        args.model, args.tokenizer, args.devices, args.port, args.entries
+        args.model,
+        args.tokenizer,
+        args.devices,
+        args.port,
+        args.entries,
+        args.parallel_attention,
     ) as service:
         print(f"Serving {MODEL} on http://127.0.0.1:{service.server_port}", flush=True)
         try:

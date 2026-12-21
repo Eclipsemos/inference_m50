@@ -326,6 +326,27 @@ def optimize(programs):
     }
 
 
+def parallel_attention(programs):
+    """Upgrade exactly six known causal attention kernels without repacking weights."""
+    from .qwen35_attention import decode_attention
+
+    p = programs[0]
+    steps = []
+    count = 0
+    for s in p.steps:
+        if s.outputs[-1].endswith(".values"):
+            capacity = _layout(s.data)[1][-1][1].shape[0]
+            data = decode_attention(capacity)
+            if s.data not in (data, build_attention(1, 8, 2, 256, capacity)):
+                raise ValueError("Unknown Qwen GQA layout")
+            s = Step(data, s.inputs, s.outputs)
+            count += 1
+        steps.append(s)
+    if count != 6 or plan(steps, p.constants, p.outputs) != p.plan:
+        raise ValueError("Attention layout changed")
+    return {0: Program(steps, p.constants, p.outputs, p.plan, p.blocks)}
+
+
 class TextModel:
     def __init__(self, programs, device=0, *, group_size=None, chunk_size=1):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
@@ -475,6 +496,7 @@ if __name__ == "__main__":
     run.add_argument("--device", type=int, default=0)
     run.add_argument("--count", type=int, default=4)
     run.add_argument("--group-size", type=int)
+    run.add_argument("--parallel-attention", action="store_true")
     args = parser.parse_args()
     if args.action == "compile":
         save(
@@ -495,7 +517,10 @@ if __name__ == "__main__":
         from tokenizers import Tokenizer
 
         tok = Tokenizer.from_file(str(args.tokenizer))
-        model = TextModel(load(args.path), args.device, group_size=args.group_size)
+        programs = load(args.path)
+        if args.parallel_attention:
+            programs = parallel_attention(programs)
+        model = TextModel(programs, args.device, group_size=args.group_size)
         ids = tok.encode(args.prompt, add_special_tokens=False).ids
         new = list(model.generate(ids, args.count))
         print(tok.decode(new))

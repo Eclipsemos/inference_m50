@@ -7,7 +7,7 @@ from time import perf_counter
 
 import numpy as np
 
-from .qwen35 import TextModel, VOCAB, load
+from .qwen35 import TextModel, VOCAB, load, parallel_attention
 from .block import launch_groups
 from inference import xh2_runtime as rt
 
@@ -66,8 +66,10 @@ def compare(model, source):
     )
 
 
-def run(path, device, refs, group_size=None, chunk_size=1):
+def run(path, device, refs, group_size=None, chunk_size=1, parallel=False):
     programs = load(path)
+    if parallel:
+        programs = parallel_attention(programs)
     model = TextModel(programs, device, group_size=group_size, chunk_size=chunk_size)
     start = perf_counter()
     model.bind()
@@ -76,6 +78,7 @@ def run(path, device, refs, group_size=None, chunk_size=1):
     mods = model.session.pipelines[0].modules
     return dict(
         device=device,
+        parallel_attention=parallel,
         chunk_size=chunk_size,
         bind_seconds=bind_seconds,
         chunk_groups=len(model.chunk.groups) if model.chunk else 0,
@@ -97,11 +100,19 @@ if __name__ == "__main__":
     parser.add_argument("refs", type=Path, nargs="+")
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--group-size", type=int)
+    parser.add_argument("--parallel-attention", action="store_true")
     parser.add_argument("--chunk-size", type=int, choices=[1, 4, 8, 16], default=1)
     parser.add_argument("-o", "--output", type=Path, required=True)
     args = parser.parse_args()
     before = rt.free_bytes(args.device)
-    row = run(args.model, args.device, args.refs, args.group_size, args.chunk_size)
+    row = run(
+        args.model,
+        args.device,
+        args.refs,
+        args.group_size,
+        args.chunk_size,
+        args.parallel_attention,
+    )
     row.update(free_before=before, free_after=rt.free_bytes(args.device))
     if row["free_before"] != row["free_after"]:
         raise ValueError("Device memory changed")

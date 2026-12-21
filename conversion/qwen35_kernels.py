@@ -9,7 +9,7 @@ from inference.xh2_te import _sync, _barrier
 from inference.xh2_vector import _branch
 
 
-def parallel(c, name, *, rendezvous=True):
+def parallel(c, name, *, rendezvous=True, workspace=0):
     """Each of the 32 XH2 harts owns a disjoint output partition."""
     # Wait for every writer before publishing the output to another launch.
     c.i("csrrs", 5, 0, 0xCF2)
@@ -43,7 +43,12 @@ def parallel(c, name, *, rendezvous=True):
             _issue([(0xFF0,), (57, 0, 0, 0), (0xF20,), (0xFD0,), (0xFC0,)], {})
         )
     return package_io(
-        name, struct.pack(f"<{len(words)}I", *words), c.inputs, c.outputs, cores=2
+        name,
+        struct.pack(f"<{len(words)}I", *words),
+        c.inputs,
+        c.outputs,
+        cores=2,
+        workspace=workspace,
     )
 
 
