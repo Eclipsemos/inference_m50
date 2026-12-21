@@ -494,6 +494,10 @@ if __name__ == "__main__":
     run.add_argument("tokenizer", type=Path)
     run.add_argument("prompt")
     run.add_argument("--device", type=int, default=0)
+    run.add_argument(
+        "--second-device", type=int, help="Relay the remaining layers to this card"
+    )
+    run.add_argument("--split-after", type=int, default=12)
     run.add_argument("--count", type=int, default=4)
     run.add_argument("--group-size", type=int)
     run.add_argument("--parallel-attention", action="store_true")
@@ -520,7 +524,16 @@ if __name__ == "__main__":
         programs = load(args.path)
         if args.parallel_attention:
             programs = parallel_attention(programs)
-        model = TextModel(programs, args.device, group_size=args.group_size)
+        if args.second_device is None:
+            model = TextModel(programs, args.device, group_size=args.group_size)
+        else:
+            from .qwen35_split import SplitModel
+
+            if args.group_size is not None:
+                parser.error("Layer split uses the default group size")
+            model = SplitModel(
+                programs, (args.device, args.second_device), args.split_after
+            )
         ids = tok.encode(args.prompt, add_special_tokens=False).ids
         new = list(model.generate(ids, args.count))
         print(tok.decode(new))

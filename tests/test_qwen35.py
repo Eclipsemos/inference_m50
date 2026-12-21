@@ -171,6 +171,47 @@ class TensorEngine(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(expand(steps, 32))
 
+    def test_layer_split(self):
+        from conversion.qwen35_split import split, SplitModel
+
+        for boundary in (1, 12, 23):
+            edge, left, right = split(self.fused, boundary)
+            self.assertEqual(left.outputs, (edge,))
+            self.assertEqual(set(right.plan["feeds"]), {edge, "position", "phase"})
+            self.assertEqual(left.steps + right.steps, self.fused[0].steps)
+            self.assertEqual(
+                set(left.constants) | set(right.constants), set(self.fused[0].constants)
+            )
+            self.assertEqual(len(left.plan["cache"]), boundary * 2)
+        for bad in (0, 24, True):
+            with self.assertRaises(ValueError):
+                split(self.fused, bad)
+        with self.assertRaises(ValueError):
+            SplitModel(self.fused, (0, 0))
+
+    def test_split_card(self):
+        row = json.loads((BASE.parent / "m77/sathex.jsonl").read_text())
+        self.assertEqual(row["devices"], [0, 1])
+        self.assertEqual(row["free_before"], row["free_after"])
+        self.assertTrue(
+            all(
+                a > b
+                for a, b in zip(row["free_before"], row["free_loaded"], strict=True)
+            )
+        )
+        self.assertEqual(sum(x["steps"] for x in row["parts"]), 1098)
+        ref = json.loads((BASE.parent / "m76/model.jsonl").read_text().splitlines()[0])
+        for a, b in zip(row["samples"], ref["samples"], strict=True):
+            self.assertEqual(a["ids"], b["ids"])
+            for x, y in zip(a["results"], b["results"], strict=True):
+                for k in ("token", "rmse", "peak", "cosine"):
+                    self.assertEqual(x[k], y[k])
+        self.assertEqual(
+            len(row["transfers"]),
+            sum(len(s["ids"]) + len(s["results"]) - 1 for s in row["samples"]),
+        )
+        self.assertTrue(all(x["bytes"] == 4096 for x in row["transfers"]))
+
     def test_optimized(self):
         from conversion.qwen35 import optimize
         from conversion.qwen35_prefill import expand
