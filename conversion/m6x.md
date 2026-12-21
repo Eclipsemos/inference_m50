@@ -65,3 +65,23 @@ curl -s http://127.0.0.1:18068/v1/chat/completions -H 'Content-Type: application
 支持 `/health`、`/v1/models`、`/v1/completions` 的字符串 prompt 和 `/v1/chat/completions` 的单轮用户文本。限定贪心、非流式、单条结果，默认最多生成 16 token，验证包上下文容量为 256。响应的 xh2 字段包含卡号、缓存命中长度、生成 ID 和引擎耗时。每张卡独占执行一次请求，优先分配已保存最长前缀的空闲卡。无空闲卡返回 503。计算异常返回 500 并停用对应卡，需要检查驱动状态后重启该服务。缓存限单机可信环境使用，可用 `--entries 0` 关闭。
 
 早期卡 0 的对话请求出现驱动超时并返回 500。增加同步并重新编译后，[逐卡 HTTP 验证](baselines/m68/sathex.jsonl)均通过，英文续写和两次中文问答的输出 ID 均与 CPU 样本一致。中文首 token 从 16.65 和 16.91 秒降至重复请求的 1.44 和 1.46 秒。服务用时不含装载、HTTP 处理和分词。验证命令为 `python3 -m conversion.verify_service guarded.xh2 tokenizer.json --device 0 -o service0.json`，另一张卡改用 1 和独立输出文件。临时端口在测试结束时关闭。
+
+## M6.9 双卡连续请求
+
+同一服务的每张卡各驻留一份模型，各自维护前缀缓存。每个请求独占一张卡，单条序列的容量和速度仍受单卡限制。启动时使用 M6.8 新编译的程序包。
+
+```bash
+python3 -m conversion.serve_qwen35 guarded.xh2 tokenizer.json --devices 0 1 --port 18068
+```
+
+[双卡测试](verify_dual.py)自行启动临时服务。先停止上述手工启动的实例，避免同卡竞争。原有 8081 无需停止。
+
+```bash
+OPENBLAS_NUM_THREADS=1 python3 -m conversion.verify_dual guarded.xh2 tokenizer.json --rounds 4 -o dual.json
+```
+
+[实测明细](baselines/m69/sathex.jsonl)中，4 轮共 8 对并发请求，每对各占用卡 0 和卡 1。每轮先英文续写再中文问答。第一轮两卡都未命中缓存，后三轮各自复用 4 和 21 个位置。16 次请求全部返回预期文本和 ID，每轮结束后健康检查均保留两张卡。首轮两条中文问答共用 19.60 秒，后续三对各用 2.99、2.86 和 2.83 秒。
+
+整个请求阶段耗时 46.76 秒，生成 40 个 token（含 8 个结束符），合计 0.855 token/s。仅计后 6 对缓存命中的 HTTP 请求，合计 1.518 token/s。这两个数包含预填充和 HTTP 开销，排除了模型装载。每卡可用显存从 21,087,363,072 字节降到 16,513,114,112 字节，退出后均恢复到初始值。
+
+另用最终同步版本的程序包执行 M6.6 的同一组[完整词表对照](baselines/m69/scores.jsonl)。16 步的贪心 token、RMSE、峰值误差和余弦相似度与 M6.6 一致。短输入去掉首 token 后的 8 步为 0.885 token/s，中文对话首 token 分别用时 16.78 和 16.50 秒。同步改动后，本轮逐卡 HTTP 测试、双卡并发和词表对照期间均未观察到新的驱动超时。当前证据只覆盖短样本和有限轮次，无法确认早期超时已根治，长时间运行和长上下文仍待验证。
