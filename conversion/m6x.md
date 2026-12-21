@@ -36,3 +36,14 @@ wait "$pid"
 [最终双卡记录](baselines/m66/sathex.jsonl)中，16 步输出及逐步误差指标与 M6.5 相同。22 token 对话的首 token 用时降至 16.52 和 16.48 秒，平均缩短约 30%。短输入去掉首 token 的 8 步为 0.888 token/s。首 token 统计不含加载和绑定，后者分别用时 10.76 和 14.25 秒。
 
 早期逐个分配内核和临时张量的实现中，卡 0 在分组上限 8、4、1 和单卡试验均出现过驱动超时。另有一次卡 1 上两项验证重叠，其中一项超时，另一项被取消。驱动自动恢复。采用上述内存复用并避免同卡重叠后两卡并行通过整轮，尚未定位超时根因。
+
+## M6.7 前缀复用
+
+[前缀缓存](qwen35_cache.py)以完整 token ID 序列匹配已保存的最长前缀，保留最后一个输入用于首步打分。每份快照在主机内存占用 26,492,928 字节，包含卷积、递推、K 和 V 共 48 个张量。每个模型独立持有，默认保留两份，按最近使用顺序淘汰，设为 0 可禁用。
+
+```bash
+OPENBLAS_NUM_THREADS=1 python3 -m conversion.verify_prefix narrow.xh2 english.npz expected.npz --device 0 -o prefix0.json
+OPENBLAS_NUM_THREADS=1 python3 -m conversion.verify_prefix narrow.xh2 english.npz expected.npz --device 1 -o prefix1.json
+```
+
+[两张卡各自完成的验证](baselines/m67/sathex.jsonl)覆盖首次、重复、延长、无关输入和淘汰后重算。重复请求复用 4 个位置，首 token 从 3.99 和 4.18 秒降至 1.06 和 1.24 秒。重复和延长请求的对应词表分数及最终四类状态摘要与重算逐字节一致。测量含快照传输，不含额外的校验读回。此前两卡在分组上限 4 时均出现驱动超时，改回默认上限 8 后卡 1 也有一次超时。表中只记录完成校验的轮次，不能用来估算稳定性。
