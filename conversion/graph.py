@@ -40,6 +40,7 @@ def plan(steps, constants, outputs):
     first = {}
     feeds = set()
     cache = set()
+    padded = set()
     for i, step in enumerate(steps):
         inputs, results = _layout(step.data)
         for name, (_, info) in zip(step.inputs, inputs, strict=True):
@@ -64,6 +65,8 @@ def plan(steps, constants, outputs):
             if name in infos or name in constants:
                 raise ValueError(f"Redefined output {name}")
             infos[name] = info
+            if port == "te_padded":
+                padded.add(name)
             if port in CACHE_PORTS:
                 cache.add(name)
             else:
@@ -80,9 +83,15 @@ def plan(steps, constants, outputs):
     sizes = []
     ends = []
     alloc = {}
+    pad_slots = set()
     for name, start in first.items():
         n = infos[name].size
-        free = [j for j, end in enumerate(ends) if end < start]
+        # Keep zero-filled input padding isolated from all other writers.
+        free = [
+            j
+            for j, end in enumerate(ends)
+            if end < start and (j in pad_slots) == (name in padded)
+        ]
         if free:
             slot = min(free, key=lambda j: abs(sizes[j] - n))
             sizes[slot] = max(sizes[slot], n)
@@ -91,6 +100,8 @@ def plan(steps, constants, outputs):
             slot = len(sizes)
             sizes.append(n)
             ends.append(last[name])
+            if name in padded:
+                pad_slots.add(slot)
         alloc[name] = dict(slot=slot, first=start, last=last[name], size=n)
     live = max(
         sum(a["size"] for a in alloc.values() if a["first"] <= i <= a["last"])

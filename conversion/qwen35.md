@@ -60,4 +60,4 @@ python3 -m conversion.verify_qwen35 qwen35.xh2 expected.npz english.npz --device
 wait "$p0"
 ```
 
-后续优先对投影与词表输出头分项计时，验证张量引擎分块、权重布局和精度，再在相同输入上复测端到端延迟。
+[M6.2 张量引擎版本](qwen35_te.md)已完成投影和词表输出头加速，提供同卡分项计时、共同输入的生成速度和精度对照。

@@ -1,0 +1,203 @@
+"""Residual-split matrix-vector products on the XH2 G32E8 tensor engine."""
+
+from functools import lru_cache
+import numpy as np
+
+from .build_te import _matrix, build_shape
+from .qwen35_kernels import parallel, partition
+from .xh2_scalar import Kernel, tensor
+from inference.xh2_te import N
+
+WIDTH = N // 2
+GROUP = 64
+ROWS = 4
+
+
+def split_weights(w):
+    """Pack a BF16 [output,input] tile as consecutive primary and residual columns."""
+    n, k = w.shape
+    if not (0 < n <= N and 0 < k <= WIDTH and k % GROUP == 0 and w.dtype == np.int16):
+        raise ValueError("Invalid TE weight tile")
+    v = (w.astype(np.int32) << 16).view(np.float32).reshape(n, -1, GROUP)
+    peak = np.max(np.abs(v), axis=-1, keepdims=True)
+    scale = np.exp2(np.ceil(np.log2(np.maximum(peak, 2.0**-16) / 63)))
+    hi = np.rint(v / scale) * scale
+    packed = np.zeros((n, N), np.float16)
+    packed[:, :k] = hi.reshape(n, k)
+    packed[:, WIDTH : WIDTH + k] = ((v - hi) * 64).reshape(n, k)
+    if not np.isfinite(packed).all():
+        raise ValueError("Non-finite FP16 tile")
+    return packed.T[None]
+
+
+def _half(c, src, ptr):
+    # fcvt.h.s, fmv.x.h, sh
+    c.word(34 << 25 | src << 15 | 7 << 12 | 8 << 7 | 83, "fp_raw")
+    c.word(114 << 25 | 8 << 15 | 21 << 7 | 83, "fp_raw")
+    c.word(21 << 20 | ptr << 15 | 1 << 12 | 35, "sh")
+
+
+def _float(c, ptr, f):
+    # lhu, fmv.h.x, fcvt.s.h
+    c.word(ptr << 15 | 5 << 12 | 21 << 7 | 3, "lhu")
+    c.word(122 << 25 | 21 << 15 | f << 7 | 83, "fp_raw")
+    c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
+
+
+@lru_cache(None)
+def pack(k, start):
+    """Overwrite four rows in an otherwise zero tile. Two harts share each scale."""
+    width = min(WIDTH, k - start)
+    if start % WIDTH or start < 0 or width not in (512, 1024):
+        raise ValueError("Invalid TE activation tile")
+    c = Kernel([tensor("x", (1, k))], [_matrix("te_padded", N, (ROWS, N))])
+    c.li(6, 4 * start)
+    c.r("add", 10, 10, 6)
+    # Always initialize all four rows, including the half not selected by each row.
+    partition(c, 11, WIDTH // 32 * 2)
+    for j in range(1, 8):
+        c.li(6, j * WIDTH * 2)
+        c.r("add", 11 + j, 11, 6)
+    c.i("csrrs", 28, 0, 0xCF2)
+    c.i("andi", 28, 28, 31)
+    c.i("srli", 29, 28, 1)
+    c.li(6, 4 * GROUP)
+    c.r("mul", 29, 29, 6)
+    c.r("add", 10, 10, 29)
+    # The last half-width tile has 16 inactive harts. Clamp their input base
+    # to a valid group and multiply by zero before splitting.
+    c.li(6, 4 * (width - GROUP))
+    c.word(29 << 20 | 6 << 15 | 3 << 12 | 7 << 7 | 0x33, "sltu")
+    c.r("mul", 6, 29, 7)
+    c.r("sub", 10, 10, 6)
+    c.li(6, 1)
+    c.r("sub", 7, 6, 7)
+    c.fp("float", 9, 7)
+    c.const(0, 0)
+    c.const(1, 2**-16)
+    with c.loop(6, GROUP):
+        c.load(2, 10)
+        c.fp("max", 1, 1, 2)
+        c.fp("sub", 2, 0, 2)
+        c.fp("max", 1, 1, 2)
+        c.add(10, 4)
+    c.add(10, -4 * GROUP)
+    c.i("andi", 28, 28, 1)
+    c.li(6, 2 * GROUP)
+    c.r("mul", 28, 28, 6)
+    c.r("add", 10, 10, 28)
+    # Round peak / 63 up to a power of two in FP32.
+    c.const(2, 1 / 63)
+    c.fp("mul", 1, 1, 2)
+    c.word(112 << 25 | 1 << 15 | 7 << 7 | 83, "fp_raw")
+    c.li(6, (1 << 23) - 1)
+    c.r("add", 7, 7, 6)
+    c.i("srli", 7, 7, 23)
+    c.word(23 << 20 | 7 << 15 | 1 << 12 | 7 << 7 | 19, "slli")
+    c.fp("bits", 1, 7)
+    c.const(5, 64)
+    with c.loop(6, WIDTH // 32):
+        c.load(2, 10)
+        c.fp("mul", 2, 2, 9)
+        c.fp("div", 3, 2, 1)
+        c.fp("int", 7, 3)
+        c.fp("float", 3, 7)
+        c.fp("mul", 3, 3, 1)
+        c.fp("sub", 4, 2, 3)
+        c.fp("mul", 4, 4, 5)
+        for ptr, src in enumerate((3, 0, 4, 0, 0, 3, 0, 4), 11):
+            _half(c, src, ptr)
+            c.add(ptr, 2)
+        c.add(10, 4)
+    return parallel(c, "qwen35_te_pack")
+
+
+@lru_cache(None)
+def reduce_tile(n, count):
+    if not 0 < n <= N or n % 32 or not 1 <= count <= 4:
+        raise ValueError("Invalid TE reduction")
+    c = Kernel(
+        [_matrix(f"y{i}", N, (ROWS, n)) for i in range(count)], [tensor("out", (1, n))]
+    )
+    for i in range(count):
+        partition(c, 10 + i, n // 32 * 2)
+    partition(c, 10 + count, n // 32 * 4)
+    c.const(6, 1 / 64)
+    c.li(22, 2 * N)
+    with c.loop(6, n // 32):
+        c.const(0, 0)
+        for i in range(count):
+            c.add(20, 0, 10 + i)
+            for j in range(1, 5):
+                _float(c, 20, j)
+                c.r("add", 20, 20, 22)
+            c.fp("mul", 4, 4, 6)
+            c.fp("add", 4, 4, 3)
+            c.fp("add", 4, 4, 2)
+            c.fp("mul", 4, 4, 6)
+            c.fp("add", 4, 4, 1)
+            c.fp("add", 0, 0, 4)
+            c.add(10 + i, 2)
+        c.store(0, 10 + count)
+        c.add(10 + count, 4)
+    return parallel(c, "qwen35_te_reduce")
+
+
+@lru_cache(None)
+def concatenate(sizes):
+    if not 2 <= len(sizes) <= 10 or any(n <= 0 or n % 32 for n in sizes):
+        raise ValueError("Invalid TE output tiles")
+    c = Kernel(
+        [tensor(f"x{i}", (1, n)) for i, n in enumerate(sizes)],
+        [tensor("out", (1, sum(sizes)))],
+    )
+    for i, n in enumerate(sizes):
+        partition(c, 10 + i, n // 32 * 4)
+        c.add(22, 0, 10 + len(sizes))
+        partition(c, 22, n // 32 * 4)
+        with c.loop(6, n // 32):
+            c.load(0, 10 + i)
+            c.store(0, 22)
+            c.add(10 + i, 4)
+            c.add(22, 4)
+        c.li(6, n * 4)
+        c.r("add", 10 + len(sizes), 10 + len(sizes), 6)
+    return parallel(c, "qwen35_te_join")
+
+
+@lru_cache(None)
+def matmul(n):
+    return build_shape(ROWS, N, n)
+
+
+def project(emit, weight, src, w, dst):
+    """Split K into 1024 values and N into 2048 outputs per physical product."""
+    n, k = w.shape
+    if k not in (1024, 2048, 3584) or n % 32 or n <= 0:
+        raise ValueError("Unexpected projection shape")
+    tiles = [emit(pack(k, s), (src,), f"{dst}.a{s}") for s in range(0, k, WIDTH)]
+    parts = []
+    for r in range(0, n, N):
+        m = min(N, n - r)
+        partial = []
+        for j, a in enumerate(tiles):
+            s = j * WIDTH
+            key = f"{dst}.b{r}_{s}"
+            b = weight(key, split_weights(w[r : r + m, s : s + WIDTH]))
+            partial.append(emit(matmul(m), (a, b), f"{dst}.te{r}_{s}"))
+        name = dst if n <= N else f"{dst}.y{r}"
+        parts.append((emit(reduce_tile(m, len(tiles)), partial, name), m))
+    level = 0
+    while len(parts) > 1:
+        new = []
+        for j in range(0, len(parts), 10):
+            batch = parts[j : j + 10]
+            if len(batch) == 1:
+                new.extend(batch)
+                continue
+            args, sizes = zip(*batch)
+            name = dst if len(parts) <= 10 else f"{dst}.join{level}_{j}"
+            new.append((emit(concatenate(sizes), args, name), sum(sizes)))
+        parts = new
+        level += 1
+    return dst

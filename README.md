@@ -1,8 +1,8 @@
-# 后摩 M50 推理引擎 · M6.1
+# 后摩 M50 推理引擎 · M6.2
 
 CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversion/driver.md)。Python 直接调用 Linux XH2A 内核驱动，管理显存、传输数据并提交计算。推理无需安装后摩 CLI、TCIM Runtime、HAL 或 SDK。默认服务加载含可信 XH2 预编译 HMM 图的后摩 GGUF，支持分词器、FP16 词向量和已验证的文本、视觉及 MTP 图。
 
-实验性[独立编译器](conversion/qwen35.md)可从原始 BF16 权重生成 Qwen3.5-0.8B 的完整文本程序包。使用单独的命令行入口运行，当前主要用于数值验证。
+实验性[独立编译器](conversion/qwen35.md)可从原始 BF16 权重生成 Qwen3.5-0.8B 的完整文本程序包。使用单独的命令行入口运行，编译时可选 [`--te` 张量引擎加速](conversion/qwen35_te.md)。
 
 每张卡常驻一个独立模型实例，每次处理一个请求。双卡模式可并行回答两条请求。35B 双芯模型的互连要求与实测结果见[后摩推理引擎分析](houmo-xh2-openness.md)。
 
@@ -65,6 +65,8 @@ CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversi
 [M6.0 计算图编译器原型](conversion/transformer.md#m60--静态计算图编译器原型)将 JSON 图与 NPZ 权重编译为可移植的 `.xh2` 程序包。已在 SatHex 两张卡分别验证分支图、两层量化解码图和张量引擎矩阵乘法。
 
 [M6.1 独立编译 Qwen3.5-0.8B 文本模型](conversion/qwen35.md)从原始 safetensors 生成 537 个执行步骤。两张 M50 分别验证中英文续写，12 步均与 CPU 参考一致。控制核版本约 0.086 token/s。
+
+[M6.2 张量引擎加速](conversion/qwen35_te.md)将主要投影与词表输出头移至 G32E8 张量引擎。相同短输入的完整前向均值从 11.58 秒降到 1.93 秒。两卡共 16 步贪心输出均匹配 CPU 参考，程序包增至 3.57 GB。
 
 ## 在 XH2 主机运行
 

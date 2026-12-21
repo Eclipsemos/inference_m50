@@ -9,6 +9,7 @@ import struct
 import numpy as np
 
 from . import qwen35_kernels as kernels
+from . import qwen35_te
 from .attention import build_attention
 from .block import Step
 from .compile_graph import Session, save, load
@@ -107,7 +108,7 @@ def split_ab():
     return c.build("split_ab")
 
 
-def compile_text(root, capacity=256):
+def compile_text(root, capacity=256, *, te=False):
     cfg = json.loads((root / "config.json").read_text(encoding="utf8"))["text_config"]
     validate(cfg)
     if type(capacity) is not int or not 1 <= capacity <= cfg["max_position_embeddings"]:
@@ -129,6 +130,8 @@ def compile_text(root, capacity=256):
 
     def linear(src, key, dst):
         w = raw[key + ".weight"]
+        if te:
+            return qwen35_te.project(emit, weight, src, w, dst)
         n, k = w.shape
         return emit(kernels.projection(k, n), (src, weight(key + ".weight", w)), dst)
 
@@ -219,7 +222,10 @@ def compile_text(root, capacity=256):
         h = linear(h, p + "mlp.down_proj", p + "down")
         x = point("add", 1024, p + "y", r, h)
     final = norm(x, "norm", (1, 1024), "final")
-    emit(kernels.projection(1024, VOCAB), (final, TABLE), "logits")
+    if te:
+        qwen35_te.project(emit, weight, final, raw[TABLE], "logits")
+    else:
+        emit(kernels.projection(1024, VOCAB), (final, TABLE), "logits")
     outputs = ("logits",)
     return {0: Program(steps, constants, outputs, plan(steps, constants, outputs), {})}
 
@@ -238,6 +244,13 @@ class TextModel:
         if len(keys) != 6 or len({info.shape for info in keys}) != 1:
             raise ValueError("Expected all six attention caches")
         self.capacity = keys[0].shape[0]
+        # The vocabulary projection may span hundreds of steps. Only skip
+        # the final norm and its consumers when updating the prefix caches.
+        steps = programs[0].steps
+        starts = [i for i, s in enumerate(steps) if s.outputs == ("final",)]
+        if len(starts) != 1 or not 0 < starts[0] < len(steps) - 1:
+            raise ValueError("Missing or ambiguous final norm")
+        self.tail = len(steps) - starts[0]
         self.session = Session(programs, device)
         self.position = 0
 
@@ -261,7 +274,7 @@ class TextModel:
             position=np.array([pos], np.int32),
             phase=rotary_table(1, 64, pos, 1e7),
         )
-        pipe.run(feeds, skip_tail=0 if logits else 2)
+        pipe.run(feeds, skip_tail=0 if logits else self.tail)
         self.position += 1
         return pipe.read("logits")[0] if logits else None
 
@@ -291,6 +304,9 @@ if __name__ == "__main__":
     build.add_argument("root", type=Path)
     build.add_argument("-o", type=Path, required=True)
     build.add_argument("--capacity", type=int, default=256)
+    build.add_argument(
+        "--te", action="store_true", help="Use residual-split G32E8 projections"
+    )
     run = subs.add_parser("run")
     run.add_argument("path", type=Path)
     run.add_argument("tokenizer", type=Path)
@@ -299,7 +315,7 @@ if __name__ == "__main__":
     run.add_argument("--count", type=int, default=4)
     args = parser.parse_args()
     if args.action == "compile":
-        save(compile_text(args.root, args.capacity), args.o)
+        save(compile_text(args.root, args.capacity, te=args.te), args.o)
     else:
         from tokenizers import Tokenizer
 

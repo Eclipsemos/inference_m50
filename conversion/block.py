@@ -178,6 +178,7 @@ class Pipeline:
         self.modules = []
         self.feeds = {}
         self.values = {}
+        cleared = set()
         for step in steps:
             mod = rt.load_bytes(step.data, option)
             for (arg, info), name in zip(mod.inputs.items(), step.inputs, strict=True):
@@ -203,6 +204,11 @@ class Pipeline:
                 elif slots and name in slots:
                     mod.set_dev_output(arg, rt.Tensor(info, slots[name]))
                 self.values[name] = mod.get_dev_output(arg)
+                if arg == "te_padded":
+                    buf = self.values[name].buffer()
+                    if (buf.ipu, buf.size) not in cleared:
+                        buf.zero()
+                        cleared.add((buf.ipu, buf.size))
                 if arg in CACHE_PORTS and name not in state:
                     state[name] = self.values[name]
                     state[name].set_zero()

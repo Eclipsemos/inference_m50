@@ -19,8 +19,11 @@ from conversion.qwen35 import (
     validate,
 )
 from conversion.verify_qwen35 import compare
+from conversion import qwen35_te as te
+from conversion.profile_qwen35 import group
 
 BASE = Path(__file__).resolve().parents[1] / "conversion/baselines/m61"
+TE_BASE = BASE.parent / "m62"
 
 
 def synthetic():
@@ -37,6 +40,141 @@ def synthetic():
             if name.split(".")[1] == prototype:
                 weights[f"layers.{i}." + name.split(".", 2)[2]] = value
     return data["text_config"], weights
+
+
+class TensorEngine(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cfg, weights = synthetic()
+
+        def fake_split(w):
+            return np.broadcast_to(np.float16(0), (1, 2048, len(w)))
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch("conversion.qwen35.read_weights", return_value=weights),
+            patch.object(te, "split_weights", side_effect=fake_split),
+        ):
+            root = Path(tmp)
+            (root / "config.json").write_text(json.dumps(dict(text_config=cfg)))
+            (root / "model.safetensors").touch()
+            cls.programs = compile_text(root, te=True)
+
+    def test_packed_weights(self):
+        v = np.random.default_rng(62).normal(size=(32, 512)).astype(np.float32)
+        v[0] = 0
+        w = (v.view(np.uint32) >> 16).astype(np.uint16).view(np.int16)
+        packed = te.split_weights(w)
+        self.assertEqual(packed.shape, (1, 2048, 32))
+        self.assertEqual(packed.dtype, np.float16)
+        rows = packed[0].T.astype(np.float32)
+        self.assertFalse(rows[:, 512:1024].any() or rows[:, 1536:].any())
+        np.testing.assert_allclose(
+            rows[:, :512] + rows[:, 1024:1536] / 64, fp32(w), atol=1e-5
+        )
+        self.assertFalse(rows[0].any())
+        for bad in (w[:, :30], w.astype(np.float32), w[:0]):
+            with self.assertRaises(ValueError):
+                te.split_weights(bad)
+
+    def test_tile_guards(self):
+        for fn, args in (
+            (te.pack, (3584, 4096)),
+            (te.pack, (1024, 512)),
+            (te.reduce_tile, (1024, 5)),
+            (te.concatenate, ((31, 32),)),
+        ):
+            with self.assertRaises(ValueError):
+                fn(*args)
+
+    def test_projection_graph(self):
+        p = self.programs[0]
+        self.assertEqual(len(p.steps), 1541)
+        self.assertEqual(len(p.plan["cache"]), 48)
+        self.assertEqual(p.plan["constant_bytes"], 3567283968)
+        self.assertEqual(p.plan["arena_bytes"], 70705152)
+        products = [s for s in p.steps if ".te" in s.outputs[0]]
+        self.assertEqual(len(products), 458)
+        self.assertEqual(sum(group(s) == "head" for s in products), 122)
+        self.assertEqual(sum(group(s) == "projection" for s in products), 336)
+        self.assertEqual(p.steps[-1].outputs, ("logits",))
+        a = {s.inputs[0] for s in products}
+        alloc = p.plan["allocation"]
+        slots = {alloc[key]["slot"] for key in a}
+        self.assertEqual(len(slots), 4)
+        self.assertTrue(
+            slots.isdisjoint({v["slot"] for name, v in alloc.items() if name not in a})
+        )
+        with patch("conversion.compile_graph.rt.Option"):
+            model = TextModel(self.programs)
+        self.assertEqual(model.tail, 262)
+        pipe = Mock()
+        model.session.pipelines[0] = pipe
+        model.forward(760, logits=False)
+        self.assertEqual(pipe.run.call_args.kwargs["skip_tail"], 262)
+        self.assertEqual(p.steps[-262].outputs, ("final",))
+        self.assertEqual(p.steps[-263].outputs, ("layers.23.y",))
+
+    def test_te_card_evidence(self):
+        old, new = [
+            json.loads(x) for x in (TE_BASE / "profile.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual(old["te"], {})
+        self.assertEqual(new["te"], {"projection": 336, "head": 122})
+        self.assertEqual(
+            [s["top"] for s in old["seconds"]], [s["top"] for s in new["seconds"]]
+        )
+        for key in ("projection", "head", "total"):
+            self.assertLess(
+                sum(s[key] for s in new["seconds"]), sum(s[key] for s in old["seconds"])
+            )
+        rows = [
+            json.loads(x) for x in (TE_BASE / "sathex.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual([r["device"] for r in rows], [0, 1])
+        expected = {
+            (760, 6511, 314, 9338, 369): [11751, 13, 198],
+            (96328, 102357, 96878): [101857, 97035, 10992],
+            (
+                248045,
+                846,
+                198,
+                96328,
+                102357,
+                96878,
+                99549,
+                10992,
+                96227,
+                97913,
+                97035,
+                96009,
+                1710,
+                248046,
+                198,
+                248045,
+                74455,
+                198,
+                248068,
+                271,
+                248069,
+                271,
+            ): [98116, 248046],
+        }
+        for row in rows:
+            self.assertEqual(row["free_before"], row["free_after"])
+            for key in ("constant_bytes", "steps", "arena_bytes", "cache_bytes"):
+                self.assertEqual(row[key], self.programs[0].plan[key])
+            self.assertEqual({tuple(s["ids"]) for s in row["samples"]}, set(expected))
+            for s in row["samples"]:
+                self.assertEqual(s["logits_per_step"], VOCAB)
+                self.assertEqual(
+                    [v["token"] for v in s["results"]], expected[tuple(s["ids"])]
+                )
+                for result in s["results"]:
+                    self.assertEqual(result["token"], result["expected"])
+                    self.assertLessEqual(result["rmse"], 0.03)
+                    self.assertGreaterEqual(result["cosine"], 0.9999)
+                    self.assertGreater(result["seconds"], 0)
 
 
 class Text(unittest.TestCase):
