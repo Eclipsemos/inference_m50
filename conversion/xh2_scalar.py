@@ -118,6 +118,12 @@ class Kernel:
         if n < 1:
             raise ValueError("Empty device loop")
         self.li(reg, n)
+        with self.countdown(reg):
+            yield
+
+    @contextmanager
+    def countdown(self, reg):
+        """Loop over a register that is known to hold a positive count."""
         start = len(self.words)
         yield
         self.add(reg, -1)

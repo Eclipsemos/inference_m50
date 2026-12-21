@@ -1,4 +1,4 @@
-# 后摩 M50 推理引擎 · M5.6
+# 后摩 M50 推理引擎 · M5.7
 
 CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversion/driver.md)。Python 直接调用 Linux XH2A 内核驱动，管理显存、传输数据并提交计算。推理无需安装后摩 CLI、TCIM Runtime、HAL 或 SDK。模型仍需包含可信的 XH2 预编译 HMM 图，当前支持后摩 GGUF 中的分词器、FP16 词向量和已验证的文本、视觉及 MTP 图。
 
@@ -53,6 +53,8 @@ CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversi
 [M5.5 低比特投影](conversion/transformer.md)在 XH2 控制核直接读取 INT4、INT8 权重，支持分组缩放及纯整数乘加。
 
 [M5.6 激活与逐元素运算](conversion/transformer.md)生成 FP32 四则运算、ReLU、Sigmoid、SiLU 和 SwiGLU。
+
+[M5.7 归一化和位置编码](conversion/transformer.md)支持 RMSNorm、RoPE、稳定 Softmax 和带历史前缀的因果掩码。
 
 ## 在 XH2 主机运行
 

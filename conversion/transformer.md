@@ -28,3 +28,9 @@ print(mod.get_output("y").numpy())
 [build_pointwise(op, shape)](pointwise.py) 生成 FP32 HMM0，输入名为 `x`，双输入时第二项为同形状的 `b`，输出名为 `y`。支持 add、sub、mul、div、relu、sigmoid、silu、swiglu，最后一项计算 SiLU(x) × b。输入应为有限数，除数应非零。负指数使用以 2 为底的范围缩减、六阶多项式和指数位重建，低于 −87 时截断，避免负数激活产生指数溢出。
 
 [两卡实测](baselines/m56/sathex.jsonl)覆盖每个算子的 2053 个元素，输入含正负零和 ±100 附近的值。四则运算及 ReLU 与 NumPy 逐元素相同，三个激活的最大绝对误差为 3.82×10⁻⁶ 以内。运行 `python -m conversion.verify_pointwise` 复测。
+
+## M5.7 · RMSNorm、RoPE 与 Softmax
+
+[生成器](norms.py)使用连续的 FP32 张量。RMSNorm 沿最后一维规约，乘以一维权重，默认 ε 为 10⁻⁶。RoPE 输入为 [token, head, dim]，按前后半维成对旋转，使用主机生成的 [token, dim/2, 2] 余弦与正弦表。Softmax 先减去行最大值，可选择二维因果模式。此时第 i 行可见前 K−Q+i+1 个键，剩余位置显式清零。
+
+运行 `python -m conversion.verify_norms`。[两张卡各 9 例](baselines/m57/sathex.jsonl)覆盖零行、近零行、1024 维归一化、位置 8191 起的旋转、极端分数与带历史前缀的因果掩码。相对独立 CPU 参考值，最大绝对误差分别为 9.54×10⁻⁷、2.39×10⁻⁷ 和 2.99×10⁻⁸ 以内。
