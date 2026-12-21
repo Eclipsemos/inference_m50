@@ -4,6 +4,8 @@
 
 ## 构建环境
 
+已有编译图、词向量和分词器时，可直接使用 [M4.3 独立封装器](m4.md#m43-独立-gguf-封装)。沿用本页的目录布局时，执行 `M50_PACKER=independent bash conversion/qwen35.sh pack`。此分支无需转换镜像或下表的 `gguf-tools`，读取 `.pt` 需要 PyTorch 和 NumPy。下文的原厂封装方式仍为默认值。
+
 使用 x86_64 Linux 上的 XH2 v1.5.0 Ubuntu 24.04 转换镜像。在容器中挂载可写工作区到 `/hmdd`，提供 CUDA 设备和可写的 HOME。若手动映射驱动库，需同时提供运行时使用的 `libcuda.so.1` 和 Triton 编译时链接的 `libcuda.so`。实测 PyTorch 2.8.0+cu128。可先检查 GPU 和编译器。
 
 ```bash

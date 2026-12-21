@@ -26,6 +26,8 @@
 
 [M4 后摩软件依赖与模型格式](conversion/m4.md)记录 12 个 ARM64 文件的 REA 分析结果。用 Python 标准库即可读取 XH2 GGUF、HMM0 和 HMMS，检查图信息、张量布局和内存描述。运行 `python -m inference.hmm_weights model.gguf --summary` 查看解码权重共享情况，支持独立去重、还原和逐段验证。
 
+[M4.3 独立 GGUF 封装](conversion/m4.md#m43-独立-gguf-封装)从已编译的 XH2 图、FP16 词向量和 Hugging Face 配置重建文本模型包。0.8B 新包已在 M50 上通过项目引擎和后摩 CLI 验证。Intel 和 Astra 30B 已完成离线重封装和逐文件比对。
+
 ## 在 XH2 主机运行
 
 实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2 驱动及 TCIM Runtime 1.5.0、Python 3.10、NumPy 2.2.6 和 tokenizers 0.22.2。请先安装厂商驱动和带 `tcim_lite` 的 Python 运行时，并准备以下后摩模型文件。

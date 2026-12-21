@@ -64,7 +64,17 @@ def tensor(memory=0, dtype=4098):
     }
 
 
-def graph(offset=0, dtype=4098, *, segments=None, name="tiny", omit_zero=False):
+def graph(
+    offset=0,
+    dtype=4098,
+    *,
+    segments=None,
+    name="tiny",
+    omit_zero=False,
+    inputs=None,
+    outputs=None,
+    attrs=None,
+):
     if segments is None:
         segments = [(1, offset, bytes(8) if offset == 0 else b"")]
     weights = b"".join(data for _, _, data in segments)
@@ -82,17 +92,18 @@ def graph(offset=0, dtype=4098, *, segments=None, name="tiny", omit_zero=False):
             3: [{0: pack("I", 65) + bytes(65)}],
             4: descriptors,
             5: pack("IQQQ", 1, 0, 256, 0),
-            6: [tensor(dtype=dtype)],
-            7: [tensor()],
+            6: inputs or [tensor(dtype=dtype)],
+            7: outputs or [tensor()],
             8: [],
             9: {0: 2, 1: 1, 2: 1, 8: 1},
-            10: [{0: "target", 1: 1, 2: "xh2"}],
+            10: [{0: "target", 1: 1, 2: "xh2"}]
+            + [{0: key, 1: 1, 2: value} for key, value in (attrs or {}).items()],
             11: pack("Q", len(weights)) + weights,
         },
     )
 
 
-def multi(overlap=False, *, model=None, phase=""):
+def multi(overlap=False, *, model=None, phase="", inputs=None, outputs=None):
     model = model or graph()
     return container(
         b"HMMS",
@@ -102,8 +113,8 @@ def multi(overlap=False, *, model=None, phase=""):
                 {0: len(model), 1: 0 if overlap else len(model), 4: f"m_{phase}_b"},
             ],
             2: [{0: "xh2"}, {0: "xh2", 1: 1}],
-            3: [{0: tensor(0xFFFFFFFF), 1: 0xFFFFFFFF}],
-            4: [{0: tensor(), 1: 1}],
+            3: [{0: t, 1: 0xFFFFFFFF} for t in inputs or [tensor(0xFFFFFFFF)]],
+            4: [{0: t, 1: 1} for t in outputs or [tensor()]],
             0: pack("Q", 2 * len(model)) + model * 2,
         },
     )

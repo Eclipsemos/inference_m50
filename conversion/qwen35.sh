@@ -45,6 +45,29 @@ if [[ "$stage" == build || "$stage" == pack ]]; then
     if [[ "$variant" != ctx262144-b1 ]]; then out=$out/variants/$variant; fi
     echo "Output directory: $out"
 fi
+if [[ "$stage" == pack && "${M50_PACKER:-vendor}" == independent ]]; then
+    # This branch needs only the two compiled graphs, HF assets and embedding.
+    export PYTHONPATH="$here/..:${PYTHONPATH:-}"
+    size=$context
+    if (( context % 1024 == 0 )); then size=$((context / 1024))k; fi
+    dest=$out/Qwen3.5-0.8B-xh2-w8a16${kv_bits:+-fa-p8-kv$kv_bits}-$size.gguf
+    test ! -e "$dest" || { echo "Already exists: $dest" >&2; exit 1; }
+    mapfile -t embeddings < <(find "$quant" -type f -name '*embedding.pt')
+    if (( ${#embeddings[@]} != 1 )); then
+        echo "Expected one embedding.pt, got ${#embeddings[@]}" >&2
+        exit 1
+    fi
+    staging=$(mktemp -d "$out/pack.XXXXXX")
+    python -m conversion.pack_gguf --hf "$raw" --embedding "${embeddings[0]}" \
+        --prefill "$out/build/qwen3.5-0.8b_prefill.hmm" \
+        --decoder "$out/build/qwen3.5-0.8b_decode.hmm" --strip \
+        --name Qwen3.5-0.8B --size-label 0.8B --outfile "$staging/model.gguf"
+    python -m conversion.check_graphs "$staging/model.gguf" "$context" --kv-bits "${kv_bits:-16}"
+    mv -n "$staging/model.gguf" "$dest"
+    rmdir "$staging"
+    (cd "$out" && sha256sum "$(basename "$dest")" > SHA256SUMS)
+    exit 0
+fi
 cd "$zoo"
 source env.sh >/dev/null
 set -u
