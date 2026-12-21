@@ -13,3 +13,18 @@ python3 -m conversion.build_te --narrow --shape 4 2048 2048 -o narrow.hmm
 OPENBLAS_NUM_THREADS=1 python3 -m conversion.verify_narrow --device 0
 OPENBLAS_NUM_THREADS=1 python3 -m conversion.verify_narrow --device 1
 ```
+
+## M6.5 整模解码
+
+[编译器](qwen35.py)可用 `compile "$MODEL" --narrow -o narrow.xh2` 从原始权重编译，也可从 M6.3 的可信程序包升级。升级时逐一匹配已知投影代码，替换 458 处四行乘法，重新验证所有内存布局，继续使用原有权重与 48 个缓存。
+
+```bash
+python3 -m conversion.qwen35 specialize fused.xh2 -o narrow.xh2
+export OPENBLAS_NUM_THREADS=1
+python3 -m conversion.verify_qwen35 narrow.xh2 english.npz expected.npz chat62.npz --device 0 -o m65-0.json &
+pid=$!
+python3 -m conversion.verify_qwen35 narrow.xh2 expected.npz english.npz chat62.npz --device 1 -o m65-1.json
+wait "$pid"
+```
+
+[双卡记录](baselines/m65/sathex.jsonl)与 [M6.3](qwen35_fused.md) 采用相同输入及顺序。16 步贪心输出和每步对 CPU 的误差指标相同。短输入的 12 次完整前向平均从 1.194 降至 1.104 秒，去掉首 token 的 8 步从 0.834 提高到 0.915 token/s。22 个输入 token 的对话首 token 分别用时 23.29 和 23.73 秒。程序包仍为 3,568,495,795 字节。

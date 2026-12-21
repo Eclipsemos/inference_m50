@@ -170,8 +170,8 @@ def concatenate(sizes):
 
 
 @lru_cache(None)
-def matmul(n):
-    return build_shape(ROWS, N, n)
+def matmul(n, *, narrow=False):
+    return build_shape(ROWS, N, n, narrow=narrow)
 
 
 def project(emit, weight, src, w, dst, *, shared=None):

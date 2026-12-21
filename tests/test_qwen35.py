@@ -16,6 +16,7 @@ from conversion.qwen35 import (
     compile_text,
     fp32,
     read_weights,
+    specialize,
     validate,
 )
 from conversion.verify_qwen35 import compare
@@ -85,6 +86,36 @@ class TensorEngine(unittest.TestCase):
         model.session.pipelines[0] = pipe
         model.forward(760, logits=False)
         self.assertEqual(pipe.run.call_args.kwargs, dict(skip_tail=143, group_size=8))
+
+    def test_specialization(self):
+        p = specialize(self.fused)[0]
+        self.assertEqual(p.plan, self.fused[0].plan)
+        self.assertIs(p.constants, self.fused[0].constants)
+        changes = [
+            b for a, b in zip(self.fused[0].steps, p.steps, strict=True) if a != b
+        ]
+        self.assertEqual(len(changes), 458)
+        self.assertTrue(all(".te" in s.outputs[0] for s in changes))
+        for invalid in (self.programs, {0: p}):
+            with self.assertRaises(ValueError):
+                specialize(invalid)
+
+    def test_specialized_cards(self):
+        def records(stage):
+            return [
+                json.loads(x)
+                for x in (BASE.parent / stage / "sathex.jsonl").read_text().splitlines()
+            ]
+
+        rows = records("m65")
+        self.assertEqual([r["device"] for r in rows], [0, 1])
+        for row, ref in zip(rows, records("m63"), strict=True):
+            self.assertEqual(row["free_before"], row["free_after"])
+            for a, b in zip(row["samples"], ref["samples"], strict=True):
+                self.assertEqual(a["ids"], b["ids"])
+                for x, y in zip(a["results"], b["results"], strict=True):
+                    for key in ("token", "expected", "peak", "rmse", "cosine"):
+                        self.assertEqual(x[key], y[key])
 
     def test_launch_groups(self):
         mods = [Mock(cores=n, generated_te=False) for n in [1, 2, 2, 2, 1, 1]]

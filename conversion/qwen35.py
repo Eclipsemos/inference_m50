@@ -109,7 +109,9 @@ def split_ab():
     return c.build("split_ab")
 
 
-def compile_text(root, capacity=256, *, te=False, fused=False):
+def compile_text(root, capacity=256, *, te=False, fused=False, narrow=False):
+    if narrow:
+        te = fused = True
     if fused and not te:
         raise ValueError("Fused decoder requires the TE path")
     shared = {} if fused else None
@@ -246,7 +248,33 @@ def compile_text(root, capacity=256, *, te=False, fused=False):
     else:
         emit(kernels.projection(1024, VOCAB), (final, TABLE), "logits")
     outputs = ("logits",)
-    return {0: Program(steps, constants, outputs, plan(steps, constants, outputs), {})}
+    programs = {
+        0: Program(steps, constants, outputs, plan(steps, constants, outputs), {})
+    }
+    return specialize(programs) if narrow else programs
+
+
+def specialize(programs):
+    """Replace only the known residual-split projection kernels, sharing weights."""
+    if (
+        set(programs) != {0}
+        or "layers.0.conv_silu" not in programs[0].plan["allocation"]
+    ):
+        raise ValueError("Expected a fused Qwen3.5 program")
+    p = programs[0]
+    steps = []
+    replaced = 0
+    for step in p.steps:
+        if ".te" in step.outputs[0]:
+            n = _layout(step.data)[1][0][1].shape[-1]
+            if step.data != qwen35_te.matmul(n):
+                raise ValueError("Unknown projection schedule")
+            step = Step(qwen35_te.matmul(n, narrow=True), step.inputs, step.outputs)
+            replaced += 1
+        steps.append(step)
+    if replaced != 458 or plan(steps, p.constants, p.outputs) != p.plan:
+        raise ValueError("Unexpected projection count or tensor layout")
+    return {0: Program(steps, p.constants, p.outputs, p.plan, p.blocks)}
 
 
 class TextModel:
@@ -335,6 +363,14 @@ if __name__ == "__main__":
     build.add_argument("-o", type=Path, required=True)
     build.add_argument("--capacity", type=int, default=256)
     build.add_argument(
+        "--narrow",
+        action="store_true",
+        help="Use fused decoder with four-row tensor operations",
+    )
+    upgrade = subs.add_parser("specialize")
+    upgrade.add_argument("path", type=Path)
+    upgrade.add_argument("-o", type=Path, required=True)
+    build.add_argument(
         "--te", action="store_true", help="Use residual-split G32E8 projections"
     )
     build.add_argument(
@@ -353,10 +389,16 @@ if __name__ == "__main__":
     if args.action == "compile":
         save(
             compile_text(
-                args.root, args.capacity, te=args.te or args.fused, fused=args.fused
+                args.root,
+                args.capacity,
+                te=args.te or args.fused,
+                fused=args.fused,
+                narrow=args.narrow,
             ),
             args.o,
         )
+    elif args.action == "specialize":
+        save(specialize(load(args.path)), args.o)
     else:
         from tokenizers import Tokenizer
 
