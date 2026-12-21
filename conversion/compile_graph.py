@@ -57,7 +57,15 @@ def _check_family(variants):
             raise ValueError("Incompatible shared constants")
         if p.blocks and any(not 1 <= t <= cfg.capacity for cfg in p.blocks.values()):
             raise ValueError("Invalid block specialization")
-        if plan(p.steps, p.constants, p.outputs) != p.plan:
+        if (
+            plan(
+                p.steps,
+                p.constants,
+                p.outputs,
+                separate_tiles=p.plan.get("separate_tiles", False),
+            )
+            != p.plan
+        ):
             raise ValueError("Stale execution plan")
 
 
@@ -114,7 +122,7 @@ def save(variants, path, *, packed=None):
             z.writestr(ZipInfo(name), files[name])
 
 
-def load(path):
+def load(path, *, packed=None):
     """Read trusted project programs. Verify payload digests and recompute allocation."""
     with ZipFile(path) as z:
         manifest = json.loads(z.read("manifest.json"))
@@ -130,7 +138,7 @@ def load(path):
         def array(ref):
             return np.load(BytesIO(read(ref, ".npy")), allow_pickle=False)
 
-        def constant(ref):
+        def constant(key, ref):
             if isinstance(ref, str):
                 return array(ref)
             if manifest["format"] != "xh2-graph-wq-v1":
@@ -138,17 +146,20 @@ def load(path):
             from .compact_te import expand_weight
             from .quant_linear import Weights
 
-            return expand_weight(
-                Weights(
-                    array(ref["packed"]),
-                    array(ref["scales"]),
-                    ref["k"],
-                    ref["bits"],
-                    32,
-                )
+            w = Weights(
+                array(ref["packed"]),
+                array(ref["scales"]),
+                ref["k"],
+                ref["bits"],
+                32,
             )
+            if packed is not None:
+                packed[key] = w
+            return expand_weight(w)
 
-        constants = {key: constant(ref) for key, ref in manifest["constants"].items()}
+        constants = {
+            key: constant(key, ref) for key, ref in manifest["constants"].items()
+        }
         blocks = {name: Config(**cfg) for name, cfg in manifest["blocks"].items()}
         result = {}
         for t, row in manifest["programs"].items():

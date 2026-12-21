@@ -54,6 +54,8 @@ def expand(steps, chunk=CHUNK):
             options["residual"] = residual
         elif outs[0][0] == "te_padded":
             builder, args = pack, (ins[0][1].shape[-1], int(dst.rsplit(".a", 1)[1]))
+            if s.data == pack(*args, sparse_write=True):
+                options["sparse_write"] = True
         elif products.intersection(s.inputs):
             args = s.inputs
             if ins[-1][0] == "residual":

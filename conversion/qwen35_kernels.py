@@ -112,13 +112,23 @@ def lookup(rows, dim):
     return c.build("qwen35_embedding")
 
 
-def split_gate():
+def split_gate(*, threaded=False):
     """Q and output gate are interleaved by head in the checkpoint."""
     c = Kernel(
         [tensor("x", (1, 4096))], [tensor("q", (1, 8, 256)), tensor("gate", (1, 2048))]
     )
-    with c.loop(6, 8):
-        with c.loop(7, 256):
+    if threaded:
+        for ptr in (11, 12):
+            partition(c, ptr, 256)
+        c.i("srli", 29, 28, 2)
+        c.li(6, 4)
+        c.r("mul", 29, 29, 6)
+        c.r("add", 28, 28, 29)
+        c.li(6, 256)
+        c.r("mul", 29, 28, 6)
+        c.r("add", 10, 10, 29)
+    with c.loop(6, 1 if threaded else 8):
+        with c.loop(7, 64 if threaded else 256):
             c.load(1, 10)
             c.load(2, 10, 1024)
             c.store(1, 11)
@@ -126,15 +136,38 @@ def split_gate():
             for ptr in (10, 11, 12):
                 c.add(ptr, 4)
         c.add(10, 1024)
-    return c.build("qwen35_gate_split")
+    return (
+        parallel(c, "parallel_gate_split") if threaded else c.build("qwen35_gate_split")
+    )
 
 
-def partial_rope(heads):
+def partial_rope(heads, *, threaded=False):
     shape = (1, heads, 256)
     c = Kernel([tensor("x", shape), tensor("phase", (1, 32, 2))], [tensor("y", shape)])
-    with c.loop(6, heads):
+    if threaded:
+        if heads not in (2, 8):
+            raise ValueError("Invalid RoPE heads")
+        lanes = 32 // heads
+        c.i("csrrs", 28, 0, 0xCF2)
+        c.i("andi", 28, 28, 31)
+        c.i("srli", 29, 28, lanes.bit_length() - 1)
+        c.i("andi", 28, 28, lanes - 1)
+        c.li(6, 1024)
+        c.r("mul", 29, 29, 6)
+        for ptr in (10, 12):
+            c.r("add", ptr, ptr, 29)
+        c.li(6, 128 // lanes)
+        c.r("mul", 29, 28, 6)
+        for ptr in (10, 12):
+            c.r("add", ptr, ptr, 29)
+        # Phase has two FP32 values per rotated pair.
+        c.r("add", 29, 29, 29)
+        c.r("add", 11, 11, 29)
+    else:
+        lanes = 1
+    with c.loop(6, 1 if threaded else heads):
         c.add(13, 0, 11)
-        with c.loop(7, 32):
+        with c.loop(7, 32 // lanes):
             c.load(1, 10)
             c.load(2, 10, 128)
             c.load(3, 13)
@@ -150,14 +183,21 @@ def partial_rope(heads):
             c.add(13, 8)
             c.add(10, 4)
             c.add(12, 4)
-        c.add(10, 128)
-        c.add(12, 128)
-        with c.loop(7, 192):
+        if threaded:
+            # Move from the rotated stripe to this lane's unrotated stripe.
+            # x6 is live until the end of the outer loop.
+            c.li(8, 640 // lanes)
+            c.r("mul", 29, 28, 8)
+            for ptr in (10, 12):
+                c.r("add", ptr, ptr, 29)
+        c.add(10, 256 - 128 // lanes)
+        c.add(12, 256 - 128 // lanes)
+        with c.loop(7, 192 // lanes):
             c.load(1, 10)
             c.store(1, 12)
             c.add(10, 4)
             c.add(12, 4)
-    return c.build("qwen35_partial_rope")
+    return parallel(c, "parallel_rope") if threaded else c.build("qwen35_partial_rope")
 
 
 def causal_conv(*, silu=False):
@@ -243,9 +283,9 @@ def decay():
     return c.build("qwen35_decay")
 
 
-def recurrent(*, unroll=1):
+def recurrent(*, unroll=1, block=1):
     """Each pair of harts owns a head. State is stored as [H,V,K]."""
-    if unroll not in (1, 8):
+    if unroll not in (1, 8) or block not in (1, 4) or (block == 4 and unroll != 8):
         raise ValueError("Invalid recurrence unroll")
     shape = (16, 128)
     c = Kernel(
@@ -268,6 +308,8 @@ def recurrent(*, unroll=1):
     c.load(1, 13)
     c.load(2, 14)
     c.const(3, 128**-0.5)
+    if block == 4:
+        return _four_values(c)
     with c.loop(6, 64):
         c.add(17, 0, 16)
         c.add(18, 0, 11)
@@ -309,3 +351,52 @@ def recurrent(*, unroll=1):
         c.add(15, 4)
         c.add(12, 4)
     return parallel(c, "qwen35_recurrent_delta")
+
+
+def _four_values(c):
+    """Keep four ordered sums in registers, sharing each query and key load."""
+    with c.loop(6, 16):
+        c.add(17, 0, 16)
+        c.add(18, 0, 11)
+        for v in range(4):
+            c.const(4 + v, 0)
+        with c.loop(7, 16):
+            for j in range(8):
+                c.load(8, 18, 4 * j)
+                for v in range(4):
+                    c.load(12 + v, 17, 512 * v + 4 * j)
+                for v in range(4):
+                    c.fp("mul", 12 + v, 12 + v, 1)
+                    c.fp("mul", 12 + v, 12 + v, 8)
+                    c.fp("add", 4 + v, 4 + v, 12 + v)
+            c.add(17, 32)
+            c.add(18, 32)
+        for v in range(4):
+            c.load(8, 12, 4 * v)
+            c.fp("sub", 4 + v, 8, 4 + v)
+            c.fp("mul", 4 + v, 4 + v, 2)
+            c.const(16 + v, 0)
+        c.add(18, 0, 11)
+        c.add(19, 0, 10)
+        with c.loop(7, 16):
+            for j in range(8):
+                c.load(8, 18, 4 * j)
+                c.load(9, 19, 4 * j)
+                for v in range(4):
+                    c.load(12 + v, 16, 512 * v + 4 * j)
+                for v in range(4):
+                    c.fp("mul", 12 + v, 12 + v, 1)
+                    c.fp("mul", 10, 8, 4 + v)
+                    c.fp("add", 12 + v, 12 + v, 10)
+                    c.store(12 + v, 16, 512 * v + 4 * j)
+                    c.fp("mul", 12 + v, 12 + v, 9)
+                    c.fp("add", 16 + v, 16 + v, 12 + v)
+            for ptr in (16, 18, 19):
+                c.add(ptr, 32)
+        for v in range(4):
+            c.fp("mul", 16 + v, 16 + v, 3)
+            c.store(16 + v, 15, 4 * v)
+        c.add(16, 1536)
+        c.add(15, 16)
+        c.add(12, 16)
+    return parallel(c, "qwen35_delta_four")

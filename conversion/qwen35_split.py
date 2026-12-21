@@ -21,7 +21,9 @@ def split(programs, boundary=12):
     for steps, outputs in ((p.steps[:stop], (edge,)), (p.steps[stop:], p.outputs)):
         keys = {k for s in steps for k in s.inputs}
         weights = {k: p.constants[k] for k in p.constants.keys() & keys}
-        allocation = plan(steps, weights, outputs)
+        allocation = plan(
+            steps, weights, outputs, separate_tiles=p.plan.get("separate_tiles", False)
+        )
         parts.append(Program(steps, weights, outputs, allocation, {}))
     left, right = parts
     if (

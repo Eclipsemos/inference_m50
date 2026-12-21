@@ -385,7 +385,16 @@ def parallel_attention(programs):
             s = Step(data, s.inputs, s.outputs)
             count += 1
         steps.append(s)
-    if count != 6 or plan(steps, p.constants, p.outputs) != p.plan:
+    if (
+        count != 6
+        or plan(
+            steps,
+            p.constants,
+            p.outputs,
+            separate_tiles=p.plan.get("separate_tiles", False),
+        )
+        != p.plan
+    ):
         raise ValueError("Attention layout changed")
     return {0: Program(steps, p.constants, p.outputs, p.plan, p.blocks)}
 
@@ -529,6 +538,9 @@ if __name__ == "__main__":
     fuse = subs.add_parser("optimize")
     fuse.add_argument("path", type=Path)
     fuse.add_argument("-o", type=Path, required=True)
+    scheduler = subs.add_parser("schedule")
+    scheduler.add_argument("path", type=Path)
+    scheduler.add_argument("-o", type=Path, required=True)
     build.add_argument(
         "--te", action="store_true", help="Use residual-split G32E8 projections"
     )
@@ -571,6 +583,11 @@ if __name__ == "__main__":
         save(specialize(load(args.path)), args.o)
     elif args.action == "optimize":
         save(optimize(load(args.path)), args.o)
+    elif args.action == "schedule":
+        from .qwen35_schedule import schedule
+
+        packed = {}
+        save(schedule(load(args.path, packed=packed)), args.o, packed=packed)
     else:
         from tokenizers import Tokenizer
 

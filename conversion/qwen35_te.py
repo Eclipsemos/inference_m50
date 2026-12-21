@@ -55,7 +55,7 @@ def _float(c, ptr, f):
 
 
 @lru_cache(None, typed=True)
-def pack(k, start, *, row=0, rendezvous=True):
+def pack(k, start, *, row=0, rendezvous=True, sparse_write=False):
     """Overwrite four rows in an otherwise zero tile. Two harts share each scale."""
     width = min(WIDTH, k - start)
     if start % WIDTH or start < 0 or width not in (512, 1024):
@@ -86,12 +86,14 @@ def pack(k, start, *, row=0, rendezvous=True):
     c.fp("float", 9, 7)
     c.const(0, 0)
     c.const(1, 2**-16)
-    with c.loop(6, GROUP):
-        c.load(2, 10)
-        c.fp("max", 1, 1, 2)
-        c.fp("sub", 2, 0, 2)
-        c.fp("max", 1, 1, 2)
-        c.add(10, 4)
+    unroll = 8 if sparse_write else 1
+    with c.loop(6, GROUP // unroll):
+        for j in range(unroll):
+            c.load(2, 10, 4 * j)
+            c.fp("max", 1, 1, 2)
+            c.fp("sub", 2, 0, 2)
+            c.fp("max", 1, 1, 2)
+        c.add(10, 4 * unroll)
     c.add(10, -4 * GROUP)
     c.i("andi", 28, 28, 1)
     c.li(6, 2 * GROUP)
@@ -107,16 +109,25 @@ def pack(k, start, *, row=0, rendezvous=True):
     c.word(23 << 20 | 7 << 15 | 1 << 12 | 7 << 7 | 19, "slli")
     c.fp("bits", 1, 7)
     c.const(5, 64)
+    if sparse_write:
+        c.const(6, 1)
+        c.fp("div", 6, 6, 1)
     with c.loop(6, WIDTH // 32):
         c.load(2, 10)
         c.fp("mul", 2, 2, 9)
-        c.fp("div", 3, 2, 1)
+        if sparse_write:
+            c.fp("mul", 3, 2, 6)
+        else:
+            c.fp("div", 3, 2, 1)
         c.fp("int", 7, 3)
         c.fp("float", 3, 7)
         c.fp("mul", 3, 3, 1)
         c.fp("sub", 4, 2, 3)
         c.fp("mul", 4, 4, 5)
         for ptr, src in enumerate((3, 0, 4, 0, 0, 3, 0, 4), 11):
+            # These four stripes stay zero throughout a dedicated padded slot.
+            if sparse_write and not src:
+                continue
             _half(c, src, ptr)
             c.add(ptr, 2)
         c.add(10, 4)

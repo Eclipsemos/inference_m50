@@ -33,7 +33,7 @@ def _layout(data):
     ]
 
 
-def plan(steps, constants, outputs):
+def plan(steps, constants, outputs, *, separate_tiles=False):
     """Validate final port types and assign disjoint lifetimes to physical slots."""
     infos = {}
     last = {}
@@ -84,13 +84,17 @@ def plan(steps, constants, outputs):
     ends = []
     alloc = {}
     pad_slots = set()
+    # Prevent small, long-lived vocabulary shards from pinning entire TE tiles.
+    tile_bytes = 8 * 1024 * 1024
     for name, start in first.items():
         n = infos[name].size
         # Keep zero-filled input padding isolated from all other writers.
         free = [
             j
             for j, end in enumerate(ends)
-            if end < start and (j in pad_slots) == (name in padded)
+            if end < start
+            and (j in pad_slots) == (name in padded)
+            and (not separate_tiles or (sizes[j] >= tile_bytes) == (n >= tile_bytes))
         ]
         if free:
             slot = min(free, key=lambda j: abs(sizes[j] - n))
@@ -108,6 +112,7 @@ def plan(steps, constants, outputs):
         for i in range(len(steps))
     )
     return dict(
+        **({"separate_tiles": True} if separate_tiles else {}),
         steps=len(steps),
         feeds=sorted(feeds),
         cache=sorted(cache),

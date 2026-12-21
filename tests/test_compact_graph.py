@@ -34,7 +34,12 @@ class PackedGraph(unittest.TestCase):
                     manifest = json.loads(z.read("manifest.json"))
                 self.assertEqual(manifest["format"], "xh2-graph-wq-v1")
                 self.assertEqual(len(manifest["constants"]), 2)
-                q = load(path)[0]
+                recovered = {}
+                q = load(path, packed=recovered)[0]
+                self.assertEqual(recovered.keys(), packed.keys())
+                other = Path(tmp) / "copy.xh2"
+                save({0: q}, other, packed=recovered)
+                self.assertEqual(path.read_bytes(), other.read_bytes())
                 self.assertEqual(q.plan, p.plan)
                 for name, val in weights.items():
                     np.testing.assert_array_equal(q.constants[name], val)
