@@ -34,6 +34,12 @@ CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversi
 
 [M4.6 HMM 执行描述与工作区复用](conversion/execution.md)检查内核 ELF、图参数布局和权重段编号。板端实测同一权重管理器下的串行主图共用较大的工作区。运行 `python -m inference.runtime_plan model.gguf --summary` 查看 `serial_pair_bytes` 估算。
 
+[M4.7 独立用户态运行时](conversion/driver.md)直接通过 Linux XH2A 内核驱动执行单卡 HMM0 图。
+
+[M4.8 Runtime 性能和稳定性对照](conversion/runtime-benchmark.md)提供 0.8B 和 Intel 30B 的实测结果、原始记录和复测命令。
+
+[M4.9 SatHex 双卡 K3s 部署](deploy/sathex/README.md)提供独立运行时镜像构建、逐副本发布、实机检查与回退步骤。
+
 ## 在 XH2 主机运行
 
 实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2A 驱动 1.5.0、固件 1.4.3、系统 Python 3.10、NumPy 1.21.5 和 tokenizers 0.22.2。当前用户需能读写所选卡的设备节点。视觉模型另需 OpenCV。以下为默认模型文件名。

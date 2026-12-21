@@ -1,0 +1,81 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sathex-m50
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cards
+  namespace: sathex-m50
+spec:
+  clusterIP: None
+  selector: {app: m50}
+  ports: [{name: http, port: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qwen
+  namespace: sathex-m50
+spec:
+  selector: {app: m50}
+  ports: [{name: http, port: 8080}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: m50
+  namespace: sathex-m50
+spec:
+  serviceName: cards
+  replicas: 2
+  selector:
+    matchLabels: {app: m50}
+  template:
+    metadata:
+      labels: {app: m50}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: sathex-rk3588
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: qwen
+        image: docker.io/library/sathex-m50:driver-m49-1
+        imagePullPolicy: Never
+        command: ["/usr/bin/python3.10", "-B", "-u", "/app/start.py"]
+        env:
+        - {name: HOME, value: /tmp}
+        - {name: PYTHONPATH, value: /app}
+        - {name: TOKENIZERS_PARALLELISM, value: "false"}
+        - {name: OPENBLAS_NUM_THREADS, value: "1"}
+        - {name: PYTHONUTF8, value: "1"}
+        ports: [{name: http, containerPort: 8080}]
+        resources:
+          requests: {cpu: 300m, memory: 512Mi, sathex.io/m50: 1}
+          limits: {cpu: "2", memory: 3Gi, sathex.io/m50: 1}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: ["ALL"]}
+        readinessProbe:
+          httpGet: {path: /health, port: http}
+          periodSeconds: 5
+          timeoutSeconds: 3
+          successThreshold: 1
+        volumeMounts:
+        - {name: weights, mountPath: /model/qwen.gguf, readOnly: true}
+        - {name: tmp, mountPath: /tmp}
+      volumes:
+      - name: weights
+        hostPath:
+          path: /media/hzx/ssd/HiModel_xh2_qwen3.5_0.8b_256_256k_b1_1chip_2cores_v1.3.0_20260429.gguf
+          type: File
+      - name: tmp
+        emptyDir: {sizeLimit: 128Mi}
