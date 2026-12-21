@@ -271,6 +271,7 @@ class Module:
             "m53_te_matmul_2048",
             "m54_te_matmul_2048",
             "m54_te_matmul_4096",
+            "m64_te_rows_2048",
         )
         self.cores = layout["core_num"]
         if self.cores not in (1, 2) or (layout["tile_num"], kernel["entry"]) != (

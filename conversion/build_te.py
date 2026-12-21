@@ -33,17 +33,19 @@ def build(n=N):
     return build_shape(n, n, n)
 
 
-def build_shape(m, k, n):
+def build_shape(m, k, n, *, narrow=False):
     """Keep native strides and allocation sizes even for partial tiles."""
     if any(type(d) is not int or not 1 <= d <= LARGE for d in (m, k, n)):
         raise ValueError(
             "One HMM requires M, K and N in 1..4096. Use MatMulPlan for larger shapes"
         )
     tile = N if max(m, k, n) <= N else LARGE
-    image, code_size, functions = assemble(tile)
+    image, code_size, functions = assemble(tile, rows=m if narrow else None)
     shapes = ((m, k), (k, n), (m, n))
     return package(
-        "m53_te_matmul_2048"
+        "m64_te_rows_2048"
+        if narrow
+        else "m53_te_matmul_2048"
         if tile == N and m == k == n == N
         else f"m54_te_matmul_{tile}",
         image,
@@ -64,9 +66,20 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--size", type=int, choices=[N, LARGE], default=N)
     group.add_argument("--shape", type=int, nargs=3, metavar=("M", "K", "N"))
+    parser.add_argument(
+        "--narrow",
+        action="store_true",
+        help="Specialize --shape for 1, 4, 8, 16, 32 or 64 rows",
+    )
     args = parser.parse_args()
     try:
-        data = build_shape(*args.shape) if args.shape else build(args.size)
+        if args.narrow and not args.shape:
+            parser.error("--narrow requires --shape")
+        data = (
+            build_shape(*args.shape, narrow=args.narrow)
+            if args.shape
+            else build(args.size)
+        )
         with args.output.open("xb") as f:
             f.write(data)
     except (OSError, ValueError) as exc:

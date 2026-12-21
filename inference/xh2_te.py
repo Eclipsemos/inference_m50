@@ -127,7 +127,7 @@ def _prepare(core, tile, half, block, parity, large=False):
             yield (60, event)
 
 
-def _compute(half, j):
+def _compute(half, j, rows=None):
     # Six operand words for funct7 = 10, 9, 8. Fixed mode fields apply only
     # to the observed G32E8 layout. Do not extrapolate these to other sizes.
     return (
@@ -135,13 +135,13 @@ def _compute(half, j):
         (0x20000010000020 + (j << 38)) if half else 0,
         0x8000000000000000 + (j << 48) + (half * (0x80000000 + (j << 16))),
         0x100000200000100,
-        0x100000202F1F03F,
+        0x100000202F1F03F if rows is None else 0x100000202F00000 + rows - 1,
         0x8000000001C900 + half * 0x4000080000000000 + ((j % 2) << 57),
         0x3580001410000207 + (j << 40) + (half << 16),
     )
 
 
-def _active(core, tile):
+def _active(core, tile, rows=None):
     route = (core << 25) + (tile << 23)
     signal = 0x8000000 + route
     if core:
@@ -216,7 +216,7 @@ def _active(core, tile):
             yield from _prepare(core, tile, half, j // 2, j % 2)
             if j:
                 yield (60, 7)
-            yield _compute(half, j)
+            yield _compute(half, j, rows)
         if not half:
             yield (60, 7)
     yield (64, signal + 9)
@@ -243,12 +243,16 @@ def _active(core, tile):
         yield (64, route + event)
 
 
-def program(hart, n=N):
+def program(hart, n=N, *, rows=None):
     """Emit packets, SYSTEM immediates and shared slab calls in hart order."""
     if type(hart) is not int or not 0 <= hart < 32:
         raise ValueError("Expected XH2 hart 0..31")
     if type(n) is not int or n not in (N, LARGE):
         raise ValueError("Expected native tile size 2048 or 4096")
+    if rows is not None and (
+        n != N or type(rows) is not int or rows not in (1, 4, 8, 16, 32, 64)
+    ):
+        raise ValueError("Unsupported small-row tensor schedule")
     core, tile, lane = hart // 16, hart // 4 % 4, hart % 4
     if lane:
         yield from _barrier()
@@ -258,7 +262,7 @@ def program(hart, n=N):
 
         yield from active(core, tile)
     else:
-        yield from _active(core, tile)
+        yield from _active(core, tile, rows)
     yield (0xF00,)
     yield (0xFF0,)
     if lane:

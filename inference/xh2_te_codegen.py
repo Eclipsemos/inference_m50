@@ -135,10 +135,10 @@ def generate(n=N):
     return assemble(n)[:2]
 
 
-@lru_cache(maxsize=2, typed=True)
-def assemble(n):
+@lru_cache(maxsize=8, typed=True)
+def assemble(n, *, rows=None):
     """Include function offsets so the ELF inspector can resolve calls."""
-    plans = [list(program(h, n)) for h in range(32)]
+    plans = [list(program(h, n, rows=rows)) for h in range(32)]
     constants = _pool(
         [r for r in plan if r[0] != "call"] + list(_body(plan)) for plan in plans
     )
