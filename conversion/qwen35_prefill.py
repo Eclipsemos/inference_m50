@@ -4,6 +4,7 @@ from functools import lru_cache
 
 from inference import xh2_runtime as rt
 from .block import launch_groups, view
+from . import compact_te
 from .build_te import build_shape
 from .graph import _layout
 from .qwen35_te import CHUNK, CHUNKS, ROWS, N, pack, matmul, reduce_join, reduce_tile
@@ -19,9 +20,17 @@ def expand(steps, chunk=CHUNK):
     if type(chunk) is not int or chunk not in CHUNKS:
         raise ValueError("Invalid batch of positions")
     products = set()
+    compact = set()
     for s in steps:
         ins, outs = _layout(s.data)
         dst = s.outputs[0]
+        if ".ct" in dst:
+            k, n = ins[1][1].shape[1:]
+            if s.data != compact_te.product(k, n):
+                raise ValueError("Unrecognized compact product")
+            compact.add(dst)
+            yield s, None, compact_te.product(k, n, chunk)
+            continue
         if ".te" in dst:
             n = outs[0][1].shape[-1]
             if s.data != matmul(n, narrow=True):
@@ -31,7 +40,19 @@ def expand(steps, chunk=CHUNK):
             continue
         builder = None
         options = {}
-        if outs[0][0] == "te_padded":
+        if outs[0][0] == "te_padded" and ".ca" in dst:
+            builder, args = (
+                compact_te.pack,
+                (ins[0][1].shape[-1], int(dst.rsplit(".ca", 1)[1])),
+            )
+        elif compact.intersection(s.inputs):
+            residual = ins[-1][0] == "residual"
+            terms = s.inputs[:-1] if residual else s.inputs
+            if not compact.issuperset(terms):
+                raise ValueError("Unexpected compact consumers")
+            builder, args = compact_te.reduce, (outs[0][1].shape[-1], len(terms))
+            options["residual"] = residual
+        elif outs[0][0] == "te_padded":
             builder, args = pack, (ins[0][1].shape[-1], int(dst.rsplit(".a", 1)[1]))
         elif products.intersection(s.inputs):
             args = s.inputs
@@ -47,11 +68,13 @@ def expand(steps, chunk=CHUNK):
             else:
                 builder, args = reduce_tile, (sizes[0], len(sizes))
         if builder and s.data != builder(*args, **options):
-            if s.data != builder(*args, rendezvous=False, **options):
+            if builder in (compact_te.pack, compact_te.reduce) or s.data != builder(
+                *args, rendezvous=False, **options
+            ):
                 raise ValueError("Unrecognized split projection")
         for i in range(chunk):
             yield s, i, builder(*args, row=i, **options) if builder else s.data
-    if len(products) not in (336, 672):
+    if (len(products), len(compact)) not in ((336, 0), (672, 0), (0, 264), (0, 336)):
         raise ValueError("Unexpected prefill product count")
 
 
@@ -74,7 +97,11 @@ class Prefill:
         # Only reserve the smaller scalar outputs in these private arenas.
         sizes = {}
         for s in p.steps[:-tail]:
-            if ".te" in s.outputs[0] or _layout(s.data)[1][0][0] == "te_padded":
+            if (
+                ".te" in s.outputs[0]
+                or ".ct" in s.outputs[0]
+                or _layout(s.data)[1][0][0] == "te_padded"
+            ):
                 continue
             for name in s.outputs:
                 a = p.plan["allocation"].get(name)

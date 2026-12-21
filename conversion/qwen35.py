@@ -112,7 +112,23 @@ def split_ab():
     return c.build("split_ab")
 
 
-def compile_text(root, capacity=256, *, te=False, fused=False, narrow=False):
+def compile_text(
+    root,
+    capacity=256,
+    *,
+    te=False,
+    fused=False,
+    narrow=False,
+    compact=None,
+    packed=None,
+):
+    if compact is not None:
+        if compact not in ("w4", "w8", "head8") or packed is None or packed:
+            raise ValueError("Expected a compact mode and empty weight map")
+        from . import compact_te
+
+        te = fused = True
+        narrow = False
     if narrow:
         te = fused = True
     if fused and not te:
@@ -143,6 +159,10 @@ def compile_text(root, capacity=256, *, te=False, fused=False, narrow=False):
 
     def linear(src, key, dst):
         w = raw[key + ".weight"]
+        if compact in ("w4", "w8"):
+            return compact_te.project(
+                emit, weight, src, w, dst, shared, packed, 4 if compact == "w4" else 8
+            )
         if te:
             return qwen35_te.project(emit, weight, src, w, dst, shared=shared)
         n, k = w.shape
@@ -250,7 +270,18 @@ def compile_text(root, capacity=256, *, te=False, fused=False, narrow=False):
         h = linear(h, p + "mlp.down_proj", p + "down")
         x = point("add", width, p + "y", r, h)
     final = norm(x, "norm", (1, width), "final")
-    if te:
+    if compact:
+        compact_te.project(
+            emit,
+            weight,
+            final,
+            raw[TABLE],
+            "logits",
+            shared,
+            packed,
+            4 if compact == "w4" else 8,
+        )
+    elif te:
         qwen35_te.project(emit, weight, final, raw[TABLE], "logits", shared=shared)
     else:
         emit(kernels.projection(width, VOCAB), (final, TABLE), "logits")
@@ -258,10 +289,12 @@ def compile_text(root, capacity=256, *, te=False, fused=False, narrow=False):
     programs = {
         0: Program(steps, constants, outputs, plan(steps, constants, outputs), {})
     }
+    if compact == "head8":
+        return specialize(programs, tower_only=True)
     return specialize(programs) if narrow else programs
 
 
-def specialize(programs):
+def specialize(programs, *, tower_only=False):
     """Replace only the known residual-split projection kernels, sharing weights."""
     if (
         set(programs) != {0}
@@ -280,6 +313,8 @@ def specialize(programs):
             replaced += 1
         steps.append(step)
     expected = {1024: 458, 2048: 916}[p.constants[TABLE].shape[1]]
+    if tower_only:
+        expected = expected * 336 // 458
     if replaced != expected or plan(steps, p.constants, p.outputs) != p.plan:
         raise ValueError("Unexpected projection count or tensor layout")
     return {0: Program(steps, p.constants, p.outputs, p.plan, p.blocks)}
@@ -479,6 +514,11 @@ if __name__ == "__main__":
     build.add_argument("-o", type=Path, required=True)
     build.add_argument("--capacity", type=int, default=256)
     build.add_argument(
+        "--compact",
+        choices=("w4", "w8", "head8"),
+        help="Pack all TE weights or only the vocabulary projection",
+    )
+    build.add_argument(
         "--narrow",
         action="store_true",
         help="Use fused decoder with four-row tensor operations",
@@ -511,6 +551,9 @@ if __name__ == "__main__":
     run.add_argument("--parallel-attention", action="store_true")
     args = parser.parse_args()
     if args.action == "compile":
+        packed = {}
+        if args.compact and args.narrow:
+            parser.error("--compact already selects a narrow schedule")
         save(
             compile_text(
                 args.root,
@@ -518,8 +561,11 @@ if __name__ == "__main__":
                 te=args.te or args.fused,
                 fused=args.fused,
                 narrow=args.narrow,
+                compact=args.compact,
+                packed=packed,
             ),
             args.o,
+            packed=packed,
         )
     elif args.action == "specialize":
         save(specialize(load(args.path)), args.o)

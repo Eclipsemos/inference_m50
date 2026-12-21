@@ -61,7 +61,7 @@ def _check_family(variants):
             raise ValueError("Stale execution plan")
 
 
-def save(variants, path):
+def save(variants, path, *, packed=None):
     """Store each distinct HMM or array once. No Python pickle or raw user paths."""
     _check_family(variants)
     first = next(iter(variants.values()))
@@ -72,11 +72,26 @@ def save(variants, path):
         files[key] = data
         return key
 
-    arrays = {}
-    for name, value in first.constants.items():
+    def array(value):
         f = BytesIO()
         np.save(f, value, allow_pickle=False)
-        arrays[name] = store(f.getvalue(), ".npy")
+        return store(f.getvalue(), ".npy")
+
+    arrays = {}
+    if packed and not packed.keys() <= first.constants.keys():
+        raise ValueError("Unknown packed constants")
+    for name, value in first.constants.items():
+        if packed and name in packed:
+            from .compact_te import expand_weight
+
+            w = packed[name]
+            if not np.array_equal(value, expand_weight(w)):
+                raise ValueError("Packed weight differs from compiled tensor")
+            arrays[name] = dict(
+                bits=w.bits, k=w.k, packed=array(w.packed), scales=array(w.scales)
+            )
+        else:
+            arrays[name] = array(value)
     programs = {}
     for t, p in variants.items():
         steps = [
@@ -85,7 +100,7 @@ def save(variants, path):
         ]
         programs[str(t)] = dict(steps=steps, plan=p.plan)
     metadata = dict(
-        format="xh2-graph-v1",
+        format="xh2-graph-wq-v1" if packed else "xh2-graph-v1",
         programs=programs,
         constants=arrays,
         outputs=first.outputs,
@@ -103,7 +118,7 @@ def load(path):
     """Read trusted project programs. Verify payload digests and recompute allocation."""
     with ZipFile(path) as z:
         manifest = json.loads(z.read("manifest.json"))
-        if manifest["format"] != "xh2-graph-v1":
+        if manifest["format"] not in ("xh2-graph-v1", "xh2-graph-wq-v1"):
             raise ValueError("Unknown XH2 graph format")
 
         def read(name, ext):
@@ -112,10 +127,28 @@ def load(path):
                 raise ValueError("Graph payload digest mismatch")
             return data
 
-        constants = {
-            key: np.load(BytesIO(read(ref, ".npy")), allow_pickle=False)
-            for key, ref in manifest["constants"].items()
-        }
+        def array(ref):
+            return np.load(BytesIO(read(ref, ".npy")), allow_pickle=False)
+
+        def constant(ref):
+            if isinstance(ref, str):
+                return array(ref)
+            if manifest["format"] != "xh2-graph-wq-v1":
+                raise ValueError("Unexpected packed weight")
+            from .compact_te import expand_weight
+            from .quant_linear import Weights
+
+            return expand_weight(
+                Weights(
+                    array(ref["packed"]),
+                    array(ref["scales"]),
+                    ref["k"],
+                    ref["bits"],
+                    32,
+                )
+            )
+
+        constants = {key: constant(ref) for key, ref in manifest["constants"].items()}
         blocks = {name: Config(**cfg) for name, cfg in manifest["blocks"].items()}
         result = {}
         for t, row in manifest["programs"].items():

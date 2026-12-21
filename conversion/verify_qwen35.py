@@ -12,7 +12,7 @@ from .block import launch_groups
 from inference import xh2_runtime as rt
 
 
-def compare(model, source):
+def compare(model, source, *, teacher_forcing=False):
     with np.load(source, allow_pickle=False) as ref:
         ids = ref["ids"].tolist()
         expected = ref["generated"].tolist()
@@ -55,6 +55,10 @@ def compare(model, source):
             )
         )
         print(results[-1], flush=True)
+        if teacher_forcing:
+            # Compare each candidate on exactly the CPU history, even after a miss.
+            token = want
+            continue
         if (
             token != want
             or results[-1]["cosine"] < 0.9999
@@ -66,7 +70,16 @@ def compare(model, source):
     )
 
 
-def run(path, device, refs, group_size=None, chunk_size=1, parallel=False):
+def run(
+    path,
+    device,
+    refs,
+    group_size=None,
+    chunk_size=1,
+    parallel=False,
+    *,
+    teacher_forcing=False,
+):
     programs = load(path)
     if parallel:
         programs = parallel_attention(programs)
@@ -90,7 +103,7 @@ def run(path, device, refs, group_size=None, chunk_size=1, parallel=False):
         cache_bytes=p["cache_bytes"],
         constant_bytes=p["constant_bytes"],
         arena_bytes=p["arena_bytes"],
-        samples=[compare(model, ref) for ref in refs],
+        samples=[compare(model, ref, teacher_forcing=teacher_forcing) for ref in refs],
     )
 
 
@@ -101,6 +114,11 @@ if __name__ == "__main__":
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--group-size", type=int)
     parser.add_argument("--parallel-attention", action="store_true")
+    parser.add_argument(
+        "--teacher-forcing",
+        action="store_true",
+        help="Report errors on CPU histories without certifying the model",
+    )
     parser.add_argument("--chunk-size", type=int, choices=[1, 4, 8, 16], default=1)
     parser.add_argument("-o", "--output", type=Path, required=True)
     args = parser.parse_args()
@@ -112,7 +130,22 @@ if __name__ == "__main__":
         args.group_size,
         args.chunk_size,
         args.parallel_attention,
+        teacher_forcing=args.teacher_forcing,
     )
+    if args.teacher_forcing:
+        rows = [s for a in row["samples"] for s in a["results"]]
+        row.update(
+            model=args.model.name,
+            package_bytes=args.model.stat().st_size,
+            teacher_forcing=True,
+            matches=sum(s["token"] == s["expected"] for s in rows),
+            within_tolerance=all(
+                s["token"] == s["expected"]
+                and s["cosine"] >= 0.9999
+                and s["rmse"] <= 0.03
+                for s in rows
+            ),
+        )
     row.update(free_before=before, free_after=rt.free_bytes(args.device))
     if row["free_before"] != row["free_after"]:
         raise ValueError("Device memory changed")

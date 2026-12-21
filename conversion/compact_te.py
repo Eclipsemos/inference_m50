@@ -6,6 +6,7 @@ import numpy as np
 from .build_te import _matrix, build_shape
 from .quant_linear import Weights
 from .qwen35_kernels import parallel, partition
+from .qwen35_te import concatenate
 from .qwen35_te import N, GROUP, _float, _half, CHUNKS
 from .xh2_scalar import Kernel, tensor
 
@@ -158,3 +159,39 @@ def reduce(n, count, *, row=0, residual=False):
         c.store(0, out)
         c.add(out, 4)
     return parallel(c, "compact_reduce")
+
+
+def project(emit, weight, src, w, dst, shared, packed, bits):
+    n, k = w.shape
+    if k not in (1024, 2048, 3584, 6144) or n <= 0 or n % 32:
+        raise ValueError("Unsupported compact projection")
+    if (src, k) not in shared:
+        shared[src, k] = [
+            emit(pack(k, s), (src,), f"{dst}.ca{s}") for s in range(0, k, N)
+        ]
+    parts = []
+    for r in range(0, n, N):
+        m = min(n - r, N)
+        terms = []
+        for s, a in zip(range(0, k, N), shared[src, k], strict=True):
+            key = f"{dst}.b{r}_{s}"
+            wt = quantize(w[r : r + m, s : s + N], bits)
+            packed[key] = wt
+            weight(key, expand_weight(wt))
+            terms.append(emit(product(wt.k, m), (a, key), f"{dst}.ct{r}_{s}"))
+        name = dst if n <= N else f"{dst}.y{r}"
+        parts.append((emit(reduce(m, len(terms)), terms, name), m))
+    level = 0
+    while len(parts) > 1:
+        new = []
+        for j in range(0, len(parts), 10):
+            batch = parts[j : j + 10]
+            if len(batch) == 1:
+                new.extend(batch)
+                continue
+            args, sizes = zip(*batch)
+            name = dst if len(parts) <= 10 else f"{dst}.join{level}_{j}"
+            new.append((emit(concatenate(sizes), args, name), sum(sizes)))
+        parts = new
+        level += 1
+    return dst
