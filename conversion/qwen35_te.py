@@ -12,10 +12,11 @@ WIDTH = N // 2
 GROUP = 64
 ROWS = 4
 CHUNK = 4
+CHUNKS = (4, 8, 16)
 
 
 def _offset(c, ptr, row):
-    if type(row) is not int or not 0 <= row < CHUNK:
+    if type(row) is not int or not 0 <= row < max(CHUNKS):
         raise ValueError("Invalid prefill row")
     if row:
         c.li(6, row * ROWS * N * 2)

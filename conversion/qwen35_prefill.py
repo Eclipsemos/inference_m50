@@ -1,4 +1,4 @@
-"""Four consecutive positions per tensor-engine product, ordered state updates."""
+"""Up to 16 consecutive positions per product, ordered state updates."""
 
 from functools import lru_cache
 
@@ -6,16 +6,18 @@ from inference import xh2_runtime as rt
 from .block import launch_groups, view
 from .build_te import build_shape
 from .graph import _layout
-from .qwen35_te import CHUNK, ROWS, N, pack, matmul, reduce_join, reduce_tile
+from .qwen35_te import CHUNK, CHUNKS, ROWS, N, pack, matmul, reduce_join, reduce_tile
 
 
 @lru_cache(None)
-def _product(n):
-    return build_shape(CHUNK * ROWS, N, n, narrow=True)
+def _product(n, chunk):
+    return build_shape(chunk * ROWS, N, n, narrow=True)
 
 
-def expand(steps):
-    """Emit one shared product or four ordered calls per step of a fused tower."""
+def expand(steps, chunk=CHUNK):
+    """Emit a shared product or one ordered call per position."""
+    if type(chunk) is not int or chunk not in CHUNKS:
+        raise ValueError("Invalid batch of positions")
     products = set()
     for s in steps:
         ins, outs = _layout(s.data)
@@ -25,7 +27,7 @@ def expand(steps):
             if s.data != matmul(n, narrow=True):
                 raise ValueError("Prefill requires the M6.5 narrow program")
             products.add(dst)
-            yield s, None, _product(n)
+            yield s, None, _product(n, chunk)
             continue
         builder = None
         if outs[0][0] == "te_padded":
@@ -41,14 +43,17 @@ def expand(steps):
         if builder and s.data != builder(*args):
             if s.data != builder(*args, rendezvous=False):
                 raise ValueError("Unrecognized split projection")
-        for i in range(CHUNK):
+        for i in range(chunk):
             yield s, i, builder(*args, row=i) if builder else s.data
     if len(products) != 336:
         raise ValueError("Unexpected prefill product count")
 
 
 class Prefill:
-    def __init__(self, session, tail, group_size):
+    def __init__(self, session, tail, group_size, chunk=CHUNK):
+        if type(chunk) is not int or chunk not in CHUNKS:
+            raise ValueError("Invalid chunk size")
+        self.chunk = chunk
         # Preserve the lifetime order of the decoder's large matrix slots.
         # Keep the padded inputs separate so single-token padding stays zero.
         p = session.variants[0]
@@ -57,6 +62,7 @@ class Prefill:
         slots = {}
         self.feeds = {}
         modules = []
+        lanes_used = []
         kernels = {s.data: m for s, m in zip(p.steps, pipe.modules, strict=True)}
         # The four lanes have the decoder's original activation lifetimes.
         # Only reserve the smaller scalar outputs in these private arenas.
@@ -73,9 +79,9 @@ class Prefill:
         private = {
             (slot, i): device.allocate(size)
             for slot, size in sizes.items()
-            for i in range(CHUNK)
+            for i in range(chunk)
         }
-        for step, i, data in expand(p.steps[:-tail]):
+        for step, i, data in expand(p.steps[:-tail], chunk):
             if data not in kernels:
                 kernels[data] = rt.load_bytes(data, session.option)
             mod = kernels[data].new_binding()
@@ -118,12 +124,27 @@ class Prefill:
                     lanes[name, i] = mod.get_dev_output(arg)
             mod._prepare()
             modules.append(mod)
+            lanes_used.append(i)
         self.groups = list(launch_groups(modules, group_size))
+        self.partial = {
+            n: list(
+                launch_groups(
+                    [
+                        m
+                        for m, i in zip(modules, lanes_used, strict=True)
+                        if i is None or i < n
+                    ],
+                    group_size,
+                )
+            )
+            for n in range(CHUNK, chunk)
+        }
 
     def run(self, rows):
-        if len(rows) != CHUNK:
-            raise ValueError("Expected one full prefill chunk")
+        if not CHUNK <= len(rows) <= self.chunk:
+            raise ValueError("Invalid prefill chunk length")
         for (name, i), (mod, arg) in self.feeds.items():
-            mod.set_input(arg, rows[i][name])
-        for group in self.groups:
+            if i < len(rows):
+                mod.set_input(arg, rows[i][name])
+        for group in self.partial.get(len(rows), self.groups):
             rt.run_group(group)

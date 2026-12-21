@@ -301,7 +301,7 @@ class TextModel:
         self.fused = "layers.0.conv_silu" in programs[0].plan["allocation"]
         if (
             type(chunk_size) is not int
-            or chunk_size not in (1, qwen35_te.CHUNK)
+            or chunk_size not in (1, *qwen35_te.CHUNKS)
             or (chunk_size > 1 and not self.fused)
         ):
             raise ValueError("Invalid prefill chunk size or program")
@@ -327,7 +327,9 @@ class TextModel:
         if chunks and self.chunk_size > 1 and self.chunk is None:
             from .qwen35_prefill import Prefill
 
-            self.chunk = Prefill(self.session, self.tail, self.group_size)
+            self.chunk = Prefill(
+                self.session, self.tail, self.group_size, self.chunk_size
+            )
 
     @staticmethod
     def _feeds(token, pos):
@@ -344,13 +346,16 @@ class TextModel:
             raise ValueError("Invalid prefill tokens")
         n = self.chunk_size
         end = len(ids) // n * n if n > 1 else 0
+        if n > 1 and len(ids) - end >= qwen35_te.CHUNK:
+            end = len(ids)
         if end:
             self.bind()
             for j in range(0, end, n):
+                width = min(n, end - j)
                 self.chunk.run(
-                    [self._feeds(ids[j + i], self.position + i) for i in range(n)]
+                    [self._feeds(ids[j + i], self.position + i) for i in range(width)]
                 )
-                self.position += n
+                self.position += width
         for token in ids[end:]:
             self.forward(token, logits=False)
 

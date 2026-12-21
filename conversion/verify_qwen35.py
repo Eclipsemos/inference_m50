@@ -97,7 +97,7 @@ if __name__ == "__main__":
     parser.add_argument("refs", type=Path, nargs="+")
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--group-size", type=int)
-    parser.add_argument("--chunk-size", type=int, choices=[1, 4], default=1)
+    parser.add_argument("--chunk-size", type=int, choices=[1, 4, 8, 16], default=1)
     parser.add_argument("-o", "--output", type=Path, required=True)
     args = parser.parse_args()
     before = rt.free_bytes(args.device)
