@@ -171,6 +171,24 @@ class TensorEngine(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(expand(steps, 32))
 
+    def test_optimized(self):
+        from conversion.qwen35 import optimize
+        from conversion.qwen35_prefill import expand
+
+        old = specialize(self.fused)
+        new = optimize(old)
+        p = new[0]
+        self.assertEqual(len(p.steps), 1098)
+        self.assertIs(p.constants, old[0].constants)
+        self.assertEqual(p.plan["cache"], old[0].plan["cache"])
+        self.assertEqual(
+            old[0].plan["naive_bytes"] - p.plan["naive_bytes"],
+            (48 * 1024 + 6 * 2048) * 4,
+        )
+        self.assertEqual(len(list(expand(p.steps[:-143]))), 2812)
+        with self.assertRaises(ValueError):
+            optimize(new)
+
     def test_specialized_cards(self):
         def records(stage):
             return [
@@ -178,11 +196,11 @@ class TensorEngine(unittest.TestCase):
                 for x in (BASE.parent / stage / "sathex.jsonl").read_text().splitlines()
             ]
 
-        rows = records("m65") + records("m66") + records("m73")
-        self.assertEqual([r["chunk_size"] for r in rows[2:]], [4, 4, 16, 16])
-        self.assertEqual([r["device"] for r in rows[2:]], [0, 1] * 2)
+        rows = records("m65") + records("m66") + records("m73") + records("m75")
+        self.assertEqual([r["chunk_size"] for r in rows[2:]], [4, 4, 16, 16, 16, 16])
+        self.assertEqual([r["device"] for r in rows[2:]], [0, 1] * 3)
         self.assertEqual([r["device"] for r in rows[:2]], [0, 1])
-        for row, ref in zip(rows, records("m63") * 3, strict=True):
+        for row, ref in zip(rows, records("m63") * 4, strict=True):
             self.assertEqual(row["free_before"], row["free_after"])
             for a, b in zip(row["samples"], ref["samples"], strict=True):
                 self.assertEqual(a["ids"], b["ids"])

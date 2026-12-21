@@ -64,16 +64,17 @@ def activation_value(c, op, *, register=False):
     c.shift_right(29, 29, 63)
     c.word(0x000E8463, "beq")  # beq x29, x0, +8
     c.fp("add", 3, 4, 0)
-    if op != "sigmoid":
+    if op not in ("sigmoid", "sigmoid_mul"):
         c.fp("mul", 3, 1, 3)
-    if op == "swiglu":
+    if op in ("swiglu", "sigmoid_mul"):
         c.fp("mul", 3, 3, 2)
 
 
 def build_pointwise(op, shape, *, threaded=False):
     size = shape_size(shape)
     inputs = [tensor("x", shape)]
-    if op in BINARY:
+    binary = op in BINARY or op == "sigmoid_mul"
+    if binary:
         inputs.append(tensor("b", shape))
     elif op not in UNARY:
         raise ValueError("Unknown pointwise operation")
@@ -88,12 +89,12 @@ def build_pointwise(op, shape, *, threaded=False):
         for ptr in range(10, out + 1):
             partition(c, ptr, size * 4)
     c.const(0, 0)
-    activation = op in ("sigmoid", "silu", "swiglu")
+    activation = op in ("sigmoid", "silu", "swiglu", "sigmoid_mul")
     if activation:
         exp_setup(c)
     with c.loop(6, size):
         c.load(1, 10)
-        if op in BINARY:
+        if binary:
             c.load(2, 11)
         if activation:
             activation_value(c, op)

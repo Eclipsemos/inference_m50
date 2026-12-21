@@ -30,21 +30,27 @@ def expand(steps, chunk=CHUNK):
             yield s, None, _product(n, chunk)
             continue
         builder = None
+        options = {}
         if outs[0][0] == "te_padded":
             builder, args = pack, (ins[0][1].shape[-1], int(dst.rsplit(".a", 1)[1]))
         elif products.intersection(s.inputs):
-            if not products.issuperset(s.inputs):
+            args = s.inputs
+            if ins[-1][0] == "residual":
+                args = args[:-1]
+                ins = ins[:-1]
+                options["residual"] = True
+            if not products.issuperset(args):
                 raise ValueError("Unexpected projection consumers")
             sizes = tuple(t.shape[-1] for _, t in ins)
             if len(sizes) > 1 and sum(sizes) == outs[0][1].shape[-1]:
                 builder, args = reduce_join, (sizes,)
             else:
                 builder, args = reduce_tile, (sizes[0], len(sizes))
-        if builder and s.data != builder(*args):
-            if s.data != builder(*args, rendezvous=False):
+        if builder and s.data != builder(*args, **options):
+            if s.data != builder(*args, rendezvous=False, **options):
                 raise ValueError("Unrecognized split projection")
         for i in range(chunk):
-            yield s, i, builder(*args, row=i) if builder else s.data
+            yield s, i, builder(*args, row=i, **options) if builder else s.data
     if len(products) != 336:
         raise ValueError("Unexpected prefill product count")
 

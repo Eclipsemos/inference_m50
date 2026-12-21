@@ -277,6 +277,55 @@ def specialize(programs):
     return {0: Program(steps, p.constants, p.outputs, p.plan, p.blocks)}
 
 
+def optimize(programs):
+    """Fuse projection sums with residuals and eliminate temporary sigmoid gates."""
+    p = programs[0]
+    steps = []
+    for step in p.steps:
+        dst = step.outputs[0]
+        if (
+            dst.endswith((".skip", ".y"))
+            and len(step.inputs) == 2
+            and steps
+            and steps[-1].outputs == (step.inputs[1],)
+        ):
+            prev = steps[-1]
+            n = _layout(prev.data)[1][0][1].shape[-1]
+            count = len(prev.inputs)
+            if (
+                all(".te" in src for src in prev.inputs)
+                and prev.data == qwen35_te.reduce_tile(n, count)
+                and step.data == build_pointwise("add", (1, n), threaded=True)
+            ):
+                steps[-1] = Step(
+                    qwen35_te.reduce_tile(n, count, residual=True),
+                    (*prev.inputs, step.inputs[0]),
+                    step.outputs,
+                )
+                continue
+        if (
+            dst.endswith(".gated")
+            and steps
+            and steps[-1].outputs == (step.inputs[0],)
+            and steps[-1].data == build_pointwise("sigmoid", (1, 2048), threaded=True)
+            and step.data == build_pointwise("mul", (1, 2048), threaded=True)
+        ):
+            steps[-1] = Step(
+                build_pointwise("sigmoid_mul", (1, 2048), threaded=True),
+                (steps[-1].inputs[0], step.inputs[1]),
+                step.outputs,
+            )
+            continue
+        steps.append(step)
+    if len(p.steps) - len(steps) != 54:
+        raise ValueError("Expected 48 residuals and six gates in a narrow decoder")
+    return {
+        0: Program(
+            steps, p.constants, p.outputs, plan(steps, p.constants, p.outputs), p.blocks
+        )
+    }
+
+
 class TextModel:
     def __init__(self, programs, device=0, *, group_size=None, chunk_size=1):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
@@ -408,6 +457,9 @@ if __name__ == "__main__":
     upgrade = subs.add_parser("specialize")
     upgrade.add_argument("path", type=Path)
     upgrade.add_argument("-o", type=Path, required=True)
+    fuse = subs.add_parser("optimize")
+    fuse.add_argument("path", type=Path)
+    fuse.add_argument("-o", type=Path, required=True)
     build.add_argument(
         "--te", action="store_true", help="Use residual-split G32E8 projections"
     )
@@ -437,6 +489,8 @@ if __name__ == "__main__":
         )
     elif args.action == "specialize":
         save(specialize(load(args.path)), args.o)
+    elif args.action == "optimize":
+        save(optimize(load(args.path)), args.o)
     else:
         from tokenizers import Tokenizer
 

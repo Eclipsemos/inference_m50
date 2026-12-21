@@ -137,16 +137,20 @@ def _partial(c, ptr):
 
 
 @lru_cache(None, typed=True)
-def reduce_tile(n, count, *, row=0, rendezvous=True):
+def reduce_tile(n, count, *, row=0, rendezvous=True, residual=False):
     if not 0 < n <= N or n % 32 or not 1 <= count <= 4:
         raise ValueError("Invalid TE reduction")
-    c = Kernel(
-        [_matrix(f"y{i}", N, (ROWS, n)) for i in range(count)], [tensor("out", (1, n))]
-    )
+    inputs = [_matrix(f"y{i}", N, (ROWS, n)) for i in range(count)]
+    if residual:
+        inputs.append(tensor("residual", (1, n)))
+    out = 10 + len(inputs)
+    c = Kernel(inputs, [tensor("out", (1, n))])
     for i in range(count):
         _offset(c, 10 + i, row)
         partition(c, 10 + i, n // 32 * 2)
     partition(c, 10 + count, n // 32 * 4)
+    if residual:
+        partition(c, out, n // 32 * 4)
     c.const(6, 1 / 64)
     c.li(22, 2 * N)
     with c.loop(6, n // 32):
@@ -154,8 +158,12 @@ def reduce_tile(n, count, *, row=0, rendezvous=True):
         for i in range(count):
             _partial(c, 10 + i)
             c.fp("add", 0, 0, 4)
-        c.store(0, 10 + count)
-        c.add(10 + count, 4)
+        if residual:
+            c.load(1, 10 + count)
+            c.fp("add", 0, 1, 0)
+            c.add(10 + count, 4)
+        c.store(0, out)
+        c.add(out, 4)
     return parallel(c, "qwen35_te_reduce", rendezvous=rendezvous)
 
 
