@@ -34,3 +34,9 @@ print(mod.get_output("y").numpy())
 [生成器](norms.py)使用连续的 FP32 张量。RMSNorm 沿最后一维规约，乘以一维权重，默认 ε 为 10⁻⁶。RoPE 输入为 [token, head, dim]，按前后半维成对旋转，使用主机生成的 [token, dim/2, 2] 余弦与正弦表。Softmax 先减去行最大值，可选择二维因果模式。此时第 i 行可见前 K−Q+i+1 个键，剩余位置显式清零。
 
 运行 `python -m conversion.verify_norms`。[两张卡各 9 例](baselines/m57/sathex.jsonl)覆盖零行、近零行、1024 维归一化、位置 8191 起的旋转、极端分数与带历史前缀的因果掩码。相对独立 CPU 参考值，最大绝对误差分别为 9.54×10⁻⁷、2.39×10⁻⁷ 和 2.99×10⁻⁸ 以内。
+
+## M5.8 · 因果注意力与设备 KV 缓存
+
+[Attention(heads, kv_heads, dim, capacity, device=0)](attention.py) 接受 [token, head, dim] 的 FP32 Q、K、V。查询头数须为 KV 头数的整数倍。Q、K 在调用前完成旋转。单个 HMM0 将 K/V 追加到设备输出缓冲区，逐头计算缩放点积、对可见前缀做 Softmax，再加权求和。临时分数每次只用一行，工作区为 4 × capacity 字节。每个调用对象处理一个序列，跨块共享同一对设备缓存。reset() 仅将逻辑位置归零，后续访问限定在新序列已写入的范围内。
+
+主机在提交前拒绝越界，生成代码也检查位置。直接使用底层图时需绑定历史输出，保证位置合法且历史已初始化。执行 `python -m conversion.verify_attention` 可复测 MHA、GQA 和 MQA。[两卡结果](baselines/m58/sathex.jsonl)对比一次预填充、四段处理和逐 token 执行，最大绝对误差 2.39×10⁻⁷ 以内。每段之后逐元素检查有效 KV 内容，验证达到容量后拒绝追加。

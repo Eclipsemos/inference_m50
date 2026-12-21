@@ -131,7 +131,7 @@ class Kernel:
             _emit(Instruction("bne", None, reg, 0, 4 * (start - len(self.words))))
         )
 
-    def build(self, name):
+    def build(self, name, workspace=0):
         head = [
             _emit(Instruction("csrrs", 5, 0, None, 0xCF2)),
             _emit(Instruction("andi", 5, 5, None, 15)),
@@ -139,5 +139,9 @@ class Kernel:
         ]
         words = head + self.words + [0xFD000073, 0xFC000073]
         return package_io(
-            name, struct.pack(f"<{len(words)}I", *words), self.inputs, self.outputs
+            name,
+            struct.pack(f"<{len(words)}I", *words),
+            self.inputs,
+            self.outputs,
+            workspace=workspace,
         )
