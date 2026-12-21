@@ -29,6 +29,11 @@ def parse_args():
     )
     parser.add_argument("--no-cache", action="store_true", help="Disable prompt reuse")
     parser.add_argument(
+        "--managed-kv",
+        action="store_true",
+        help="Plan KV memory and share one stream per engine (M50_RUNTIME=native)",
+    )
+    parser.add_argument(
         "--astra",
         choices=("fast", "overlap", "direct"),
         help="Opt into Astra decoding on the adapted Qwen3 MoE 16K b1 graph",
@@ -143,6 +148,7 @@ def main():
                 model,
                 device,
                 mode=args.astra,
+                managed_kv=args.managed_kv,
                 mtp=not args.no_mtp,
                 projector=args.mmproj,
             )
@@ -150,12 +156,17 @@ def main():
                 raise ValueError("Astra requires the adapted Qwen3 MoE 16K b1 graph")
         else:
             engine = QwenEngine(
-                model, device, mtp=not args.no_mtp, projector=args.mmproj
+                model,
+                device,
+                mtp=not args.no_mtp,
+                projector=args.mmproj,
+                managed_kv=args.managed_kv,
             )
         engines.append(engine)
         print(
             f"{engine.prefill.get_backend_name()} device={device} "
             f"runtime={engine.runtime_name} "
+            f"managed_kv={args.managed_kv} "
             f"load={perf_counter() - started:.2f}s chunk={engine.chunk} mtp={bool(engine.draft)}",
             file=sys.stderr,
         )

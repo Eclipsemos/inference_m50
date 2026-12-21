@@ -56,6 +56,18 @@ class NativeMatmul(unittest.TestCase):
         with self.assertRaises(ValueError):
             rt.load(MATMUL, option)
         mod = rt.load(MATMUL, rt.Option(device))
+        info = mod.get_input_info("a")
+        size = info.mem_size
+        arena = rt.Buffer.allocate(2 * size, device)
+        with self.assertRaisesRegex(ValueError, "extent"):
+            arena.tensor(info, size + 1, size)
+        with self.assertRaisesRegex(ValueError, "extent"):
+            arena.tensor(info, 0, size - 1)
+        # After this scope the module is the only owner of both views.
+        mod.bind_cache("a", arena.tensor(info, 0, size))
+        mod.bind_cache("b", arena.tensor(mod.get_input_info("b"), size, size))
+        del arena
+        gc.collect()
         a = np.eye(2048, dtype=np.float16)[None]
         b = (
             (np.arange(2048**2, dtype=np.int32) % 3)

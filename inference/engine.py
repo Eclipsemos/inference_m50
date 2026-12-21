@@ -30,7 +30,9 @@ class Checkpoint:
 
 
 class QwenEngine:
-    def __init__(self, model, device, *, mtp=True, projector=None, on_load=None):
+    def __init__(
+        self, model, device, *, mtp=True, projector=None, on_load=None, managed_kv=False
+    ):
         runtime = get_runtime()
         self.device = device
         self.embedding = model.embedding
@@ -47,6 +49,19 @@ class QwenEngine:
         backend = "Xh2HalBackend"
         if not 0 <= device < runtime.get_device_num(backend):
             raise ValueError(f"Unavailable XH2 device {device}")
+        self.plan = None
+        if managed_kv:
+            if not hasattr(runtime.Buffer, "allocate"):
+                raise ValueError(
+                    "Managed KV requires M50_RUNTIME=native and a rebuilt extension"
+                )
+            if __package__:
+                from .runtime_plan import bind_pair, plan_pair
+            else:
+                from runtime_plan import bind_pair, plan_pair
+            self.plan = plan_pair(model.path)
+            if on_load is not None:
+                on_load("plan")
         self.devices = runtime.DevManager([device], backend)
         self.weights = runtime.WeightManager(self.devices)
 
@@ -61,7 +76,8 @@ class QwenEngine:
                 on_load(name)
             return module
 
-        self.prefill = load("prefill.hmm")
+        planned = list(self.plan["slots"]) if managed_kv else []
+        self.prefill = load("prefill.hmm", planned)
         self.runtime_name = type(self.prefill).__module__
         names = [
             self.prefill.get_input_name(i) for i in range(self.prefill.get_num_inputs())
@@ -70,7 +86,13 @@ class QwenEngine:
         batch, self.chunk, width = self.prefill.get_input_info("input_1").shape
         if batch != 1 or width != self.embedding.shape[1] or not kv:
             raise ValueError("Incompatible Qwen embedding or KV cache layout")
+        if managed_kv and set(kv) != set(planned):
+            raise ValueError("Prefill cache names differ from HMM")
         self.decode = load("decoder.hmm", kv)
+        if managed_kv:
+            bind_pair(runtime, device, self.plan, self.prefill, self.decode)
+            if on_load is not None:
+                on_load("arena")
         lanes, self.block, _ = self.decode.get_input_info("input_1").shape
         for lane in range(1, lanes):
             for key in ("current_length", "valid_length"):
@@ -95,7 +117,8 @@ class QwenEngine:
         self.row_caches = []
         for name in kv:
             tensor = self.prefill.get_dev_input(name)
-            self.decode.set_dev_input(name, tensor)
+            if not managed_kv:
+                self.decode.set_dev_input(name, tensor)
             # Explicit FlashAttention stores K in the same row layout as V.
             # The original transposed K has no contiguous token rows.
             if "_vcache_input" in name or (

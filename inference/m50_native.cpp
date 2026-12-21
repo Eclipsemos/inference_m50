@@ -118,7 +118,7 @@ PYBIND11_MODULE(_m50_native, m) {
         }), py::arg("ids"), py::arg("backend") = "Xh2HalBackend");
     py::class_<Weights>(m, "WeightManager")
         .def(py::init([](const DevManager& d) {
-            return Weights::CreateWeightManager(d);
+            return checked(Weights::CreateWeightManager(d), "WeightManager");
         }), py::keep_alive<1, 2>());
     py::class_<LoadOptions>(m, "Option")
         .def(py::init<Weights&>(), py::keep_alive<1, 2>())
@@ -160,6 +160,19 @@ PYBIND11_MODULE(_m50_native, m) {
         })
         .def("is_contiguous", &TensorInfo::IsContiguous);
     py::class_<Buffer>(m, "Buffer")
+        .def_static("allocate", [](size_t size, int device) {
+            if (!size || device < 0 || device >= GetDeviceNum("Xh2HalBackend"))
+                throw py::value_error("Invalid device buffer request");
+            return checked(Buffer::CreateDeviceBuffer(size, device, "Xh2HalBackend"),
+                           "allocate KV arena");
+        }, py::call_guard<py::gil_scoped_release>())
+        .def("tensor", [](Buffer& b, const TensorInfo& info, size_t offset, size_t size) {
+            if (b.Device() == CPU || !size || size < info.MemSize() ||
+                offset > b.Size() || size > b.Size() - offset)
+                throw py::value_error("Invalid device tensor extent");
+            auto part = checked(b.GetSubBuffer(size, offset), "KV sub-buffer");
+            return checked(Tensor(info, part), "KV tensor");
+        }, py::keep_alive<0, 1>())
         .def("copy_to_host", [](Buffer& b, py::array a, size_t offset) {
             transfer(b, a, offset, true);
         }, py::arg("data").noconvert(), py::arg("offset") = 0)
@@ -196,6 +209,10 @@ PYBIND11_MODULE(_m50_native, m) {
         .def("set_dev_input", [](Module& g, const std::string& name, Tensor& t) {
             check(g.SetDevInput(name, t), "bind input " + name);
         })
+        // A sub-buffer borrows its parent. Retain the whole chain for both modules.
+        .def("bind_cache", [](Module& g, const std::string& name, Tensor& t) {
+            check(g.SetDevInput(name, t), "bind KV " + name);
+        }, py::keep_alive<1, 3>())
         .def("set_dev_output", [](Module& g, const std::string& name, Tensor& t) {
             check(g.SetDevOutput(name, t), "bind output " + name);
         })

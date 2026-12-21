@@ -8,7 +8,10 @@ import mmap
 from pathlib import Path
 import struct
 
-from .hmm import _Reader, _SHARED, _directory, _graph, _multi, _weights
+if __package__:
+    from .hmm import _Reader, _SHARED, _directory, _graph, _multi, _weights
+else:
+    from hmm import _Reader, _SHARED, _directory, _graph, _multi, _weights
 
 
 def _open(stack, path):

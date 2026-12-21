@@ -26,7 +26,8 @@ def probe(args):
 
     model = HoumoGGUF(args.model)
     chat = Chat(model)
-    engine = Astra(model, args.device, mode="stock")
+    managed = args.managed_kv and os.environ["M50_RUNTIME"] == "native"
+    engine = Astra(model, args.device, mode="stock", managed_kv=managed)
     ids = encode_prompt(chat.tokenizer, "请简要介绍太阳系的八颗行星。")
     logits, _ = engine._prompt(ids, False, None)
     if not np.isfinite(logits).all():
@@ -69,6 +70,11 @@ def main():
     parser.add_argument("model", type=Path)
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--tokens", type=int, default=32)
+    parser.add_argument(
+        "--managed-kv",
+        action="store_true",
+        help="Check native managed KV against the default vendor path",
+    )
     parser.add_argument("--probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.tokens < 3:

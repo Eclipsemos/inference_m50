@@ -30,6 +30,8 @@
 
 [M4.4 自研 Python 绑定](conversion/runtime.md)通过 TCIM Runtime Lite 的公开 C++ 接口执行推理。0.8B 和 Intel 30B 在两种绑定下的预填充 logits 逐字节一致，贪心生成的 token 序列相同。原生扩展仍依赖后摩运行库、HAL 和驱动。
 
+[M4.5 KV 显存规划与执行流](conversion/runtime-plan.md)支持离线查看主图显存需求。使用 `M50_RUNTIME=native` 和 `--managed-kv` 可在接收请求前分配整块 KV，供预填充与解码共享。0.8B 和 Intel 30B 的输出与默认路径一致，生成后的显存占用基本相同。
+
 ## 在 XH2 主机运行
 
 实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2 驱动及 TCIM Runtime 1.5.0、Python 3.10、NumPy 2.2.6 和 tokenizers 0.22.2。以下命令使用厂商驱动和带 `tcim_lite` 的 Python 运行时。仅安装了 C++ SDK 的用户可按 [M4.4 构建说明](conversion/runtime.md)运行。
