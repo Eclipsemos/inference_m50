@@ -72,7 +72,7 @@ class Weights:
         return w.reshape(len(q), -1)[:, : self.k].T
 
 
-def build_linear(m, k, n, bits=4, group=32, *, integer=False):
+def build_linear(m, k, n, bits=4, group=32, *, integer=False, threaded=False):
     """Generate [M,K] times packed [K,N]. Integer mode yields exact int32 sums."""
     x = tensor("x", (m, k), "int8" if integer else "float32")
     count, width = _layout(k, bits, group)
@@ -83,6 +83,17 @@ def build_linear(m, k, n, bits=4, group=32, *, integer=False):
         inputs.append(tensor("scale", (n, count)))
     out = tensor("y", (m, n), "int32" if integer else "float32")
     c = Kernel(inputs, [out])
+    columns = n
+    if threaded:
+        from .qwen35_kernels import partition, parallel
+
+        if n % 32:
+            raise ValueError("Parallel linear requires a multiple of 32 columns")
+        columns = n // 32
+        partition(c, 11, columns * count * width)
+        if not integer:
+            partition(c, 12, columns * count * 4)
+        partition(c, 12 if integer else 13, columns * 4)
     # x10/x11 hold x and packed weights. x16/x17 walk a row and a column.
     c.li(25, 8)
 
@@ -131,7 +142,7 @@ def build_linear(m, k, n, bits=4, group=32, *, integer=False):
         c.add(17, 0, 11)
         if not integer:
             c.add(22, 0, 12)
-        with c.loop(7, n):
+        with c.loop(7, columns):
             c.add(16, 0, 10)
             if integer:
                 c.li(21, 0)
@@ -149,4 +160,9 @@ def build_linear(m, k, n, bits=4, group=32, *, integer=False):
                 c.store(5, 13)
                 c.add(13, 4)
         c.add(10, 0, 16)
-    return c.build(f"linear_w{bits}_g{group}" + ("_i32" if integer else "_f32"))
+        if threaded:
+            c.li(23, (n - columns) * 4)
+            dst = 12 if integer else 13
+            c.r("add", dst, dst, 23)
+    name = f"linear_w{bits}_g{group}" + ("_i32" if integer else "_f32")
+    return parallel(c, "parallel_" + name) if threaded else c.build(name)
