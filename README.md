@@ -1,4 +1,4 @@
-# 后摩 M50 推理引擎 · M4.7
+# 后摩 M50 推理引擎 · M5.0
 
 CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversion/driver.md)。Python 直接调用 Linux XH2A 内核驱动，管理显存、传输数据并提交计算。推理无需安装后摩 CLI、TCIM Runtime、HAL 或 SDK。模型仍需包含可信的 XH2 预编译 HMM 图，当前支持后摩 GGUF 中的分词器、FP16 词向量和已验证的文本、视觉及 MTP 图。
 
@@ -39,6 +39,8 @@ CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversi
 [M4.8 Runtime 性能和稳定性对照](conversion/runtime-benchmark.md)提供 0.8B 和 Intel 30B 的实测结果、原始记录和复测命令。
 
 [M4.9 SatHex 双卡 K3s 部署](deploy/sathex/README.md)提供独立运行时镜像构建、逐副本发布、实机检查与回退步骤。
+
+[M5.0 HMM 可执行文件结构](conversion/executable.md)覆盖 51 张图的字节布局、ELF 入口与上传区、符号表及 35B 双设备调度。使用 `python -m inference.hmm_executable model.gguf --entry decoder.hmm --hashes` 离线检查，无需 SDK。
 
 ## 在 XH2 主机运行
 

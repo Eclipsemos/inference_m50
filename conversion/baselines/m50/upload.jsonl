@@ -1,0 +1,4 @@
+{"file": "matmul_2048.hmm", "member": "matmul_2048.hmm", "device": 0, "bytes": 94446, "upload_sha256": "52f6e23dbc1d2bc9ead9b6c43e2e79b131d72e882b62a726bda12937f9b701ca", "identity_elements": 4194304}
+{"file": "xh2_conv_int8.hmm", "member": "xh2_conv_int8.hmm", "device": 0, "bytes": 1930020, "upload_sha256": "ce91ca3e94c35b843e5407b33e1f8556800538c7b3c1c5492bb7eae4725c201f"}
+{"file": "HiModel_xh2_qwen3.5_0.8b_256_256k_b1_1chip_2cores_v1.3.0_20260429.gguf", "member": "prefill.hmm", "device": 0, "bytes": 81744064, "upload_sha256": "499a784695fe8f0b162dde866616495666e927adf6a6c015e6c83ffbe6555a8f"}
+{"file": "HiModel_xh2_qwen3.5_0.8b_256_256k_b1_1chip_2cores_v1.3.0_20260429.gguf", "member": "decoder.hmm", "device": 0, "bytes": 17489824, "upload_sha256": "c70a3d0e8d291764cc02b150d6fd80325adfd876cddd5f023440bc77d2b116a3"}
