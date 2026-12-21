@@ -1,4 +1,4 @@
-# 后摩 M50 推理引擎 · M5.9
+# 后摩 M50 推理引擎 · M6.0
 
 CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversion/driver.md)。Python 直接调用 Linux XH2A 内核驱动，管理显存、传输数据并提交计算。推理无需安装后摩 CLI、TCIM Runtime、HAL 或 SDK。模型仍需包含可信的 XH2 预编译 HMM 图，当前支持后摩 GGUF 中的分词器、FP16 词向量和已验证的文本、视觉及 MTP 图。
 
@@ -58,7 +58,9 @@ CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversi
 
 [M5.8 因果注意力](conversion/transformer.md)在卡上计算 MHA、GQA、MQA 并追加 KV，支持分段预填充和解码。
 
-[M5.9 完整 Transformer 解码层](conversion/transformer.md)串联 17 或 19 个自研 HMM0，预填充和解码共享卡上权重与 KV。
+[M5.9 完整 Transformer 解码层](conversion/transformer.md)串联 15 或 17 个自研 HMM0，预填充和解码共享卡上权重与 KV。
+
+[M6.0 计算图编译器原型](conversion/transformer.md#m60--静态计算图编译器原型)将 JSON 图与 NPZ 权重编译为可移植的 `.xh2` 程序包。已在 SatHex 两张卡分别验证分支图、两层量化解码图和张量引擎矩阵乘法。
 
 ## 在 XH2 主机运行
 

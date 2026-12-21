@@ -43,7 +43,7 @@ print(mod.get_output("y").numpy())
 
 ## M5.9 · 完整稠密解码层
 
-[DecoderBlock](block.py) 接收 FP32 权重字典和 `Config`，七个投影矩阵采用 [输入,输出] 排列并自动量化为 W4 或 W8。两次前置 RMSNorm、Q/K/V、可选逐头 Q/K 归一化、RoPE、因果注意力、输出投影、两次残差、SwiGLU 门控前馈组成 17 或 19 个 HMM0。主机按顺序提交，每个算子的输出直接绑定为后续输入。权重、KV 和中间激活都保留在卡上，主机传入隐藏状态、位置和旋转表，读取最终隐藏状态。一个实例同时管理一条序列，可用 reset() 从头开始。
+[DecoderBlock](block.py) 接收 FP32 权重字典和 `Config`，七个投影矩阵采用 [输入,输出] 排列并自动量化为 W4 或 W8。两次前置 RMSNorm、Q/K/V、可选逐头 Q/K 归一化、RoPE、因果注意力、输出投影、两次残差、SwiGLU 门控前馈组成 15 或 17 个 HMM0。主机按顺序提交，每个算子的输出直接绑定为后续输入。权重、KV 和中间激活都保留在卡上，主机传入隐藏状态、位置和旋转表，读取最终隐藏状态。一个实例同时管理一条序列，可用 reset() 从头开始。
 
 ```python
 from conversion.block import DecoderBlock, Config
@@ -57,3 +57,71 @@ decode = layer(x[6:7])
 ```
 
 执行 `python -m conversion.verify_block`。[两卡各三种配置](baselines/m59/sathex.jsonl)覆盖 MHA、MQA、GQA，INT4 和 INT8，含 Q/K 归一化开关。独立 CPU 对照重新逐组量化，用稠密矩阵、复数旋转和显式因果掩码计算。全段逐项核对中间结果，再比较四段及逐 token 输出和 KV。全部中间值最大绝对误差低于 1.45×10⁻⁶，层输出低于 8.32×10⁻⁷。测试使用固定种子合成的 32 或 64 维隐藏状态，范围是单个无偏置、无 MoE 的解码层。
+
+## M6.0 · 静态计算图编译器原型
+
+[编译器](graph.py)接收 JSON 计算图和可选的 NPZ 权重。它检查命名、依赖、形状及端口类型，按拓扑排序，裁掉与输出无关的节点，将投影权重量化、打包，生成有序的 HMM0，并根据最后一次使用位置为激活分配可复用的显存槽。执行时允许同类型连续张量只改变视图形状。只在旧值的最后一个消费者已经执行完时才复用其槽位，图输出保留到最后。
+
+[命令行和加载器](compile_graph.py)提供项目自定义的 `.xh2` 程序包。包内是 JSON 清单、独立 HMM0、NPY 数组和每个长度的执行计划。相同内容只存一份。加载器检查数据摘要并重新计算计划，执行只需现有项目代码和设备环境。程序包含设备指令，只加载来源可信的文件。摘要检查用于发现内容变化，不提供来源认证。
+
+### 复现
+
+在仓库根目录执行。使用新建的输出目录，避免覆盖原先的示例。以下三条命令均可在无卡机器上执行。
+
+```bash
+python -m conversion.verify_graph demo --generate
+python -m conversion.compile_graph demo/decoder.json --weights demo/decoder.npz --tokens 1 3 4 -o decoder.xh2
+python -m unittest discover -s tests -p test_graph.py
+```
+
+第一条同时生成三套源文件和程序包。第二条用命令行单独编译双层示例，保留源图的 9-token 版本，并增加 1、3、4-token 三个版本。命令输出每个版本的内存计划。将 demo 目录下的 branch.xh2、decoder.xh2、te.xh2 放到有两张卡的 SatHex 同名目录，执行 `python -m conversion.verify_graph demo` 可验证三个程序。只运行解码示例时可直接加载第二条命令的输出。
+
+```python
+import numpy as np
+from conversion.compile_graph import load, Session
+
+session = Session(load("decoder.xh2"), device=0)
+x = np.random.default_rng(60).normal(size=(5, 32)).astype(np.float32)
+prefill = session.run(x=x[:4])["layer1"]
+decode = session.run(x=x[4:])["layer1"]
+session.reset()
+```
+
+### 图定义
+
+下例输出与输入同形的残差，无需传入权重文件。节点可以乱序声明，输入和输出标识符需要唯一。图的外部输入取实际存活的依赖，见计划中的 feeds。含解码层时，位置和旋转表由 Session 提供。
+
+```json
+{
+  "inputs": {"x": [3, 32]},
+  "nodes": [
+    {"op": "add", "args": ["x", "a"], "out": "y"},
+    {"op": "silu", "args": ["x"], "out": "a"}
+  ],
+  "outputs": ["y"]
+}
+```
+
+| 节点 | 输入与参数 |
+|---|---|
+| add、sub、mul、div、swiglu | 两个同形 FP32 张量，禁止广播 |
+| relu、sigmoid、silu | 单个 FP32 张量 |
+| linear | 二维 FP32，NPZ 键为 `输出名.weight`，形状为 [K,N]。attrs 指定 bits 和 group |
+| rms、softmax | 最后一维规约，rms 使用 `输出名.weight` 和可选 epsilon，softmax 可指定 causal |
+| rope | 三维张量，attrs 可指定固定 start 和 theta |
+| block | 二维 [token,hidden]，attrs 为 Config 字段，NPZ 键使用输出名加点号和 Config.shapes() 中的名称 |
+| matmul | M5.4 张量引擎，输入为 FP16 的 [1,M,K] 和 [1,K,N]，维度均不超过 4096。当前不自动转换成 FP32 控制核布局 |
+
+### SatHex 实测
+
+Windows 离线编译的三个程序包传到 SatHex 后，使用同一份产物在卡 0 和卡 1 分别执行。[双卡原始结果](baselines/m60/sathex.jsonl)含文件摘要、误差和内存计划。无后摩用户态库参与生成或执行。
+
+| 程序 | 实际运行 | 对照结果 |
+|---|---|---|
+| branch | 无用节点被裁剪，剩余 4 个 HMM0，输出残差与概率 | 最大绝对误差 1.20×10⁻⁷ 以内 |
+| decoder | 32 个 HMM0，首层 W4 GQA，次层 W8 MQA，隐藏维度 32 | 整段、4+3+1+1 和逐 token 三种执行对照 CPU 的最大绝对误差 1.20×10⁻⁶ 以内 |
+| te | 原生 2048 物理块，逻辑矩阵 37×127 和 127×59 | 整数样例逐元素相同 |
+
+双层 9-token 版本的激活逐项合计 37,260 字节，按最后使用位置计算的同时存活峰值为 8,172 字节，按 64 字节对齐的复用空间为 9,984 字节。实测逐项检查设备地址、大小和不同长度程序间的 KV 共享。小型 branch 图对齐后为 832 字节，超过未对齐逐项合计的 800 字节。以上只计算每个版本的激活，不含输入、常量、KV、工作区、代码和驱动页对齐。Session 按需为每个用过的长度保留独立激活空间。
+
+当前为单卡、单序列、静态形状的原型。两层示例使用可复现的合成权重，未编译完整 Qwen，也没有替换线上模型。控制核串行执行低比特投影与注意力，性能尚未针对大模型优化。完整模型导入、词嵌入和语言模型输出头、MoE 调度及高吞吐低比特张量内核仍需后续实现。

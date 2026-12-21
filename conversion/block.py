@@ -157,6 +157,8 @@ def lower_block(cfg, tokens):
 def view(tensor, info):
     # Only a contiguous reshape is allowed. Preserve byte size and element type.
     src = tensor.info
+    if src == info:
+        return tensor
     if not (
         src.is_contiguous()
         and info.is_contiguous()
