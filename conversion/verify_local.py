@@ -8,11 +8,14 @@ from time import perf_counter_ns
 import numpy as np
 from inference import xh2_runtime as rt
 from .build_te import build_shape
+from .prepack_te import pack_weight
 from .verify_te import guarded, check_guards, digest
 
 
-def measure(device, m, k, n):
+def measure(device, m, k, n, prepacked=False):
     modes = [{}, dict(local_rows=True)]
+    if prepacked:
+        modes.append(dict(local_rows=True, prepacked=True))
     mods = [
         rt.load_bytes(build_shape(m, k, n, narrow=True, **mode), rt.Option(device))
         for mode in modes
@@ -31,7 +34,7 @@ def measure(device, m, k, n):
         expected = (a.astype("f") @ b.astype("f")).astype("f2") if integer else None
         for i, mod in enumerate(mods):
             mod.set_input("a", a)
-            mod.set_input("b", b)
+            mod.set_input("b", pack_weight(b) if modes[i].get("prepacked") else b)
             rt.run_group([mod])
             y = mod.get_output("y").numpy()
             if not np.isfinite(y).all():
@@ -64,14 +67,14 @@ def measure(device, m, k, n):
     )
 
 
-def run(device):
+def run(device, prepacked=False):
     before = rt.free_bytes(device)
     cases = [(m, 2048, 2048) for m in (1, 4, 8, 16, 32, 64)] + [
         (4, 2048, 512),
         (4, 2048, 1536),
         (4, 1024, 1024),
     ]
-    rows = [measure(device, *s) for s in cases]
+    rows = [measure(device, *s, prepacked=prepacked) for s in cases]
     after = rt.free_bytes(device)
     if after != before:
         raise ValueError("Device memory changed")
@@ -81,8 +84,9 @@ def run(device):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--device", type=int, required=True)
+    p.add_argument("--prepacked", action="store_true")
     p.add_argument("-o", type=Path, required=True)
     args = p.parse_args()
-    row = run(args.device)
+    row = run(args.device, args.prepacked)
     with args.o.open("x") as f:
         print(json.dumps(row), file=f)

@@ -141,12 +141,27 @@ def _compute(half, j, rows=None):
     )
 
 
-def _active(core, tile, rows=None, *, local_rows=False):
+def _active(core, tile, rows=None, *, local_rows=False, prepacked=False):
     route = (core << 25) + (tile << 23)
     signal = 0x8000000 + route
     if core:
         yield (64, signal + 9)
     for index in (0, 1):
+        if index and prepacked:
+            # Each tile receives its own 512 KiB of the native B layout.
+            yield from _sync(core, tile)
+            yield (
+                4,
+                0x7FFFF000000000,
+                0x80000000,
+                0x4000000003007FFF,
+                Address(1, (core * 4 + tile) << 13),
+                (tile << 52) + 0x3F0000100 + (1 << (16 + 2 * tile + core)),
+                0x80000000000562,
+            )
+            yield (60, 0x162)
+            yield from _sync(core, tile)
+            continue
         # For narrow products both cores can hold the same A rows at 1 MiB.
         local = local_rows and index == 0
         height = max(4, rows) if local else 1024
@@ -248,7 +263,7 @@ def _active(core, tile, rows=None, *, local_rows=False):
         yield (64, route + event)
 
 
-def program(hart, n=N, *, rows=None, local_rows=False):
+def program(hart, n=N, *, rows=None, local_rows=False, prepacked=False):
     """Emit packets, SYSTEM immediates and shared slab calls in hart order."""
     if type(hart) is not int or not 0 <= hart < 32:
         raise ValueError("Expected XH2 hart 0..31")
@@ -258,6 +273,8 @@ def program(hart, n=N, *, rows=None, local_rows=False):
         n != N or type(rows) is not int or rows not in (1, 4, 8, 16, 32, 64)
     ):
         raise ValueError("Unsupported small-row tensor schedule")
+    if prepacked and not local_rows:
+        raise ValueError("Prepacked weights require local rows")
     if local_rows and rows is None:
         raise ValueError("Local input requires a narrow row count")
     core, tile, lane = hart // 16, hart // 4 % 4, hart % 4
@@ -269,7 +286,7 @@ def program(hart, n=N, *, rows=None, local_rows=False):
 
         yield from active(core, tile)
     else:
-        yield from _active(core, tile, rows, local_rows=local_rows)
+        yield from _active(core, tile, rows, local_rows=local_rows, prepacked=prepacked)
     yield (0xF00,)
     yield (0xFF0,)
     if lane:

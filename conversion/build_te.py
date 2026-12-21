@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 
 from .build_generated import dims, package
+from .xh2_scalar import tensor
 from inference.xh2_te import N, LARGE
 from inference.xh2_te_codegen import assemble
 
@@ -33,7 +34,7 @@ def build(n=N):
     return build_shape(n, n, n)
 
 
-def build_shape(m, k, n, *, narrow=False, local_rows=False):
+def build_shape(m, k, n, *, narrow=False, local_rows=False, prepacked=False):
     """Keep native strides and allocation sizes even for partial tiles."""
     if any(type(d) is not int or not 1 <= d <= LARGE for d in (m, k, n)):
         raise ValueError(
@@ -41,7 +42,7 @@ def build_shape(m, k, n, *, narrow=False, local_rows=False):
         )
     tile = N if max(m, k, n) <= N else LARGE
     image, code_size, functions = assemble(
-        tile, rows=m if narrow else None, local_rows=local_rows
+        tile, rows=m if narrow else None, local_rows=local_rows, prepacked=prepacked
     )
     shapes = ((m, k), (k, n), (m, n))
     return package(
@@ -52,7 +53,9 @@ def build_shape(m, k, n, *, narrow=False, local_rows=False):
         else f"m54_te_matmul_{tile}",
         image,
         *(
-            _matrix(name, tile, shape)
+            tensor("b", (2, 4, 8, 1024, 64), "int8")
+            if name == "b" and prepacked
+            else _matrix(name, tile, shape)
             for name, shape in zip("aby", shapes, strict=True)
         ),
         cores=2,
