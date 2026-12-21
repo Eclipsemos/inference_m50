@@ -141,27 +141,30 @@ def _compute(half, j, rows=None):
     )
 
 
-def _active(core, tile, rows=None):
+def _active(core, tile, rows=None, *, local_rows=False):
     route = (core << 25) + (tile << 23)
     signal = 0x8000000 + route
     if core:
         yield (64, signal + 9)
     for index in (0, 1):
+        # For narrow products both cores can hold the same A rows at 1 MiB.
+        local = local_rows and index == 0
+        height = max(4, rows) if local else 1024
         # First convert A to scratch. After the barrier convert B and reload A.
         # Address addends are in 64-byte units, mixed with fixed mode flags.
         yield from _sync(core, tile)
         if tile == 0:
             yield (
                 4,
-                0x3FFFFF000000000,
+                (height * 4096 - 1) << 36,
                 0,
-                0x50000000811FFF1F,
-                Address(index, core << 16),
+                0x500000008100001F + ((height * 8 - 1) << 8),
+                Address(index, 0 if local else core << 16),
                 0x3F0000100 + (0x55 << (16 + core)),
                 0x54D2,
             )
         yield (60, 0xD2)
-        if index:
+        if index and not local_rows:
             yield from _sync(core, tile)
             yield (
                 4,
@@ -175,14 +178,14 @@ def _active(core, tile, rows=None):
         yield (
             68,
             (index + 1) << 62,
-            0x800001000103FF1F if index else 0x400000020103FF1F,
-            0x400000040103FF3F,
+            0x800001000103FF1F if index else 0x400000020100001F + ((height - 1) << 8),
+            0x400000040100003F + ((height - 1) << 8),
             0xFE0000F7FE00107,
             0x80400011400002D3 + (index << 54) + index,
         )
         yield (60, 0xD3 + index)
         yield from _sync(core, tile)
-        if index == 0:
+        if index == 0 and not local:
             yield (
                 0,
                 0x7FFFF000000000,
@@ -193,6 +196,7 @@ def _active(core, tile, rows=None):
                 0x100008D4,
             )
             yield (60, 0xD4)
+        if index == 0:
             yield (64, signal + 10)
             if not core:
                 yield (64, signal + 9)
@@ -203,7 +207,8 @@ def _active(core, tile, rows=None):
                 yield (64, route + 10)
             yield (64, route + 9)
     yield from _exchange(tile)
-    yield (60, 0xD3)
+    if not local_rows:
+        yield (60, 0xD3)
     yield (60, 0xD5 + tile)
     for step in (1, 2, 3):
         other = (tile - step) % 4
@@ -243,7 +248,7 @@ def _active(core, tile, rows=None):
         yield (64, route + event)
 
 
-def program(hart, n=N, *, rows=None):
+def program(hart, n=N, *, rows=None, local_rows=False):
     """Emit packets, SYSTEM immediates and shared slab calls in hart order."""
     if type(hart) is not int or not 0 <= hart < 32:
         raise ValueError("Expected XH2 hart 0..31")
@@ -253,6 +258,8 @@ def program(hart, n=N, *, rows=None):
         n != N or type(rows) is not int or rows not in (1, 4, 8, 16, 32, 64)
     ):
         raise ValueError("Unsupported small-row tensor schedule")
+    if local_rows and rows is None:
+        raise ValueError("Local input requires a narrow row count")
     core, tile, lane = hart // 16, hart // 4 % 4, hart % 4
     if lane:
         yield from _barrier()
@@ -262,7 +269,7 @@ def program(hart, n=N, *, rows=None):
 
         yield from active(core, tile)
     else:
-        yield from _active(core, tile, rows)
+        yield from _active(core, tile, rows, local_rows=local_rows)
     yield (0xF00,)
     yield (0xFF0,)
     if lane:

@@ -33,14 +33,16 @@ def build(n=N):
     return build_shape(n, n, n)
 
 
-def build_shape(m, k, n, *, narrow=False):
+def build_shape(m, k, n, *, narrow=False, local_rows=False):
     """Keep native strides and allocation sizes even for partial tiles."""
     if any(type(d) is not int or not 1 <= d <= LARGE for d in (m, k, n)):
         raise ValueError(
             "One HMM requires M, K and N in 1..4096. Use MatMulPlan for larger shapes"
         )
     tile = N if max(m, k, n) <= N else LARGE
-    image, code_size, functions = assemble(tile, rows=m if narrow else None)
+    image, code_size, functions = assemble(
+        tile, rows=m if narrow else None, local_rows=local_rows
+    )
     shapes = ((m, k), (k, n), (m, n))
     return package(
         "m64_te_rows_2048"
@@ -67,16 +69,23 @@ if __name__ == "__main__":
     group.add_argument("--size", type=int, choices=[N, LARGE], default=N)
     group.add_argument("--shape", type=int, nargs=3, metavar=("M", "K", "N"))
     parser.add_argument(
+        "--local-rows",
+        action="store_true",
+        help="Keep short input rows on each core (requires --narrow)",
+    )
+    parser.add_argument(
         "--narrow",
         action="store_true",
         help="Specialize --shape for 1, 4, 8, 16, 32 or 64 rows",
     )
     args = parser.parse_args()
     try:
+        if args.local_rows and not args.narrow:
+            parser.error("--local-rows requires --narrow")
         if args.narrow and not args.shape:
             parser.error("--narrow requires --shape")
         data = (
-            build_shape(*args.shape, narrow=args.narrow)
+            build_shape(*args.shape, narrow=args.narrow, local_rows=args.local_rows)
             if args.shape
             else build(args.size)
         )
