@@ -16,7 +16,7 @@ else:
     from houmo_gguf import _directory
 
 
-_DTYPES = {2048: "INT8", 4096: "INT16", 4098: "FLOAT16", 8192: "INT32"}
+_DTYPES = {2048: "INT8", 4096: "INT16", 4098: "FLOAT16", 8192: "INT32", 8194: "FLOAT32"}
 
 
 class _Reader:

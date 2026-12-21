@@ -173,6 +173,23 @@ def build(op, *dims, strides=(1, 1, 1)):
 def package(
     name, image, a, b, y, *, cores=1, workspace=0, code_size=None, functions=()
 ):
+    return package_io(
+        name,
+        image,
+        [a, b],
+        [y],
+        cores=cores,
+        workspace=workspace,
+        code_size=code_size,
+        functions=functions,
+    )
+
+
+def package_io(
+    name, image, inputs, outputs, *, cores=1, workspace=0, code_size=None, functions=()
+):
+    if not inputs or not outputs or max(len(inputs), len(outputs)) > 4096:
+        raise ValueError("Expected 1..4096 inputs and outputs")
     elf = _elf(image, code_size, functions)
     return _serialize(
         {
@@ -186,11 +203,11 @@ def package(
                 }
             ],
             4: [],
-            5: struct.pack("<IQQII", 1, 0, workspace, 0, 100002),
-            6: [a, b],
-            7: [y],
+            5: struct.pack("<IQQII", 1, 0, workspace, 0, 100000 + len(inputs)),
+            6: inputs,
+            7: outputs,
             8: [],
-            9: {0: 4, 1: cores, 2: 16},
+            9: {0: len(inputs) + len(outputs) + 1, 1: cores, 2: 16},
             10: [{0: "target", 1: 1, 2: "xh2"}],
             11: _EMPTY_WEIGHTS,
         }

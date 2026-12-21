@@ -144,7 +144,12 @@ def decode(x):
         return Instruction("fence.i")
     # Preserve the word for the less studied FP/vector families. No inferred
     # integer operands or propagated constants across these instructions.
-    if opcode == 0x53 and ((f, t, b) in _FP or (t == 7 and f in (0, 8, 12))):
+    if opcode == 0x53 and (
+        (f, t, b) in _FP
+        or (t == 7 and f in (0, 4, 8, 12, 104))
+        or (f == 20 and t in (0, 1))
+        or (f == 96 and t == 0 and b == 0)
+    ):
         return Instruction("fp_raw", imm=x)
     if opcode == 0x57 and (f, t) in _VECTOR:
         return Instruction("vector_raw", imm=x)

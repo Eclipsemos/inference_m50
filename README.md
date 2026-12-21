@@ -1,4 +1,4 @@
-# 后摩 M50 推理引擎 · M5.4
+# 后摩 M50 推理引擎 · M5.5
 
 CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversion/driver.md)。Python 直接调用 Linux XH2A 内核驱动，管理显存、传输数据并提交计算。推理无需安装后摩 CLI、TCIM Runtime、HAL 或 SDK。模型仍需包含可信的 XH2 预编译 HMM 图，当前支持后摩 GGUF 中的分词器、FP16 词向量和已验证的文本、视觉及 MTP 图。
 
@@ -49,6 +49,8 @@ CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversi
 [M5.3 XH2 张量引擎矩阵乘法](conversion/tensor_engine.md)可用 `python -m conversion.build_te -o m53.hmm` 独立生成固定 2048 方阵、FP16 输入输出、G32E8 内部计算的双核算子。两张 M50 分别通过整图验证。
 
 [M5.4 参数化矩阵乘法](conversion/te_shapes.md)支持原生 2048 和 4096 方阵。用 `python -m conversion.build_te --shape 2051 2077 73 -o rect.hmm` 生成非方阵图。更大的矩阵用 `MatMulPlan(m, k, n).compile(device=0)` 分块执行，跨 K 块在主机上用 FP32 累加。完整语言模型仍需预编译图。
+
+[M5.5 低比特投影](conversion/transformer.md)在 XH2 控制核直接读取 INT4、INT8 权重，支持分组缩放及纯整数乘加。
 
 ## 在 XH2 主机运行
 
