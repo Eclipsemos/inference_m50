@@ -63,7 +63,7 @@ class Kernel:
             raise ValueError("Constant does not fit signed word")
         hi = (value + 2048) & ~4095
         if hi:
-            self.words.append(_emit(Instruction("lui", d, imm=hi)))
+            self.word((hi & 0xFFFFF000) | d << 7 | 0x37, "lui")
         self.add(d, value - hi, d if hi else 0)
 
     def word(self, word, op):
