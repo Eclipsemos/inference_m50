@@ -3,10 +3,15 @@
 from dataclasses import dataclass
 
 import numpy as np
-from tcim_lite import runtime
 
-from mtp import DraftModel
-from sampling import Sampler, Sampling
+if __package__:
+    from .m50_runtime import get_runtime
+    from .mtp import DraftModel
+    from .sampling import Sampler, Sampling
+else:
+    from m50_runtime import get_runtime
+    from mtp import DraftModel
+    from sampling import Sampler, Sampling
 
 
 @dataclass
@@ -26,6 +31,7 @@ class Checkpoint:
 
 class QwenEngine:
     def __init__(self, model, device, *, mtp=True, projector=None, on_load=None):
+        runtime = get_runtime()
         self.device = device
         self.embedding = model.embedding
         self.context = model.info["context_length"]
@@ -56,6 +62,7 @@ class QwenEngine:
             return module
 
         self.prefill = load("prefill.hmm")
+        self.runtime_name = type(self.prefill).__module__
         names = [
             self.prefill.get_input_name(i) for i in range(self.prefill.get_num_inputs())
         ]
@@ -78,7 +85,10 @@ class QwenEngine:
         if projector:
             if not self.has_vision:
                 raise ValueError("This model does not accept a visual projector")
-            from vision import Vision
+            if __package__:
+                from .vision import Vision
+            else:
+                from vision import Vision
 
             self.vision = Vision(projector, self.devices, width)
         self.states = {}

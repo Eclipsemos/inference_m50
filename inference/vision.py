@@ -2,9 +2,13 @@
 
 from dataclasses import dataclass
 import numpy as np
-from tcim_lite import runtime
 
-from houmo_gguf import HoumoGGUF
+if __package__:
+    from .houmo_gguf import HoumoGGUF
+    from .m50_runtime import get_runtime
+else:
+    from houmo_gguf import HoumoGGUF
+    from m50_runtime import get_runtime
 
 
 GRID = 14
@@ -39,6 +43,7 @@ class ImageFeatures:
 
 class Vision:
     def __init__(self, path, devices, width):
+        runtime = get_runtime()
         gguf = HoumoGGUF(path, projector=True)
         self.weights = runtime.WeightManager(devices)
         option = runtime.Option(self.weights)

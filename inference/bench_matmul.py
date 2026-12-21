@@ -23,7 +23,12 @@ def check_output(a, b, y):
 
 
 def benchmark(path, device, warmup, repeats):
-    from tcim_lite import runtime
+    if __package__:
+        from .m50_runtime import get_runtime
+    else:
+        from m50_runtime import get_runtime
+
+    runtime = get_runtime()
 
     report = json.loads(path.with_suffix(".json").read_text())
     if report["sha256"] != hashlib.sha256(path.read_bytes()).hexdigest():

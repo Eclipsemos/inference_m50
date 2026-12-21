@@ -37,7 +37,13 @@ def check_model(path):
 
 def worker(index, path, device, count, barrier, times):
     import numpy as np
-    from tcim_lite import runtime
+
+    if __package__:
+        from .m50_runtime import get_runtime
+    else:
+        from m50_runtime import get_runtime
+
+    runtime = get_runtime()
 
     sleep(index * 0.1)
     devices = runtime.DevManager([device], "Xh2HalBackend")

@@ -7,3 +7,5 @@ inference/deps/
 *.hmm
 *.hmms
 *.log
+inference/_m50_native*.so
+inference/.m50-build.*

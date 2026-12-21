@@ -155,6 +155,7 @@ def main():
         engines.append(engine)
         print(
             f"{engine.prefill.get_backend_name()} device={device} "
+            f"runtime={engine.runtime_name} "
             f"load={perf_counter() - started:.2f}s chunk={engine.chunk} mtp={bool(engine.draft)}",
             file=sys.stderr,
         )
@@ -170,7 +171,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError) as exc:
+    except (ImportError, OSError, ValueError) as exc:
         sys.exit(str(exc))
     except KeyboardInterrupt:
         sys.exit(130)

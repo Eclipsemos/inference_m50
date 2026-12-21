@@ -1,6 +1,6 @@
 # 后摩 M50 推理引擎 · M1.5
 
-使用 Python 和后摩 TCIM Runtime 在 XH2 上运行 Qwen 文本与视觉模型。程序从后摩 GGUF 中读取分词器和 FP16 词向量，按文件偏移加载预编译的 `prefill.hmm` 和 `decoder.hmm`。CLI 和 HTTP 服务都直接调用 `tcim_lite`。
+使用 Python 和后摩 TCIM Runtime 在 XH2 上运行 Qwen 文本与视觉模型。程序从后摩 GGUF 中读取分词器和 FP16 词向量，按文件偏移加载预编译的 `prefill.hmm` 和 `decoder.hmm`。CLI 和 HTTP 服务默认使用 `tcim_lite`，也可通过 `M50_RUNTIME=native` 选择项目的 C++ 绑定。
 
 每张卡常驻一个独立模型实例，每次处理一个请求。双卡模式可并行回答两条请求。35B 双芯模型的互连要求与实测结果见[后摩推理引擎分析](houmo-xh2-openness.md)。
 
@@ -28,9 +28,11 @@
 
 [M4.3 独立 GGUF 封装](conversion/m4.md#m43-独立-gguf-封装)从已编译的 XH2 图、FP16 词向量和 Hugging Face 配置重建文本模型包。0.8B 新包已在 M50 上通过项目引擎和后摩 CLI 验证。Intel 和 Astra 30B 已完成离线重封装和逐文件比对。
 
+[M4.4 自研 Python 绑定](conversion/runtime.md)通过 TCIM Runtime Lite 的公开 C++ 接口执行推理。0.8B 和 Intel 30B 在两种绑定下的预填充 logits 逐字节一致，贪心生成的 token 序列相同。原生扩展仍依赖后摩运行库、HAL 和驱动。
+
 ## 在 XH2 主机运行
 
-实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2 驱动及 TCIM Runtime 1.5.0、Python 3.10、NumPy 2.2.6 和 tokenizers 0.22.2。请先安装厂商驱动和带 `tcim_lite` 的 Python 运行时，并准备以下后摩模型文件。
+实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2 驱动及 TCIM Runtime 1.5.0、Python 3.10、NumPy 2.2.6 和 tokenizers 0.22.2。以下命令使用厂商驱动和带 `tcim_lite` 的 Python 运行时。仅安装了 C++ SDK 的用户可按 [M4.4 构建说明](conversion/runtime.md)运行。
 
 ```text
 HiModel_xh2_qwen3.5_0.8b_256_256k_b1_1chip_2cores_v1.3.0_20260429.gguf
