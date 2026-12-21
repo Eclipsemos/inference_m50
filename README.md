@@ -24,7 +24,7 @@
 
 [Astra 解码加速](conversion/independent/direct.md)固定独立 Astra 权重，使用项目 Python 引擎的 `--astra direct` 和 RK3588 大核。单卡五轮中位数从默认的 19.57 提高到 25.14 token/s。用相同大核运行 `fast` 已可达 24.90 token/s。
 
-[M4 后摩软件依赖与模型格式](conversion/m4.md)记录 12 个 ARM64 文件的 REA 分析结果。现在可以用 Python 标准库直接读取 XH2 GGUF、HMM0 和 HMMS 的图信息、张量布局与内存描述，并离线检查 Qwen3.5-0.8B 的 KV 布局。
+[M4 后摩软件依赖与模型格式](conversion/m4.md)记录 12 个 ARM64 文件的 REA 分析结果。用 Python 标准库即可读取 XH2 GGUF、HMM0 和 HMMS，检查图信息、张量布局和内存描述。运行 `python -m inference.hmm_weights model.gguf --summary` 查看解码权重共享情况，支持独立去重、还原和逐段验证。
 
 ## 在 XH2 主机运行
 

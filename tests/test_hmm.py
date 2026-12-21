@@ -8,6 +8,7 @@ import unittest
 
 from conversion.rea_inventory import inventory
 from inference.hmm import compare_reference, inspect_model
+from inference.hmm_weights import compare_list, map_weights
 from inference.houmo_gguf import HoumoGGUF
 
 
@@ -63,52 +64,164 @@ def tensor(memory=0, dtype=4098):
     }
 
 
-def graph(offset=0, dtype=4098):
+def graph(offset=0, dtype=4098, *, segments=None, name="tiny", omit_zero=False):
+    if segments is None:
+        segments = [(1, offset, bytes(8) if offset == 0 else b"")]
+    weights = b"".join(data for _, _, data in segments)
+    descriptors = []
+    for tag, pos, _ in segments:
+        part = {0: 8, 1: pos, 2: tag}
+        if omit_zero and pos == 0:
+            del part[1]
+            part.update({3: 64, 4: "200001"})
+        descriptors.append({1: [part], 2: 3})
     return container(
         b"HMM0",
         {
-            1: "tiny",
+            1: name,
             3: [{0: pack("I", 65) + bytes(65)}],
-            4: [{1: [{0: 8, 1: offset}], 2: 3}],
+            4: descriptors,
             5: pack("IQQQ", 1, 0, 256, 0),
             6: [tensor(dtype=dtype)],
             7: [tensor()],
+            8: [],
             9: {0: 2, 1: 1, 2: 1, 8: 1},
             10: [{0: "target", 1: 1, 2: "xh2"}],
-            11: pack("Q", 8) + bytes(8) if offset == 0 else pack("Q", 0),
+            11: pack("Q", len(weights)) + weights,
         },
     )
 
 
-def multi(overlap=False):
-    model = graph()
+def multi(overlap=False, *, model=None, phase=""):
+    model = model or graph()
     return container(
         b"HMMS",
         {
-            0: pack("Q", 2 * len(model)) + model * 2,
             1: [
-                {0: len(model), 4: "a"},
-                {0: len(model), 1: 0 if overlap else len(model), 4: "b"},
+                {0: len(model), 4: f"m_{phase}_a"},
+                {0: len(model), 1: 0 if overlap else len(model), 4: f"m_{phase}_b"},
             ],
             2: [{0: "xh2"}, {0: "xh2", 1: 1}],
             3: [{0: tensor(0xFFFFFFFF), 1: 0xFFFFFFFF}],
             4: [{0: tensor(), 1: 1}],
+            0: pack("Q", 2 * len(model)) + model * 2,
         },
     )
 
 
-def gguf(model):
+def gguf(model, prefill=None, suffix=""):
     def string(s):
         return pack("Q", len(s)) + s
 
-    header = pack("4sIQQ", b"GGUF", 3, 1, 1)
+    header = pack("4sIQQ", b"GGUF", 3, 1 if prefill is None else 2, 1)
     header += (
         string(b"hmm.info")
         + pack("I", 8)
         + string(b'{"target":"xh2","device_num":2,"batch":1}')
     )
-    header += string(b"decoder.hmm") + pack("IQIQ", 1, len(model), 24, 0)
-    return header + bytes(-len(header) % 32) + model
+    payload = b""
+    for name, data in (("decoder", model), ("prefill", prefill)):
+        if data is not None:
+            header += string(f"{name}{suffix}.hmm".encode()) + pack(
+                "IQIQ", 1, len(data), 24, len(payload)
+            )
+            payload += data + bytes(-len(data) % 32)
+    return header + bytes(-len(header) % 32) + payload
+
+
+class WeightTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.pre, self.dec, self.small, self.full = [
+            Path(directory.name) / name for name in ("pre", "dec", "small", "full")
+        ]
+        self.pre.write_bytes(graph())
+        self.dec.write_bytes(graph(segments=[(2, 0, b"abcdefgh"), (1, 8, bytes(8))]))
+
+    def test_gguf_entries(self):
+        for suffix in ("", "_mtp"):
+            model = self.pre.with_name("package.gguf")
+            model.write_bytes(
+                gguf(self.dec.read_bytes(), self.pre.read_bytes(), suffix)
+            )
+            result = map_weights(model, mtp=bool(suffix))
+            self.assertEqual(result["summary"]["shared_headers"], 1)
+            with self.assertRaisesRegex(ValueError, "Missing prefill"):
+                map_weights(model, mtp=not suffix)
+
+    def test_round_trip(self):
+        report = map_weights(self.pre, self.dec, strip=self.small, digest=True)
+        self.assertEqual(report["summary"]["shareable_bytes"], 8)
+        self.assertEqual(report["summary"]["external_headers"], 0)
+        self.assertEqual(len(report["weights"][0]["sha256"]), 64)
+        ref = {
+            "weights": [
+                {"hash": "0x2", "size": 8, "shared": False},
+                {"hash": "0x1", "size": 8, "shared": True},
+            ]
+        }
+        restored = map_weights(
+            self.pre, self.small, original=self.dec, restore=self.full, reference=ref
+        )
+        self.assertEqual(restored["summary"]["external_headers"], 1)
+        self.assertEqual(restored["weights"][1]["prefill_index"], 0)
+        self.assertEqual(self.dec.read_bytes(), self.full.read_bytes())
+        ref["weights"].reverse()
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            compare_list(report, ref)
+        with self.assertRaises(FileExistsError):
+            map_weights(self.pre, self.dec, strip=self.pre)
+        self.assertEqual(self.pre.read_bytes(), graph())
+
+    def test_multi_round_trip(self):
+        for path, phase in [(self.pre, "prefill"), (self.dec, "decode")]:
+            path.write_bytes(multi(model=path.read_bytes(), phase=phase))
+        map_weights(self.pre, self.dec, strip=self.small)
+        report = map_weights(self.pre, self.small, original=self.dec, restore=self.full)
+        self.assertEqual(self.small.stat().st_size, self.dec.stat().st_size - 16)
+        self.assertEqual(
+            report["models"]["m_decode_b"]["weights"][1]["prefill_index"], 0
+        )
+        self.assertEqual(self.full.read_bytes(), self.dec.read_bytes())
+
+    def test_bad_references(self):
+        map_weights(self.pre, self.dec, strip=self.small)
+        self.pre.write_bytes(graph(segments=[(3, 0, bytes(8))]))
+        with self.assertRaisesRegex(ValueError, "Missing prefill"):
+            map_weights(self.pre, self.small, restore=self.full)
+        self.pre.write_bytes(graph(segments=[(1, 0, bytes(8)), (1, 8, bytes(8))]))
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            map_weights(self.pre, self.small, restore=self.full)
+        self.pre.write_bytes(graph(segments=[(1, 0, b"tampered")]))
+        with self.assertRaisesRegex(ValueError, "content differs"):
+            map_weights(self.pre, self.dec, strip=self.full)
+        with self.assertRaisesRegex(ValueError, "Original content"):
+            map_weights(self.pre, self.small, original=self.dec, restore=self.full)
+        self.assertFalse(self.full.exists())
+
+    def test_non_contiguous(self):
+        self.dec.write_bytes(graph(segments=[(2, 0, bytes(8)), (3, 0, bytes(8))]))
+        with self.assertRaisesRegex(ValueError, "Non-contiguous"):
+            map_weights(self.pre, self.dec)
+
+    def test_legacy_omitted_zero_offset(self):
+        # Make the synthetic payload vector start on an eight-byte boundary.
+        segments = [(1, 2**64 - 1, b""), (2, 0, b"abcdefgh")]
+        padding = -len(graph(segments=segments, omit_zero=True)) % 8
+        name = "tiny" + "x" * padding
+        self.small.write_bytes(graph(segments=segments, name=name, omit_zero=True))
+        map_weights(self.pre, self.small, restore=self.full)
+        self.assertEqual(self.full.read_bytes()[-16:], bytes(8) + b"abcdefgh")
+        map_weights(self.pre, self.small, original=self.full)
+
+    def test_graph_roles(self):
+        self.pre.write_bytes(graph(name="first_prefill"))
+        self.dec.write_bytes(graph(name="other_decode"))
+        with self.assertRaisesRegex(ValueError, "graph names"):
+            map_weights(self.pre, self.dec)
+        with self.assertRaisesRegex(ValueError, "roles"):
+            map_weights(self.dec, self.pre)
 
 
 class ModelTest(unittest.TestCase):
@@ -121,6 +234,9 @@ class ModelTest(unittest.TestCase):
         self.path.write_bytes(graph())
         result = inspect_model(self.path)
         self.assertEqual(result["info"]["pack_inout"], "true")
+        compare_reference(result, {"quant_info": {}})
+        with self.assertRaisesRegex(ValueError, "quant_info"):
+            compare_reference(result, {"quant_info": {"unseen": 1}})
         self.assertEqual(result["input"][0]["shape"], [8])
         self.assertEqual(result["output"][0]["dtype"], "FLOAT16")
         self.assertEqual(
@@ -141,7 +257,7 @@ class ModelTest(unittest.TestCase):
         self.path.write_bytes(gguf(multi()))
         result = inspect_model(self.path, "decoder.hmm")
         self.assertEqual(inspect_model(self.path), {"decoder.hmm": result})
-        self.assertEqual(list(result["models"]), ["a", "b"])
+        self.assertEqual(list(result["models"]), ["m__a", "m__b"])
         self.assertEqual(result["devices"][1]["id"], 1)
         self.assertEqual(result["input"][0]["info"]["mem_type"], "HOST")
         self.assertEqual(result["output"][0]["dev_type"], "DEV1")

@@ -130,6 +130,29 @@ def _tensor(t, *, external=False):
     )
 
 
+_SHARED = (1 << 64) - 1
+
+
+def _weights(root):
+    """Return payload start, stored byte count and the ordered segment tables."""
+    r = root.r
+    payload = root.ref(11, "Q")
+    stored = r.number(payload, "Q")
+    r.check(payload + 8, stored)
+    segments = []
+    for group in root.tables(4, 65536):
+        parts = group.tables(1, 1)
+        if group.scalar(2) != 3 or len(parts) != 1:
+            raise ValueError("Unsupported weight descriptor")
+        part = parts[0]
+        length = part.scalar(0, "Q")
+        offset = part.scalar(1, "Q", 0)
+        if offset != _SHARED and offset + length > stored:
+            raise ValueError("Weight outside stored payload")
+        segments.append(part)
+    return payload + 8, stored, segments
+
+
 def _graph(r):
     if r.magic != b"HMM0":
         raise ValueError("Expected HMM0 graph")
@@ -162,19 +185,8 @@ def _graph(r):
     r.check(code + 4, length)
     kernel = (length + 63) // 64 * 64
     # A stripped decoder can reference shared weights absent from its own payload.
-    payload = root.ref(11, "Q")
-    stored = r.number(payload, "Q")
-    r.check(payload + 8, stored)
-    weights = 0
-    for group in root.tables(4, 65536):
-        parts = group.tables(1, 1)
-        if group.scalar(2) != 3 or len(parts) != 1:
-            raise ValueError("Unsupported weight descriptor")
-        length = parts[0].scalar(0, "Q")
-        offset = parts[0].scalar(1, "Q", 0)
-        if offset != 0xFFFFFFFFFFFFFFFF and offset + length > stored:
-            raise ValueError("Weight outside stored payload")
-        weights += length
+    _, stored, parts = _weights(root)
+    weights = sum(part.scalar(0, "Q") for part in parts)
     memory = dict(
         weights=weights,
         kernel=kernel,
@@ -182,13 +194,16 @@ def _graph(r):
         inout=sizes,
         total=weights + kernel + sum(workspace) + sum(sizes),
     )
-    return dict(
+    result = dict(
         info=info,
         input=[_tensor(t) for t in inputs],
         output=[_tensor(t) for t in outputs],
         mem_usage=memory,
         stored_weight_bytes=stored,
     )
+    if root._location(8, "I", True) is not None and r.number(root.ref(8)) == 0:
+        result["quant_info"] = {}
+    return result
 
 
 def _external(wrapper):
@@ -209,12 +224,18 @@ def _multi(r):
     devices = [
         dict(target=d.string(0), id=d.scalar(1, default=0)) for d in root.tables(2, 64)
     ]
+    if (
+        not devices
+        or any(d["target"] != "xh2" for d in devices)
+        or len({d["id"] for d in devices}) != len(devices)
+    ):
+        raise ValueError("Invalid HMMS device list")
     models = {}
     spans = []
     for entry in root.tables(1, 64):
         length, start = entry.scalar(0, "Q"), entry.scalar(1, "Q", 0)
         name = entry.string(4)
-        if name in models or start + length > size or not length:
+        if not name or name in models or start + length > size or not length:
             raise ValueError("Invalid HMMS submodel")
         spans.append((start, start + length))
         nested = _Reader(r.data, r.start + payload + start, length)
@@ -289,7 +310,10 @@ def compare_reference(result, reference):
                     raise ValueError(f"HMMS {key} differs")
         return
     for key, value in reference.items():
-        if key not in ("info", "input", "output", "mem_usage") or key not in result:
+        if (
+            key not in ("info", "input", "output", "mem_usage", "quant_info")
+            or key not in result
+        ):
             raise ValueError(f"Unexpected reference section {key}, check --entry")
         if result[key] != value:
             raise ValueError(f"Reference mismatch in {key}")
