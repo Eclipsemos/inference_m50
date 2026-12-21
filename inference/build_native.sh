@@ -10,6 +10,9 @@ test -r "$sdk/lib/libtcim_runtime_lite.so"
 suffix=$("$python" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
 includes=$("$python" -m pybind11 --includes)
 read -r -a flags <<< "$includes"
+if [[ ${M50_WORKSPACE_PROBE:-0} == 1 ]]; then
+    flags+=(-DM50_WORKSPACE_PROBE)
+fi
 mkdir -p "$dest"
 tmp=$(mktemp "$dest/.m50-build.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT

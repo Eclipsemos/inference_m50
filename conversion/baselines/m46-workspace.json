@@ -1,0 +1,290 @@
+{
+  "matrix-check": [
+    {
+      "declared": [
+        4194304,
+        16777216
+      ],
+      "shared_manager": false,
+      "before": [
+        {
+          "size": 4194304,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "both": {
+        "prefill": [
+          {
+            "size": 4194304,
+            "device": 0,
+            "has_data": true
+          }
+        ],
+        "decoder": [
+          {
+            "size": 16777216,
+            "device": 0,
+            "has_data": true
+          }
+        ],
+        "same_base": false
+      },
+      "after": [
+        {
+          "size": 4194304,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "verified_runs": 4
+    },
+    {
+      "declared": [
+        16777216,
+        4194304
+      ],
+      "shared_manager": false,
+      "before": [
+        {
+          "size": 16777216,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "both": {
+        "prefill": [
+          {
+            "size": 16777216,
+            "device": 0,
+            "has_data": true
+          }
+        ],
+        "decoder": [
+          {
+            "size": 4194304,
+            "device": 0,
+            "has_data": true
+          }
+        ],
+        "same_base": false
+      },
+      "after": [
+        {
+          "size": 16777216,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "verified_runs": 4
+    },
+    {
+      "declared": [
+        4194304,
+        16777216
+      ],
+      "shared_manager": true,
+      "before": [
+        {
+          "size": 4194304,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "both": {
+        "prefill": [
+          {
+            "size": 16777216,
+            "device": 0,
+            "has_data": true
+          }
+        ],
+        "decoder": [
+          {
+            "size": 16777216,
+            "device": 0,
+            "has_data": true
+          }
+        ],
+        "same_base": true
+      },
+      "after": [
+        {
+          "size": 16777216,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "verified_runs": 4
+    },
+    {
+      "declared": [
+        16777216,
+        4194304
+      ],
+      "shared_manager": true,
+      "before": [
+        {
+          "size": 16777216,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "both": {
+        "prefill": [
+          {
+            "size": 16777216,
+            "device": 0,
+            "has_data": true
+          }
+        ],
+        "decoder": [
+          {
+            "size": 16777216,
+            "device": 0,
+            "has_data": true
+          }
+        ],
+        "same_base": true
+      },
+      "after": [
+        {
+          "size": 16777216,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "verified_runs": 4
+    }
+  ],
+  "small": {
+    "model": "HiModel_xh2_qwen3.5_0.8b_256_256k_b1_1chip_2cores_v1.3.0_20260429.gguf",
+    "device": 0,
+    "managed_kv": true,
+    "declared": [
+      12658432,
+      545792
+    ],
+    "bound": {
+      "prefill": [
+        {
+          "size": 12658432,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "decoder": [
+        {
+          "size": 12658432,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "same_base": true
+    },
+    "prefill_sha256": "d975c9bf8314b482da36ae1576e99dfd211b15a05fd5eba495b1f3949e9c4dde",
+    "after_prefill": {
+      "prefill": [
+        {
+          "size": 12658432,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "decoder": [
+        {
+          "size": 12658432,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "same_base": true
+    },
+    "after_decode": {
+      "prefill": [
+        {
+          "size": 12658432,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "decoder": [
+        {
+          "size": 12658432,
+          "device": 0,
+          "has_data": true
+        }
+      ],
+      "same_base": true
+    },
+    "tokens": [
+      99519,
+      113140
+    ]
+  },
+  "intel": {
+    "model": "Intel-Instruct-2507-M50-adapted-16384.gguf",
+    "device": 1,
+    "managed_kv": true,
+    "declared": [
+      9150720,
+      170240
+    ],
+    "bound": {
+      "prefill": [
+        {
+          "size": 9150720,
+          "device": 1,
+          "has_data": true
+        }
+      ],
+      "decoder": [
+        {
+          "size": 9150720,
+          "device": 1,
+          "has_data": true
+        }
+      ],
+      "same_base": true
+    },
+    "prefill_sha256": "17346a274a70222106baf37017babbe53754b9bb33167920d11f5168d53b191d",
+    "after_prefill": {
+      "prefill": [
+        {
+          "size": 9150720,
+          "device": 1,
+          "has_data": true
+        }
+      ],
+      "decoder": [
+        {
+          "size": 9150720,
+          "device": 1,
+          "has_data": true
+        }
+      ],
+      "same_base": true
+    },
+    "after_decode": {
+      "prefill": [
+        {
+          "size": 9150720,
+          "device": 1,
+          "has_data": true
+        }
+      ],
+      "decoder": [
+        {
+          "size": 9150720,
+          "device": 1,
+          "has_data": true
+        }
+      ],
+      "same_base": true
+    },
+    "tokens": [
+      785,
+      12941
+    ]
+  }
+}

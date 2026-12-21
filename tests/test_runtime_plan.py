@@ -22,11 +22,23 @@ def graph():
         for key in ("v", "k")
     ]
     return dict(
-        input=inputs, mem_usage=dict(weights=4096, inout=[384, 256, 32], total=5000)
+        input=inputs,
+        mem_usage=dict(weights=4096, inout=[384, 256, 32], total=5000, workspace=[128]),
     )
 
 
 class CachePlan(unittest.TestCase):
+    def test_serial_workspace(self):
+        for first, second in [(64, 128), (128, 64), (0, 128), (0, 0)]:
+            pre, dec = graph(), graph()
+            pre["mem_usage"]["workspace"] = [first]
+            dec["mem_usage"]["workspace"] = [second]
+            plan = layout(pre, dec, 4096)
+            self.assertEqual(plan["shared_workspace_bytes"], max(first, second))
+            self.assertEqual(
+                plan["serial_pair_bytes"], plan["pair_bytes"] - min(first, second)
+            )
+
     def test_padding_and_shared_accounting(self):
         pre = graph()
         dec = graph()

@@ -32,6 +32,8 @@
 
 [M4.5 KV 显存规划与执行流](conversion/runtime-plan.md)支持离线查看主图显存需求。使用 `M50_RUNTIME=native` 和 `--managed-kv` 可在接收请求前分配整块 KV，供预填充与解码共享。0.8B 和 Intel 30B 的输出与默认路径一致，生成后的显存占用基本相同。
 
+[M4.6 HMM 执行描述与工作区复用](conversion/execution.md)检查内核 ELF、图参数布局和权重段编号。板端实测同一权重管理器下的串行主图共用较大的工作区。运行 `python -m inference.runtime_plan model.gguf --summary` 查看 `serial_pair_bytes` 估算。
+
 ## 在 XH2 主机运行
 
 实测环境为 RK3588、Linux aarch64、LQ50-24GB、XH2 驱动及 TCIM Runtime 1.5.0、Python 3.10、NumPy 2.2.6 和 tokenizers 0.22.2。以下命令使用厂商驱动和带 `tcim_lite` 的 Python 运行时。仅安装了 C++ SDK 的用户可按 [M4.4 构建说明](conversion/runtime.md)运行。

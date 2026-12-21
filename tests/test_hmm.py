@@ -8,6 +8,7 @@ import unittest
 
 from conversion.rea_inventory import inventory
 from inference.hmm import compare_reference, inspect_model
+from inference.hmm_execution import compare_mlir, inspect_execution
 from inference.hmm_weights import compare_list, map_weights
 from inference.houmo_gguf import HoumoGGUF
 
@@ -138,6 +139,110 @@ def gguf(model, prefill=None, suffix=""):
             )
             payload += data + bytes(-len(data) % 32)
     return header + bytes(-len(header) % 32) + payload
+
+
+def execution_graph(
+    *, entry=0x40000, space=100001, label="Buffer200000", external=False
+):
+    names = b"\0kernel_entry\0.shstrtab\0"
+    header = pack(
+        "16sHHIQQQIHHHHHH",
+        b"\x7fELF\x02\x01\x01",
+        2,
+        259,
+        1,
+        entry,
+        64,
+        120,
+        0,
+        64,
+        56,
+        1,
+        64,
+        3,
+        2,
+    )
+    program = pack("IIQQQQQQ", 1, 5, 312, 0x40000, 0, 8, 8, 8)
+    code = pack("IIQQQQIIQQ", 1, 1, 6, 0x40000, 312, 8, 0, 0, 8, 0)
+    strings = pack("IIQQQQIIQQ", 14, 3, 0, 0, 320, len(names), 0, 0, 1, 0)
+    elf = header + program + bytes(64) + code + strings + bytes(8) + names
+    part = {0: 8, 1: 2**64 - 1 if external else 0, 2: 42, 4: label}
+    payload = b"" if external else b"12345678"
+    return container(
+        b"HMM0",
+        {
+            1: "tiny",
+            3: [
+                {
+                    0: pack("I", len(elf)) + elf,
+                    1: [{0: 40, 4: "kernel_entry"}],
+                    2: 1,
+                    3: "kernel",
+                }
+            ],
+            4: [{1: [part], 2: 3}],
+            5: pack("IQQII", 1, 0, 256, 0, space),
+            6: [tensor()],
+            7: [tensor() | {2: "y"}],
+            9: {0: 3, 1: 2, 2: 16},
+            10: [{0: "target", 1: 1, 2: "xh2"}],
+            11: pack("Q", len(payload)) + payload,
+        },
+    )
+
+
+class ExecutionTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "fixture"
+
+    def test_container_offsets(self):
+        data = gguf(execution_graph(external=True), execution_graph())
+        self.path.write_bytes(data)
+        pre = inspect_execution(self.path, "prefill.hmm")
+        self.assertEqual(data[pre["kernel"]["file_offset"] :][:4], b"\x7fELF")
+        self.assertEqual(pre["kernel"]["section_bytes"], 8)
+        self.assertEqual(pre["kernel"]["descriptor_value"], 40)
+        self.assertEqual(data[pre["weights"][0]["file_offset"] :][:8], b"12345678")
+        dec = inspect_execution(self.path, "decoder.hmm")
+        self.assertIsNone(dec["weights"][0]["file_offset"])
+        self.assertEqual(dec["external_count"], 1)
+        with self.assertRaises(ValueError):
+            inspect_execution(self.path)
+
+    def test_nested(self):
+        self.path.write_bytes(multi(model=execution_graph()))
+        models = inspect_execution(self.path, summary=True)["models"]
+        self.assertEqual(len(models), 2)
+        a, b = models.values()
+        self.assertNotIn("weights", a)
+        self.assertGreater(b["kernel"]["file_offset"], a["kernel"]["file_offset"])
+
+    def test_layout_errors(self):
+        for options in [dict(space=42), dict(entry=0x40008), dict(label="200002")]:
+            with self.subTest(options=options):
+                self.path.write_bytes(execution_graph(**options))
+                with self.assertRaises(ValueError):
+                    inspect_execution(self.path)
+        data = bytearray(execution_graph())
+        struct.pack_into("<Q", data, data.index(b"\x7fELF") + 40, 400)
+        self.path.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "Out of range"):
+            inspect_execution(self.path)
+
+    def test_signature(self):
+        self.path.write_bytes(execution_graph())
+        result = inspect_execution(self.path)
+        signature = (
+            'func.func @tiny(%arg0: tensor<8xf16, #hmcc<ti space=100000>> {hmcc.name = "x"}, '
+            '%arg1: tensor<256xi8, #hmcc<ti space=100001>> {hmcc.name = "temp buffer"}) -> '
+            '(tensor<8xf16, #hmcc<ti space=100002>> {hmcc.name = "y"})'
+        )
+        compare_mlir(result, signature)
+        for wrong in ("256xi8", "100002", '"y"', "@tiny"):
+            with self.assertRaises(ValueError):
+                compare_mlir(result, signature.replace(wrong, "wrong"))
 
 
 class WeightTest(unittest.TestCase):

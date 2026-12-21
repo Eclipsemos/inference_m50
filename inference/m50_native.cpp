@@ -188,6 +188,7 @@ PYBIND11_MODULE(_m50_native, m) {
         .def("clone", [](Tensor& t) { return checked(t.Clone(), "clone"); });
     py::class_<Module>(m, "Module")
         .def("get_backend_name", &Module::GetBackendName)
+        .def("get_core_num", &Module::GetCoreNum)
         .def("get_num_inputs", &Module::GetInputNum)
         .def("get_num_outputs", &Module::GetOutputNum)
         .def("get_input_name", &Module::GetInputName)
@@ -226,4 +227,31 @@ PYBIND11_MODULE(_m50_native, m) {
         .def("sync", [](Module& g) { check(g.Sync(), "sync"); },
              py::call_guard<py::gil_scoped_release>());
     m.def("load", &load, py::keep_alive<0, 2>(), py::call_guard<py::gil_scoped_release>());
+#ifdef M50_WORKSPACE_PROBE
+    // TCIM 1.5.0 labels GetWorkspaces internal. Diagnostic builds only.
+    // Observe idle modules without exposing pointers or mutable buffers.
+    m.def("workspace_snapshot", [](Module& first, Module& second) {
+        const auto& a = first.GetWorkspaces();
+        const auto& b = second.GetWorkspaces();
+        auto describe = [](const std::vector<Buffer>& buffers) {
+            py::list rows;
+            for (const auto& buffer : buffers) {
+                check(buffer.GetInitStatus(), "workspace");
+                py::dict row;
+                row["size"] = buffer.Size();
+                row["device"] = buffer.DeviceId();
+                row["has_data"] = buffer.Data() != nullptr;
+                rows.append(row);
+            }
+            return rows;
+        };
+        py::dict result;
+        result["prefill"] = describe(a);
+        result["decoder"] = describe(b);
+        if (a.size() == 1 && b.size() == 1 && a[0].Data() && b[0].Data())
+            result["same_base"] = a[0].DeviceId() == b[0].DeviceId() &&
+                                  a[0].Data() == b[0].Data();
+        return result;
+    });
+#endif
 }

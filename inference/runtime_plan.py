@@ -54,13 +54,20 @@ def layout(prefill, decoder, shared_weights):
         raise ValueError("Invalid external weight size")
     pre = first["total"] - kv
     dec = second["total"] - kv - shared_weights
+    # Keep the M4.5 sum for comparison. TCIM 1.5.0 shares the larger
+    # workspace when both serial modules use one WeightManager.
+    workspaces = [sum(g["workspace"]) for g in (first, second)]
+    pair = pre + dec + arena
     return dict(
         prefill_bytes=pre,
         decoder_bytes=dec,
         shared_weight_bytes=shared_weights,
         kv_bytes=kv,
         arena_bytes=arena,
-        pair_bytes=pre + dec + arena,
+        pair_bytes=pair,
+        workspace_bytes=workspaces,
+        shared_workspace_bytes=max(workspaces),
+        serial_pair_bytes=pair - min(workspaces),
         extra_decoder_caches=len(targets) - len(cache),
         slots=slots,
     )
