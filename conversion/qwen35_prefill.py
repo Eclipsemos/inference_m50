@@ -7,6 +7,7 @@ from .block import launch_groups, view
 from . import compact_te
 from .build_te import build_shape
 from .graph import _layout
+from .qwen35_prepack import product as prepacked_product
 from .qwen35_te import CHUNK, CHUNKS, ROWS, N, pack, matmul, reduce_join, reduce_tile
 
 
@@ -33,10 +34,14 @@ def expand(steps, chunk=CHUNK):
             continue
         if ".te" in dst:
             n = outs[0][1].shape[-1]
-            if s.data != matmul(n, narrow=True):
+            if s.data == matmul(n, narrow=True):
+                data = _product(n, chunk)
+            elif s.data == prepacked_product(n):
+                data = prepacked_product(n, chunk)
+            else:
                 raise ValueError("Prefill requires the M6.5 narrow program")
             products.add(dst)
-            yield s, None, _product(n, chunk)
+            yield s, None, data
             continue
         builder = None
         options = {}
