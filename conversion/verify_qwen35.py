@@ -1,0 +1,98 @@
+"""Compare all vocabulary scores from a compiled Qwen text tower against CPU."""
+
+import argparse
+import json
+from pathlib import Path
+from time import perf_counter
+
+import numpy as np
+
+from .qwen35 import TextModel, VOCAB, load
+from inference import xh2_runtime as rt
+
+
+def compare(model, source):
+    with np.load(source, allow_pickle=False) as ref:
+        ids = ref["ids"].tolist()
+        expected = ref["generated"].tolist()
+        logits = ref["logits"]
+    model.reset()
+    if (
+        not ids
+        or not expected
+        or logits.shape != (len(expected), VOCAB)
+        or not np.isfinite(logits).all()
+        or logits.argmax(axis=1).tolist() != expected
+    ):
+        raise ValueError("Invalid reference dimensions")
+    start = perf_counter()
+    for token in ids[:-1]:
+        model.forward(token, logits=False)
+    prompt_time = perf_counter() - start
+    token = ids[-1]
+    results = []
+    for target, want in zip(logits, expected, strict=True):
+        start = perf_counter()
+        scores = model.forward(token)
+        elapsed = perf_counter() - start
+        if scores.shape != (VOCAB,) or not np.isfinite(scores).all():
+            raise ValueError("Invalid device scores")
+        token = int(scores.argmax())
+        scores = scores.astype(np.float64)
+        target = target.astype(np.float64)
+        err = scores - target
+        denom = np.linalg.norm(scores) * np.linalg.norm(target)
+        if not denom:
+            raise ValueError("Cannot compare zero logits")
+        results.append(
+            dict(
+                token=token,
+                expected=want,
+                seconds=elapsed,
+                peak=float(np.abs(err).max()),
+                rmse=float(np.sqrt(np.mean(err**2))),
+                cosine=float(np.clip(np.dot(scores, target) / denom, -1, 1)),
+            )
+        )
+        print(results[-1], flush=True)
+        if (
+            token != want
+            or results[-1]["cosine"] < 0.9999
+            or results[-1]["rmse"] > 0.03
+        ):
+            raise ValueError("Model differs from reference")
+    return dict(
+        ids=ids, prefix_seconds=prompt_time, logits_per_step=VOCAB, results=results
+    )
+
+
+def run(path, device, refs):
+    programs = load(path)
+    model = TextModel(programs, device)
+    model.session.pipelines[0] = model.session._bind(programs[0])
+    p = programs[0].plan
+    return dict(
+        device=device,
+        capacity=model.capacity,
+        steps=p["steps"],
+        cache_bytes=p["cache_bytes"],
+        constant_bytes=p["constant_bytes"],
+        arena_bytes=p["arena_bytes"],
+        samples=[compare(model, ref) for ref in refs],
+    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", type=Path)
+    parser.add_argument("refs", type=Path, nargs="+")
+    parser.add_argument("--device", type=int, default=0)
+    parser.add_argument("-o", "--output", type=Path, required=True)
+    args = parser.parse_args()
+    before = rt.free_bytes(args.device)
+    row = run(args.model, args.device, args.refs)
+    row.update(free_before=before, free_after=rt.free_bytes(args.device))
+    if row["free_before"] != row["free_after"]:
+        raise ValueError("Device memory changed")
+    with args.output.open("x") as f:
+        print(json.dumps(row), file=f)

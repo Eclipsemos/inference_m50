@@ -12,6 +12,8 @@ from .pointwise import build_pointwise
 from .quant_linear import Weights, build_linear
 from .xh2_scalar import shape_size
 
+CACHE_PORTS = frozenset(("keys", "values", "delta_state", "conv_state"))
+
 
 @dataclass(frozen=True)
 class Config:
@@ -201,17 +203,19 @@ class Pipeline:
                 elif slots and name in slots:
                     mod.set_dev_output(arg, rt.Tensor(info, slots[name]))
                 self.values[name] = mod.get_dev_output(arg)
-                if arg in ("keys", "values") and name not in state:
+                if arg in CACHE_PORTS and name not in state:
                     state[name] = self.values[name]
                     state[name].set_zero()
             self.modules.append(mod)
 
-    def run(self, feeds):
+    def run(self, feeds, *, skip_tail=0):
+        if type(skip_tail) is not int or not 0 <= skip_tail < len(self.modules):
+            raise ValueError("Invalid execution prefix")
         if set(feeds) != set(self.feeds):
             raise ValueError("Missing or extra graph inputs")
         for name, (mod, arg) in self.feeds.items():
             mod.set_input(arg, feeds[name])
-        for mod in self.modules:
+        for mod in self.modules[: len(self.modules) - skip_tail]:
             mod.run(sync=True)
 
     def read(self, name):

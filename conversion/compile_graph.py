@@ -51,7 +51,8 @@ def _check_family(variants):
         ):
             raise ValueError("Incompatible programs")
         if p.constants.keys() != first.constants.keys() or any(
-            not np.array_equal(v, first.constants[k]) for k, v in p.constants.items()
+            v is not first.constants[k] and not np.array_equal(v, first.constants[k])
+            for k, v in p.constants.items()
         ):
             raise ValueError("Incompatible shared constants")
         if p.blocks and any(not 1 <= t <= cfg.capacity for cfg in p.blocks.values()):
@@ -142,6 +143,9 @@ class Session:
 
     def reset(self):
         self.position = 0
+        for key in next(iter(self.variants.values())).plan["cache"]:
+            if key in self.state:
+                self.state[key].set_zero()
 
     def _bind(self, p):
         # One aligned arena per active variant. Only dead activations can alias.

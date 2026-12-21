@@ -9,19 +9,26 @@ from inference.xh2_vector import _emit, IO_OFFSET
 from .build_generated import dims, package_io
 
 
-def shape_size(shape):
+def shape_size(shape, limit=2**27):
     if (
         not shape
         or any(type(n) is not int or n <= 0 for n in shape)
-        or prod(shape) > 2**27
+        or prod(shape) > limit
     ):
-        raise ValueError("Expected a static positive shape of at most 2**27 elements")
+        raise ValueError(
+            f"Expected a positive static shape of at most {limit} elements"
+        )
     return prod(shape)
 
 
 def tensor(name, shape, dtype="float32"):
-    size = shape_size(shape)
-    kind, width = {"float32": (8194, 4), "int32": (8192, 4), "int8": (2048, 1)}[dtype]
+    size = shape_size(shape, 2**28 if dtype == "int16" else 2**27)
+    kind, width = {
+        "float32": (8194, 4),
+        "int32": (8192, 4),
+        "int8": (2048, 1),
+        "int16": (4096, 2),
+    }[dtype]
     return {
         0: 5,
         1: kind,

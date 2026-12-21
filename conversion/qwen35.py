@@ -1,0 +1,310 @@
+"""Compile the Qwen3.5-0.8B text tower from the original BF16 checkpoint."""
+
+import argparse
+import json
+from math import prod
+from pathlib import Path
+import struct
+
+import numpy as np
+
+from . import qwen35_kernels as kernels
+from .attention import build_attention
+from .block import Step
+from .compile_graph import Session, save, load
+from .graph import Program, _layout, plan
+from .norms import build_rms, rotary_table
+from .pointwise import build_pointwise
+from .xh2_scalar import Kernel, tensor
+
+VOCAB = 248320
+TABLE = "embed_tokens.weight"
+TYPES = ["linear_attention"] * 3 + ["full_attention"]
+
+
+def read_weights(path):
+    """Map just the text tensors. Preserve BF16 payload bits for device loads."""
+    with path.open("rb") as f:
+        prefix_size = f.read(8)
+        if len(prefix_size) != 8:
+            raise ValueError("Missing safetensors header")
+        size = struct.unpack("<Q", prefix_size)[0]
+        data_size = path.stat().st_size - 8 - size
+        if size > 64 << 20 or data_size < 0:
+            raise ValueError("Invalid safetensors header")
+        header = json.loads(f.read(size))
+    tensors = {}
+    prefix = "model.language_model."
+    for key, t in header.items():
+        if not key.startswith(prefix):
+            continue
+        dtype = {"BF16": "<i2", "F32": "<f4"}.get(t["dtype"])
+        if dtype is None:
+            raise ValueError(f"Unsupported weight dtype for {key}")
+        start, end = t["data_offsets"]
+        shape = tuple(t["shape"])
+        if (
+            not shape
+            or any(type(d) is not int or d < 1 for d in shape)
+            or not 0 <= start < end <= data_size
+            or end - start != np.dtype(dtype).itemsize * prod(shape)
+        ):
+            raise ValueError(f"Invalid weight extent {key}")
+        tensors[key[len(prefix) :]] = np.memmap(
+            path, dtype, mode="r", offset=8 + size + start, shape=shape
+        )
+    return tensors
+
+
+def fp32(x):
+    if x.dtype == np.float32:
+        return np.asarray(x)
+    return (x.astype(np.int32) << 16).view(np.float32)
+
+
+def validate(config):
+    required = dict(
+        model_type="qwen3_5_text",
+        num_hidden_layers=24,
+        hidden_size=1024,
+        intermediate_size=3584,
+        head_dim=256,
+        num_attention_heads=8,
+        num_key_value_heads=2,
+        vocab_size=VOCAB,
+        linear_key_head_dim=128,
+        linear_value_head_dim=128,
+        linear_num_key_heads=16,
+        linear_num_value_heads=16,
+        linear_conv_kernel_dim=4,
+        hidden_act="silu",
+        attention_bias=False,
+        attn_output_gate=True,
+        tie_word_embeddings=True,
+        rms_norm_eps=1e-6,
+        layer_types=TYPES * 6,
+    )
+    if any(config.get(k) != v for k, v in required.items()):
+        raise ValueError("Expected the Qwen3.5-0.8B text architecture")
+    rope = config["rope_parameters"]
+    if (rope["rope_theta"], rope["partial_rotary_factor"], rope["rope_type"]) != (
+        1e7,
+        0.25,
+        "default",
+    ):
+        raise ValueError("Expected default quarter-width rotary embeddings")
+
+
+def split_ab():
+    c = Kernel([tensor("x", (1, 32))], [tensor("a", (1, 16)), tensor("b", (1, 16))])
+    with c.loop(7, 16):
+        c.load(1, 10)
+        c.load(2, 10, 64)
+        c.store(1, 11)
+        c.store(2, 12)
+        for ptr in (10, 11, 12):
+            c.add(ptr, 4)
+    return c.build("split_ab")
+
+
+def compile_text(root, capacity=256):
+    cfg = json.loads((root / "config.json").read_text(encoding="utf8"))["text_config"]
+    validate(cfg)
+    if type(capacity) is not int or not 1 <= capacity <= cfg["max_position_embeddings"]:
+        raise ValueError("Invalid context capacity")
+    files = list(root.glob("*.safetensors"))
+    if len(files) != 1:
+        raise ValueError("Expected the original unsharded checkpoint")
+    raw = read_weights(files[0])
+    constants = {TABLE: raw[TABLE]}
+    steps = []
+
+    def emit(data, args, *outputs):
+        steps.append(Step(data, tuple(args), outputs))
+        return outputs[0]
+
+    def weight(name, value):
+        constants[name] = value
+        return name
+
+    def linear(src, key, dst):
+        w = raw[key + ".weight"]
+        n, k = w.shape
+        return emit(kernels.projection(k, n), (src, weight(key + ".weight", w)), dst)
+
+    def norm(src, key, shape, dst, offset=1):
+        return emit(
+            build_rms(shape),
+            (src, weight(key, fp32(raw[key + ".weight"]) + offset)),
+            dst,
+        )
+
+    def point(op, size, dst, *args):
+        return emit(build_pointwise(op, (1, size)), args, dst)
+
+    x = emit(kernels.lookup(VOCAB, 1024), ("token", TABLE), "embedding")
+    for index, kind in enumerate(cfg["layer_types"]):
+        p = f"layers.{index}."
+        z = norm(x, p + "input_layernorm", (1, 1024), p + "input")
+        if kind == "linear_attention":
+            a = p + "linear_attn."
+            qkv = linear(z, a + "in_proj_qkv", p + "qkv")
+            gate = linear(z, a + "in_proj_z", p + "gate")
+            ab = weight(
+                p + "w_ab",
+                np.concatenate(
+                    [raw[a + "in_proj_" + s + ".weight"] for s in ("a", "b")]
+                ),
+            )
+            emit(kernels.projection(1024, 32), (z, ab), p + "ab")
+            emit(split_ab(), (p + "ab",), p + "a", p + "b")
+            beta = point("sigmoid", 16, p + "beta", p + "b")
+            decay = emit(
+                kernels.decay(),
+                (
+                    p + "a",
+                    weight(p + "bias", fp32(raw[a + "dt_bias"])),
+                    weight(p + "rate", -np.exp(fp32(raw[a + "A_log"]))),
+                ),
+                p + "decay",
+            )
+            conv_weight = raw[a + "conv1d.weight"]
+            if conv_weight.shape != (6144, 1, 4):
+                raise ValueError("Expected depthwise convolution")
+            conv = weight(p + "conv", fp32(conv_weight)[:, 0, :])
+            h = emit(kernels.causal_conv(), (qkv, conv), p + "convolved", p + "history")
+            qkv = point("silu", 6144, p + "activated", h)
+            emit(kernels.split_qkv(), (qkv,), p + "q", p + "k", p + "v")
+            # RMS with epsilon/d and a constant 1/sqrt(d) is L2 normalization.
+            unit = weight("unit", np.full(128, 128**-0.5, np.float32))
+            for label in ("q", "k"):
+                emit(
+                    build_rms((16, 128), 1e-6 / 128), (p + label, unit), p + label + "n"
+                )
+            h = emit(
+                kernels.recurrent(),
+                (p + "qn", p + "kn", p + "v", decay, beta),
+                p + "delta",
+                p + "state",
+            )
+            h = norm(h, a + "norm", (16, 128), p + "out_norm", 0)
+            h = point("swiglu", 2048, p + "gated", gate, h)
+            out = linear(h, a + "out_proj", p + "attn")
+        else:
+            a = p + "self_attn."
+            q = linear(z, a + "q_proj", p + "q_pair")
+            emit(kernels.split_gate(), (q,), p + "q", p + "gate")
+            linear(z, a + "k_proj", p + "k")
+            v = linear(z, a + "v_proj", p + "v")
+            for label, heads in (("q", 8), ("k", 2)):
+                u = norm(
+                    p + label, a + label + "_norm", (1, heads, 256), p + label + "n"
+                )
+                emit(kernels.partial_rope(heads), (u, "phase"), p + label + "r")
+            h = emit(
+                build_attention(1, 8, 2, 256, capacity),
+                (p + "qr", p + "kr", v, "position"),
+                p + "context",
+                p + "keys",
+                p + "values",
+            )
+            gate = point("sigmoid", 2048, p + "sigmoid", p + "gate")
+            h = point("mul", 2048, p + "gated", gate, h)
+            out = linear(h, a + "o_proj", p + "attn")
+        r = point("add", 1024, p + "skip", x, out)
+        h = norm(r, p + "post_attention_layernorm", (1, 1024), p + "post")
+        gate = linear(h, p + "mlp.gate_proj", p + "ff_gate")
+        up = linear(h, p + "mlp.up_proj", p + "up")
+        h = point("swiglu", 3584, p + "ff", gate, up)
+        h = linear(h, p + "mlp.down_proj", p + "down")
+        x = point("add", 1024, p + "y", r, h)
+    final = norm(x, "norm", (1, 1024), "final")
+    emit(kernels.projection(1024, VOCAB), (final, TABLE), "logits")
+    outputs = ("logits",)
+    return {0: Program(steps, constants, outputs, plan(steps, constants, outputs), {})}
+
+
+class TextModel:
+    def __init__(self, programs, device=0):
+        if set(programs) != {0} or programs[0].outputs != ("logits",):
+            raise ValueError("Expected a Qwen text program")
+        keys = [
+            info
+            for step in programs[0].steps
+            if step.outputs[-1].endswith(".values")
+            for name, info in _layout(step.data)[1]
+            if name == "keys"
+        ]
+        if len(keys) != 6 or len({info.shape for info in keys}) != 1:
+            raise ValueError("Expected all six attention caches")
+        self.capacity = keys[0].shape[0]
+        self.session = Session(programs, device)
+        self.position = 0
+
+    def reset(self):
+        self.position = 0
+        self.session.reset()
+
+    def forward(self, token, *, logits=True):
+        if (
+            type(token) is not int
+            or not 0 <= token < VOCAB
+            or self.position >= self.capacity
+        ):
+            raise ValueError("Invalid token or context exhausted")
+        pos = self.position
+        if 0 not in self.session.pipelines:
+            self.session.pipelines[0] = self.session._bind(self.session.variants[0])
+        pipe = self.session.pipelines[0]
+        feeds = dict(
+            token=np.array([token], np.int32),
+            position=np.array([pos], np.int32),
+            phase=rotary_table(1, 64, pos, 1e7),
+        )
+        pipe.run(feeds, skip_tail=0 if logits else 2)
+        self.position += 1
+        return pipe.read("logits")[0] if logits else None
+
+    def generate(self, ids, count):
+        if (
+            not ids
+            or type(count) is not int
+            or count < 1
+            or any(type(t) is not int or not 0 <= t < VOCAB for t in ids)
+            or self.position + len(ids) + count - 1 > self.capacity
+        ):
+            raise ValueError("Invalid token count or context exceeded")
+        for token in ids[:-1]:
+            self.forward(token, logits=False)
+        token = ids[-1]
+        for _ in range(count):
+            token = int(self.forward(token).argmax())
+            yield token
+            if token in (248044, 248046):
+                break
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="action", required=True)
+    build = subs.add_parser("compile")
+    build.add_argument("root", type=Path)
+    build.add_argument("-o", type=Path, required=True)
+    build.add_argument("--capacity", type=int, default=256)
+    run = subs.add_parser("run")
+    run.add_argument("path", type=Path)
+    run.add_argument("tokenizer", type=Path)
+    run.add_argument("prompt")
+    run.add_argument("--device", type=int, default=0)
+    run.add_argument("--count", type=int, default=4)
+    args = parser.parse_args()
+    if args.action == "compile":
+        save(compile_text(args.root, args.capacity), args.o)
+    else:
+        from tokenizers import Tokenizer
+
+        tok = Tokenizer.from_file(str(args.tokenizer))
+        model = TextModel(load(args.path), args.device)
+        ids = tok.encode(args.prompt, add_special_tokens=False).ids
+        new = list(model.generate(ids, args.count))
+        print(tok.decode(new))

@@ -7,7 +7,7 @@ import numpy as np
 
 from inference.hmm import _Reader, _graph
 from inference.xh2_runtime import Info
-from .block import Config, Step, lower_block
+from .block import CACHE_PORTS, Config, Step, lower_block
 from .build_te import build_shape
 from .norms import build_rms, build_rope, build_softmax
 from .pointwise import build_pointwise, BINARY, UNARY
@@ -64,7 +64,7 @@ def plan(steps, constants, outputs):
             if name in infos or name in constants:
                 raise ValueError(f"Redefined output {name}")
             infos[name] = info
-            if port in ("keys", "values"):
+            if port in CACHE_PORTS:
                 cache.add(name)
             else:
                 first[name] = last[name] = i

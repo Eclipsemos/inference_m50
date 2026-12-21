@@ -1,0 +1,286 @@
+"""Device primitives for Qwen3.5-0.8B text decoding."""
+
+import struct
+
+from .build_generated import package_io
+from .xh2_scalar import Kernel, tensor
+from inference.xh2_te_codegen import _issue, _jump
+from inference.xh2_te import _sync, _barrier
+from inference.xh2_vector import _branch
+
+
+def parallel(c, name):
+    """Each of the 32 XH2 harts owns a disjoint output partition."""
+    # Wait for every writer before publishing the output to another launch.
+    c.i("csrrs", 5, 0, 0xCF2)
+    c.i("andi", 5, 5, 31)
+    words = c.words
+    start = len(words)
+    for h in range(32):
+        c.li(6, h)
+        words.extend([_branch(5, 6, 8), 0])
+    for h in range(32):
+        pos = start + 3 * h + 2
+        words[pos] = _jump(4 * (len(words) - pos))
+        core, tile, lane = h // 16, h // 4 % 4, h % 4
+        words.extend(_issue([(0xF00,), (0xFF0,)], {}))
+        if lane:
+            c.li(20, 0x8000000 + (core << 25) + (tile << 23) + 0xCE + lane)
+            c.word(64 << 25 | 20 << 15 | 2 << 12 | 0x7B, "custom")
+        words.extend(_issue([(57, 0, 0, 0), (0xF20,)], {}))
+        if not lane:
+            words.extend(_issue([(60, e) for e in (0xCF, 0xD0, 0xD1)], {}))
+            for key, value in _sync(core, tile):
+                c.li(20, value)
+                c.word(key << 25 | 20 << 15 | 2 << 12 | 0x7B, "custom")
+            words.extend(_issue([(52, 2)], {}))
+        words.extend(_issue(_barrier(), {}))
+        words.extend(
+            _issue([(0xFF0,), (57, 0, 0, 0), (0xF20,), (0xFD0,), (0xFC0,)], {})
+        )
+    return package_io(
+        name, struct.pack(f"<{len(words)}I", *words), c.inputs, c.outputs, cores=2
+    )
+
+
+def partition(c, ptr, stride):
+    c.i("csrrs", 28, 0, 0xCF2)
+    c.i("andi", 28, 28, 31)
+    c.li(29, stride)
+    c.r("mul", 29, 29, 28)
+    c.r("add", ptr, ptr, 29)
+
+
+def projection(k, n):
+    """FP32 activation and output with original BF16 weight bits in int16 storage."""
+    if k <= 0 or n <= 0 or k % 16 or n % 32:
+        raise ValueError("Projection dimensions must be multiples of 16 and 32")
+    c = Kernel(
+        [tensor("x", (1, k)), tensor("w", (n, k), "int16")], [tensor("y", (1, n))]
+    )
+    partition(c, 11, 2 * k * (n // 32))
+    partition(c, 12, 4 * (n // 32))
+    with c.loop(7, n // 32):
+        c.add(13, 0, 10)
+        for j in range(4):
+            c.const(j, 0)
+        with c.loop(8, k // 16):
+            for j in range(16):
+                c.word((2 * j) << 20 | 11 << 15 | 5 << 12 | 14 << 7 | 3, "lhu")
+                c.word(16 << 20 | 14 << 15 | 1 << 12 | 14 << 7 | 19, "slli")
+                c.fp("bits", 4, 14)
+                c.load(5, 13, 4 * j)
+                c.fp("mul", 6, 4, 5)
+                c.fp("add", j % 4, j % 4, 6)
+            c.add(13, 64)
+            c.add(11, 32)
+        c.fp("add", 0, 0, 1)
+        c.fp("add", 2, 2, 3)
+        c.fp("add", 0, 0, 2)
+        c.store(0, 12)
+        c.add(12, 4)
+    return parallel(c, "qwen35_bf16_projection")
+
+
+def lookup(rows, dim):
+    c = Kernel(
+        [tensor("id", (1,), "int32"), tensor("table", (rows, dim), "int16")],
+        [tensor("y", (1, dim))],
+    )
+    c.i("lw", 7, 10, 0)
+    c.li(8, rows)
+    c.word(8 << 20 | 7 << 15 | 3 << 12 | 9 << 7 | 0x33, "sltu")
+    c.r("mul", 7, 7, 9)
+    c.li(8, 2 * dim)
+    c.r("mul", 7, 7, 8)
+    c.r("add", 11, 11, 7)
+    with c.loop(6, dim):
+        c.word(11 << 15 | 5 << 12 | 14 << 7 | 3, "lhu")
+        c.word(16 << 20 | 14 << 15 | 1 << 12 | 14 << 7 | 19, "slli")
+        c.store_word(14, 12)
+        c.add(11, 2)
+        c.add(12, 4)
+    return c.build("qwen35_embedding")
+
+
+def split_gate():
+    """Q and output gate are interleaved by head in the checkpoint."""
+    c = Kernel(
+        [tensor("x", (1, 4096))], [tensor("q", (1, 8, 256)), tensor("gate", (1, 2048))]
+    )
+    with c.loop(6, 8):
+        with c.loop(7, 256):
+            c.load(1, 10)
+            c.load(2, 10, 1024)
+            c.store(1, 11)
+            c.store(2, 12)
+            for ptr in (10, 11, 12):
+                c.add(ptr, 4)
+        c.add(10, 1024)
+    return c.build("qwen35_gate_split")
+
+
+def partial_rope(heads):
+    shape = (1, heads, 256)
+    c = Kernel([tensor("x", shape), tensor("phase", (1, 32, 2))], [tensor("y", shape)])
+    with c.loop(6, heads):
+        c.add(13, 0, 11)
+        with c.loop(7, 32):
+            c.load(1, 10)
+            c.load(2, 10, 128)
+            c.load(3, 13)
+            c.load(4, 13, 4)
+            c.fp("mul", 5, 1, 3)
+            c.fp("mul", 6, 2, 4)
+            c.fp("sub", 5, 5, 6)
+            c.store(5, 12)
+            c.fp("mul", 5, 2, 3)
+            c.fp("mul", 6, 1, 4)
+            c.fp("add", 5, 5, 6)
+            c.store(5, 12, 128)
+            c.add(13, 8)
+            c.add(10, 4)
+            c.add(12, 4)
+        c.add(10, 128)
+        c.add(12, 128)
+        with c.loop(7, 192):
+            c.load(1, 10)
+            c.store(1, 12)
+            c.add(10, 4)
+            c.add(12, 4)
+    return c.build("qwen35_partial_rope")
+
+
+def causal_conv():
+    c = Kernel(
+        [tensor("x", (1, 6144)), tensor("w", (6144, 4))],
+        [tensor("y", (1, 6144)), tensor("conv_state", (6144, 3))],
+    )
+    for ptr, width in enumerate((4, 16, 4, 12), 10):
+        partition(c, ptr, 192 * width)
+    with c.loop(7, 192):
+        for j in range(3):
+            c.load(j, 13, 4 * j)
+        c.load(3, 10)
+        for j in range(3):
+            c.store(j + 1, 13, 4 * j)
+        for j in range(4):
+            c.load(4, 11, 4 * j)
+            c.fp("mul", 5 if j else 6, j, 4)
+            if j:
+                c.fp("add", 6, 6, 5)
+        c.store(6, 12)
+        for ptr, width in enumerate((4, 16, 4, 12), 10):
+            c.add(ptr, width)
+    return parallel(c, "qwen35_depthwise_conv")
+
+
+def split_qkv():
+    shape = (16, 128)
+    c = Kernel([tensor("x", (1, 6144))], [tensor(k, shape) for k in ("q", "k", "v")])
+    for ptr in (11, 12, 13):
+        with c.loop(7, 2048):
+            c.load(1, 10)
+            c.store(1, ptr)
+            c.add(10, 4)
+            c.add(ptr, 4)
+    return c.build("qwen35_split_qkv")
+
+
+def decay():
+    from .pointwise import exp_setup, exp_negative
+
+    c = Kernel(
+        [tensor("a", (1, 16)), tensor("bias", (16,)), tensor("neg_rate", (16,))],
+        [tensor("y", (16,))],
+    )
+    exp_setup(c)
+    c.const(0, 0)
+    c.const(12, 2)
+    with c.loop(7, 16):
+        c.load(1, 10)
+        c.load(2, 11)
+        c.fp("add", 1, 1, 2)
+        c.fp("sub", 8, 0, 1)
+        c.fp("min", 8, 8, 1)
+        exp_negative(c)
+        # softplus(x) = max(0,x) + 2*atanh(u/(2+u)), u=exp(-abs(x))
+        c.fp("add", 2, 12, 8)
+        c.fp("div", 3, 8, 2)
+        c.fp("mul", 4, 3, 3)
+        c.const(5, 1 / 15)
+        for i in (13, 11, 9, 7, 5, 3, 1):
+            c.fp("mul", 5, 5, 4)
+            c.const(6, 1 / i)
+            c.fp("add", 5, 5, 6)
+        c.fp("mul", 5, 5, 3)
+        c.fp("mul", 5, 5, 12)
+        c.fp("max", 1, 1, 0)
+        c.fp("add", 1, 1, 5)
+        c.load(2, 12)
+        c.fp("mul", 8, 1, 2)
+        exp_negative(c)
+        c.store(8, 13)
+        for ptr in (10, 11, 12, 13):
+            c.add(ptr, 4)
+    return c.build("qwen35_decay")
+
+
+def recurrent():
+    """Each pair of harts owns a head. State is stored as [H,V,K]."""
+    shape = (16, 128)
+    c = Kernel(
+        [
+            tensor("q", shape),
+            tensor("k", shape),
+            tensor("v", shape),
+            tensor("decay", (16,)),
+            tensor("beta", (1, 16)),
+        ],
+        [tensor("y", shape), tensor("delta_state", (16, 128, 128))],
+    )
+    for ptr, width in ((12, 256), (15, 256), (16, 64 * 512)):
+        partition(c, ptr, width)
+    c.i("srli", 28, 28, 1)
+    for ptr, width in ((10, 512), (11, 512), (13, 4), (14, 4)):
+        c.li(29, width)
+        c.r("mul", 29, 29, 28)
+        c.r("add", ptr, ptr, 29)
+    c.load(1, 13)
+    c.load(2, 14)
+    c.const(3, 128**-0.5)
+    with c.loop(6, 64):
+        c.add(17, 0, 16)
+        c.add(18, 0, 11)
+        c.const(4, 0)
+        with c.loop(7, 128):
+            c.load(5, 17)
+            c.load(6, 18)
+            c.fp("mul", 5, 5, 1)
+            c.store(5, 17)
+            c.fp("mul", 5, 5, 6)
+            c.fp("add", 4, 4, 5)
+            c.add(17, 4)
+            c.add(18, 4)
+        c.load(5, 12)
+        c.fp("sub", 4, 5, 4)
+        c.fp("mul", 4, 4, 2)
+        c.add(18, 0, 11)
+        c.add(19, 0, 10)
+        c.const(7, 0)
+        with c.loop(7, 128):
+            c.load(5, 16)
+            c.load(6, 18)
+            c.fp("mul", 6, 6, 4)
+            c.fp("add", 5, 5, 6)
+            c.store(5, 16)
+            c.load(6, 19)
+            c.fp("mul", 5, 5, 6)
+            c.fp("add", 7, 7, 5)
+            for ptr in (16, 18, 19):
+                c.add(ptr, 4)
+        c.fp("mul", 7, 7, 3)
+        c.store(7, 15)
+        c.add(15, 4)
+        c.add(12, 4)
+    return parallel(c, "qwen35_recurrent_delta")
