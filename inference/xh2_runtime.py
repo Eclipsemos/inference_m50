@@ -267,6 +267,7 @@ class Module:
         graph = _graph(r)
         layout = describe(r, True)
         kernel = layout["kernel"]
+        self.generated_te = layout["name"] == "m53_te_matmul_2048"
         self.cores = layout["core_num"]
         if self.cores not in (1, 2) or (layout["tile_num"], kernel["entry"]) != (
             16,
@@ -382,11 +383,17 @@ class Module:
         self.stream = stream
 
     def run(self, sync=False, run_option=None):
+        workspace = self.manager.workspace if self.workspace_size else None
+        if self.generated_te and (
+            not workspace or workspace.size < self.workspace_size or workspace.ipu % 64
+        ):
+            raise ValueError("Missing, undersized or unaligned TE workspace")
         if self.io is None:
             refs = [self.get_dev_input(n).buffer() for n in self.inputs]
             refs.extend(self.get_dev_output(n).buffer() for n in self.outputs)
+            if self.generated_te and any(buf.ipu % 64 for buf in refs):
+                raise ValueError("Generated TE operands require 64-byte alignment")
             self.io = _table(self.device, refs)
-        workspace = self.manager.workspace if self.workspace_size else None
         packet = parameters(
             self.sched.ipu,
             workspace.ipu if workspace else 0,

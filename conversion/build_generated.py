@@ -1,4 +1,4 @@
-"""Package generated XH2 int32 kernels for this project's HMM0 loader."""
+"""Package generated XH2 kernels for this project's HMM0 loader."""
 
 import argparse
 from math import prod
@@ -10,7 +10,7 @@ from inference.xh2_vector import OPS, compile_matmul, compile_vector
 _EMPTY_WEIGHTS = object()
 
 
-def _elf(image):
+def _elf(image, code_size=None):
     """One executable LOAD, one sized symbol, and a shared ELF string table."""
     names = b"\0kernel_entry\0.strtab\0.symtab\0"
     base = 0x40000
@@ -42,7 +42,9 @@ def _elf(image):
     struct.pack_into("<IIQQQQQQ", buf, 64, 1, 5, offset, base, base, size, size, 4096)
     buf[offset:strings] = image
     buf[strings : strings + len(names)] = names
-    struct.pack_into("<IBBHQQ", buf, symbols + 24, 1, 0x12, 0, 1, base, size)
+    struct.pack_into(
+        "<IBBHQQ", buf, symbols + 24, 1, 0x12, 0, 1, base, code_size or size
+    )
     for i, row in enumerate(
         [
             (1, 1, 6, base, offset, size, 0, 0, 4, 0),
@@ -110,10 +112,11 @@ def _serialize(root):
     return bytes(buf)
 
 
-def _tensor(name, shape, step):
-    def dims(vals):
-        return struct.pack(f"<I{len(vals)}Q", len(vals), *vals)
+def dims(vals):
+    return struct.pack(f"<I{len(vals)}Q", len(vals), *vals)
 
+
+def _tensor(name, shape, step):
     strides = [4 * step * prod(shape[i + 1 :]) for i in range(len(shape))]
     return {
         0: 5,
@@ -143,14 +146,18 @@ def build(op, *dims, strides=(1, 1, 1)):
             raise ValueError("Expected a vector length")
         image = compile_vector(op, dims[0], strides=strides)
         shapes = (dims,) * 3
-    elf = _elf(image)
     a, b, y = (
         _tensor(name, shape, step)
         for name, shape, step in zip("aby", shapes, strides, strict=True)
     )
+    return package("m52_" + op, image, a, b, y)
+
+
+def package(name, image, a, b, y, *, cores=1, workspace=0, code_size=None):
+    elf = _elf(image, code_size)
     return _serialize(
         {
-            1: "m52_" + op,
+            1: name,
             3: [
                 {
                     0: struct.pack("<I", len(elf)) + elf,
@@ -160,11 +167,11 @@ def build(op, *dims, strides=(1, 1, 1)):
                 }
             ],
             4: [],
-            5: struct.pack("<IQQII", 1, 0, 0, 0, 100002),
+            5: struct.pack("<IQQII", 1, 0, workspace, 0, 100002),
             6: [a, b],
             7: [y],
             8: [],
-            9: {0: 4, 1: 1, 2: 16},
+            9: {0: 4, 1: cores, 2: 16},
             10: [{0: "target", 1: 1, 2: "xh2"}],
             11: _EMPTY_WEIGHTS,
         }

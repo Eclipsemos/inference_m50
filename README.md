@@ -1,4 +1,4 @@
-# 后摩 M50 推理引擎 · M5.2
+# 后摩 M50 推理引擎 · M5.3
 
 CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversion/driver.md)。Python 直接调用 Linux XH2A 内核驱动，管理显存、传输数据并提交计算。推理无需安装后摩 CLI、TCIM Runtime、HAL 或 SDK。模型仍需包含可信的 XH2 预编译 HMM 图，当前支持后摩 GGUF 中的分词器、FP16 词向量和已验证的文本、视觉及 MTP 图。
 
@@ -44,7 +44,9 @@ CLI 和 HTTP 服务默认使用[项目自研的 XH2 用户态运行时](conversi
 
 [M5.1 XH2 算子与指令结构](conversion/operators.md)对照 13 张图，识别 21 类自定义指令组，定位卷积稀疏模式候选位。使用 `python -m inference.xh2_ops matmul_2048.hmm --pc 0x41ba8 --count 3` 查看指令和可静态还原的参数。SatHex 两张卡分别通过原版 MatMul 2048 稠密输入测试。
 
-[M5.2 独立生成 XH2 控制核算子](conversion/generated.md)支持 INT32 向量加减乘、异或和小型矩阵乘法。运行 `python -m conversion.build_generated matmul 2 3 5 -o example.hmm` 即可从零生成项目运行时可加载的 HMM0。SatHex 两张卡分别验证了直接提交和封装加载。张量引擎算子和完整语言模型仍依赖厂商编译产物。
+[M5.2 独立生成 XH2 控制核算子](conversion/generated.md)支持 INT32 向量加减乘、异或和小型矩阵乘法。运行 `python -m conversion.build_generated matmul 2 3 5 -o example.hmm` 即可从零生成项目运行时可加载的 HMM0。SatHex 两张卡分别验证了直接提交和封装加载。
+
+[M5.3 XH2 张量引擎矩阵乘法](conversion/tensor_engine.md)可用 `python -m conversion.build_te -o m53.hmm` 独立生成固定 2048 方阵、FP16 输入输出、G32E8 内部计算的双核算子。两张 M50 分别通过整图验证。其他尺寸和完整模型仍需后摩工具链。
 
 ## 在 XH2 主机运行
 

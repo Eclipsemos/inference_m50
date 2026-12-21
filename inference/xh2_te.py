@@ -1,0 +1,265 @@
+"""Two-core XH2 G32E8 schedule for a fixed FP16 2048-square product."""
+
+from typing import NamedTuple
+
+N = 2048
+MATRIX_BYTES = 2 * N * N
+WORK_BYTES = N * N
+
+
+class Address(NamedTuple):
+    """Index into A, B, Y, scratch. Offsets and flags use descriptor units."""
+
+    index: int
+    addend: int
+
+
+def _sync(core, tile):
+    """Each tile signals its three peers and waits for the complementary events."""
+    for i in range(4):
+        if i == tile:
+            for other in range(4):
+                if other != tile:
+                    yield (64, 0x8000000 + (core << 25) + (other << 23) + 0x13 + tile)
+        else:
+            yield (60, 0x13 + i)
+
+
+def _barrier():
+    yield (0xFD0,)
+    yield (57, 0, 0, 0)
+    yield (0xF20,)
+
+
+def _exchange(tile):
+    # Odd tiles visit peers in the opposite direction. Keep the local form.
+    for i in range(4):
+        peer = ((-i if tile % 2 else i) - tile) % 4
+        local = peer == tile
+        yield (
+            32,
+            0,
+            0xC000000080000000 + (tile << 56) + (peer << 22),
+            0,
+            peer,
+            0x82000001037300FF,
+            0x42000040037300FF,
+            4 if local else 0x40004,
+            0xC00000200000D5
+            + (tile << 48)
+            + (peer << 20)
+            + tile
+            + (0x200 if local else 0x400),
+        )
+
+
+def _layout(mask, half, block, i):
+    # Six trans_layout descriptors per producer block. The last is shorter.
+    off = (half << 28) + (block << 16) + (i * 0x3000000)
+    slot = (i % 4) * 0xC0000000000000
+    tail = i == 5
+    return (
+        40,
+        slot + 0xC0000000 + off,
+        0x40004018063F1001 if tail else 0x4000401806BF1001,
+        0x400000010203F003 if tail else 0x40000001020BF003,
+        mask,
+        (slot >> 8) + 0x270000239 + (off >> 2) + i % 2,
+    )
+
+
+def _prepare(core, tile, half, block, parity):
+    # Tiles 0/1 and 2/3 alternate issuing the layout and distribution packets.
+    # Both sides observe the same sequence of twelve completion events.
+    mask = (0x100 + (1 << (tile * 2 + core))) << 48
+    if block == 0:
+        event = 0x37 + parity
+        yield (
+            72,
+            0,
+            0,
+            0,
+            0,
+            0x400000000300000F,
+            0x300000F,
+            0x16A,
+            0x2000000800000200 + event,
+        )
+        yield (60, event)
+        yield (
+            44,
+            0x400000000300000F,
+            0,
+            mask + 0x41 + parity * 32,
+            0x1200800000400 + event,
+        )
+        yield (60, event)
+    producer = tile // 2 == parity
+    if producer:
+        yield _layout(mask, half, block, 0)
+        yield _layout(mask, half, block, 1)
+    shared = (0x100 + (0x11 << (core + 2 * (tile % 2)))) << 48
+    for row in range(3):
+        if producer:
+            yield (60, 0x39)
+            yield (60, 0x3A)
+            if row < 2:
+                for i in range(2 * row + 2, 2 * row + 4):
+                    yield _layout(mask, half, block, i)
+        for col in (0, 2, 1, 3):
+            event = 0x3B + parity * 48 + (tile % 2) * 12 + col * 3 + (0, 2, 1)[row]
+            if producer:
+                lane = (0, 2, 1, 3)[col] + 4 * (row % 2)
+                yield (
+                    44,
+                    0x400000004201F003 if row == 2 and col % 2 else 0x400000004205F003,
+                    lane * 0x600000,
+                    shared + (0x40 << col) + 1 + parity * 32,
+                    (0, 0xC00000000000, 0x600000000000)[row]
+                    + 0x2000000400
+                    + lane * 0x180000
+                    + event,
+                )
+            yield (60, event)
+
+
+def _compute(half, j):
+    # Six operand words for funct7 = 10, 9, 8. Fixed mode fields apply only
+    # to the observed G32E8 layout. Do not extrapolate these to other sizes.
+    return (
+        8,
+        (0x20000010000020 + (j << 38)) if half else 0,
+        0x8000000000000000 + (j << 48) + (half * (0x80000000 + (j << 16))),
+        0x100000200000100,
+        0x100000202F1F03F,
+        0x8000000001C900 + half * 0x4000080000000000 + ((j % 2) << 57),
+        0x3580001410000207 + (j << 40) + (half << 16),
+    )
+
+
+def _active(core, tile):
+    route = (core << 25) + (tile << 23)
+    signal = 0x8000000 + route
+    if core:
+        yield (64, signal + 9)
+    for index in (0, 1):
+        # First convert A to scratch. After the barrier convert B and reload A.
+        # Address addends are in 64-byte units, mixed with fixed mode flags.
+        yield from _sync(core, tile)
+        if tile == 0:
+            yield (
+                4,
+                0x3FFFFF000000000,
+                0,
+                0x50000000811FFF1F,
+                Address(index, core << 16),
+                0x3F0000100 + (0x55 << (16 + core)),
+                0x54D2,
+            )
+        yield (60, 0xD2)
+        if index:
+            yield from _sync(core, tile)
+            yield (
+                4,
+                0xFFFFF000000000,
+                0x40000000,
+                0x400000000300FFFF,
+                Address(3, tile << 14),
+                (tile << 52) + 0x3F0000100 + (1 << (16 + 2 * tile + core)),
+                0x400000000004D3,
+            )
+        yield (
+            68,
+            (index + 1) << 62,
+            0x800001000103FF1F if index else 0x400000020103FF1F,
+            0x400000040103FF3F,
+            0xFE0000F7FE00107,
+            0x80400011400002D3 + (index << 54) + index,
+        )
+        yield (60, 0xD3 + index)
+        yield from _sync(core, tile)
+        if index == 0:
+            yield (
+                0,
+                0x7FFFF000000000,
+                0x40000000,
+                0x4000000003007FFF,
+                Address(3, (tile << 14) + (core << 13)),
+                0x1F80,
+                0x100008D4,
+            )
+            yield (60, 0xD4)
+            yield (64, signal + 10)
+            if not core:
+                yield (64, signal + 9)
+            yield (52, 2)
+            yield from _barrier()
+            if core:
+                yield (64, signal + 11)
+                yield (64, route + 10)
+            yield (64, route + 9)
+    yield from _exchange(tile)
+    yield (60, 0xD3)
+    yield (60, 0xD5 + tile)
+    for step in (1, 2, 3):
+        other = (tile - step) % 4
+        yield (60, 0xD5 + other)
+        yield (64, 0x8000000 + (core << 25) + (other << 23) + 0xD9 + tile)
+        yield (60, 0xD9 + (tile + step) % 4)
+    yield (64, signal + 11 + core)
+    for half in range(2):
+        for j in range(8):
+            yield from _prepare(core, tile, half, j // 2, j % 2)
+            if j:
+                yield (60, 7)
+            yield _compute(half, j)
+        if not half:
+            yield (60, 7)
+    yield (64, signal + 9)
+    yield (60, 7)
+    yield (64, (signal if core else route) + 10)
+    yield from _sync(core, tile)
+    yield (
+        0,
+        0x3F7FF000040,
+        0x80000000,
+        0x40040000497FF703,
+        Address(2, 0x70000400000000 + 32 * core + tile),
+        0x1F80,
+        0x1600008E5,
+    )
+    yield (60, 0xE5)
+    if not core:
+        yield (64, signal + 12)
+        yield (64, signal + 10)
+    yield (64, route + 9)
+    yield (52, 2)
+    yield from _barrier()
+    for event in (12, 11, 10):
+        yield (64, route + event)
+
+
+def schedule(hart):
+    """Emit (group, operands...) or a single SYSTEM immediate per record."""
+    if type(hart) is not int or not 0 <= hart < 32:
+        raise ValueError("Expected XH2 hart 0..31")
+    core, tile, lane = hart // 16, hart // 4 % 4, hart % 4
+    if lane:
+        yield from _barrier()
+        yield from _barrier()
+    else:
+        yield from _active(core, tile)
+    yield (0xF00,)
+    yield (0xFF0,)
+    if lane:
+        yield (64, 0x8000000 + (core << 25) + (tile << 23) + 0xCE + lane)
+    yield (57, 0, 0, 0)
+    yield (0xF20,)
+    if not lane:
+        for event in (0xCF, 0xD0, 0xD1):
+            yield (60, event)
+    yield (0xFF0,)
+    yield (57, 0, 0, 0)
+    yield (0xF20,)
+    yield (0xFD0,)
+    yield (0xFC0,)
