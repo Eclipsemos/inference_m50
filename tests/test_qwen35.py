@@ -100,6 +100,48 @@ class TensorEngine(unittest.TestCase):
             with self.assertRaises(ValueError):
                 specialize(invalid)
 
+    def test_chunk_plan(self):
+        from conversion.qwen35_prefill import expand
+
+        steps = specialize(self.fused)[0].steps[:-143]
+        calls = list(expand(steps))
+        self.assertEqual(len(calls), 336 + 4 * (1009 - 336))
+        self.assertEqual(sum(i is None for _, i, _ in calls), 336)
+        for step, i, data in calls:
+            if i == 0:
+                self.assertEqual(data, step.data)
+        with self.assertRaises(ValueError):
+            list(expand(self.fused[0].steps))
+        for i in (True, -1, 4):
+            with self.assertRaises(ValueError):
+                te.pack(1024, 0, row=i)
+            with self.assertRaises(ValueError):
+                te.reduce_join((1024,), row=i)
+
+    def test_chunk_positions(self):
+        with patch("conversion.compile_graph.rt.Option"):
+            model = TextModel(self.fused, chunk_size=4)
+            with self.assertRaises(ValueError):
+                TextModel(self.fused, chunk_size=2)
+        pipe = Mock()
+        model.session.pipelines[0] = pipe
+        model.chunk = Mock()
+        model.prefill(list(range(9)))
+        self.assertEqual(model.position, 9)
+        self.assertEqual(
+            [
+                int(r["position"][0])
+                for call in model.chunk.run.call_args_list
+                for r in call.args[0]
+            ],
+            list(range(8)),
+        )
+        self.assertEqual(pipe.run.call_count, 1)
+        for invalid in ([2, 3, 4, 5, -1], [1] * 248):
+            with self.assertRaises(ValueError):
+                model.prefill(invalid)
+        self.assertEqual(model.position, 9)
+
     def test_specialized_cards(self):
         def records(stage):
             return [
@@ -107,9 +149,11 @@ class TensorEngine(unittest.TestCase):
                 for x in (BASE.parent / stage / "sathex.jsonl").read_text().splitlines()
             ]
 
-        rows = records("m65")
-        self.assertEqual([r["device"] for r in rows], [0, 1])
-        for row, ref in zip(rows, records("m63"), strict=True):
+        rows = records("m65") + records("m66")
+        self.assertEqual([r["chunk_size"] for r in rows[2:]], [4, 4])
+        self.assertEqual([r["device"] for r in rows[2:]], [0, 1])
+        self.assertEqual([r["device"] for r in rows[:2]], [0, 1])
+        for row, ref in zip(rows, records("m63") * 2, strict=True):
             self.assertEqual(row["free_before"], row["free_after"])
             for a, b in zip(row["samples"], ref["samples"], strict=True):
                 self.assertEqual(a["ids"], b["ids"])

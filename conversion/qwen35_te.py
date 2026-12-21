@@ -11,6 +11,15 @@ from inference.xh2_te import N
 WIDTH = N // 2
 GROUP = 64
 ROWS = 4
+CHUNK = 4
+
+
+def _offset(c, ptr, row):
+    if type(row) is not int or not 0 <= row < CHUNK:
+        raise ValueError("Invalid prefill row")
+    if row:
+        c.li(6, row * ROWS * N * 2)
+        c.r("add", ptr, ptr, 6)
 
 
 def split_weights(w):
@@ -44,13 +53,14 @@ def _float(c, ptr, f):
     c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
 
 
-@lru_cache(None)
-def pack(k, start):
+@lru_cache(None, typed=True)
+def pack(k, start, *, row=0):
     """Overwrite four rows in an otherwise zero tile. Two harts share each scale."""
     width = min(WIDTH, k - start)
     if start % WIDTH or start < 0 or width not in (512, 1024):
         raise ValueError("Invalid TE activation tile")
     c = Kernel([tensor("x", (1, k))], [_matrix("te_padded", N, (ROWS, N))])
+    _offset(c, 11, row)
     c.li(6, 4 * start)
     c.r("add", 10, 10, 6)
     # Always initialize all four rows, including the half not selected by each row.
@@ -125,14 +135,15 @@ def _partial(c, ptr):
     c.add(ptr, 2)
 
 
-@lru_cache(None)
-def reduce_tile(n, count):
+@lru_cache(None, typed=True)
+def reduce_tile(n, count, *, row=0):
     if not 0 < n <= N or n % 32 or not 1 <= count <= 4:
         raise ValueError("Invalid TE reduction")
     c = Kernel(
         [_matrix(f"y{i}", N, (ROWS, n)) for i in range(count)], [tensor("out", (1, n))]
     )
     for i in range(count):
+        _offset(c, 10 + i, row)
         partition(c, 10 + i, n // 32 * 2)
     partition(c, 10 + count, n // 32 * 4)
     c.const(6, 1 / 64)
@@ -222,8 +233,8 @@ def project(emit, weight, src, w, dst, *, shared=None):
     return dst
 
 
-@lru_cache(None)
-def reduce_join(sizes):
+@lru_cache(None, typed=True)
+def reduce_join(sizes, *, row=0):
     """Reduce up to eight adjacent products directly into the final FP32 rows."""
     if not 1 <= len(sizes) <= 8 or any(not 0 < n <= N or n % 32 for n in sizes):
         raise ValueError("Invalid TE reduction sizes")
@@ -235,6 +246,7 @@ def reduce_join(sizes):
     c.li(22, 2 * N)
     out = 10 + len(sizes)
     for i, n in enumerate(sizes):
+        _offset(c, 10 + i, row)
         partition(c, 10 + i, n // 32 * 2)
         c.add(19, 0, out)
         partition(c, 19, n // 32 * 4)

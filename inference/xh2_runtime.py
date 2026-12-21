@@ -263,6 +263,16 @@ class RunOption:
 
 
 class Module:
+    def new_binding(self):
+        """Share read-only code and weights with a fresh stream and tensor table."""
+        from copy import copy
+
+        mod = copy(self)
+        mod.tensors = {}
+        mod.io = None
+        mod.stream = Stream()
+        return mod
+
     def __init__(self, r, option):
         graph = _graph(r)
         layout = describe(r, True)

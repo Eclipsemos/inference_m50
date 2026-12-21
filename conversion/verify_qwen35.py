@@ -27,8 +27,7 @@ def compare(model, source):
     ):
         raise ValueError("Invalid reference dimensions")
     start = perf_counter()
-    for token in ids[:-1]:
-        model.forward(token, logits=False)
+    model.prefill(ids[:-1])
     prompt_time = perf_counter() - start
     token = ids[-1]
     results = []
@@ -67,14 +66,19 @@ def compare(model, source):
     )
 
 
-def run(path, device, refs, group_size=None):
+def run(path, device, refs, group_size=None, chunk_size=1):
     programs = load(path)
-    model = TextModel(programs, device, group_size=group_size)
-    model.session.pipelines[0] = model.session._bind(programs[0])
+    model = TextModel(programs, device, group_size=group_size, chunk_size=chunk_size)
+    start = perf_counter()
+    model.bind()
+    bind_seconds = perf_counter() - start
     p = programs[0].plan
     mods = model.session.pipelines[0].modules
     return dict(
         device=device,
+        chunk_size=chunk_size,
+        bind_seconds=bind_seconds,
+        chunk_groups=len(model.chunk.groups) if model.chunk else 0,
         group_size=model.group_size,
         groups=len(list(launch_groups(mods, model.group_size))),
         prefix_groups=len(list(launch_groups(mods[: -model.tail], model.group_size))),
@@ -93,10 +97,11 @@ if __name__ == "__main__":
     parser.add_argument("refs", type=Path, nargs="+")
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--group-size", type=int)
+    parser.add_argument("--chunk-size", type=int, choices=[1, 4], default=1)
     parser.add_argument("-o", "--output", type=Path, required=True)
     args = parser.parse_args()
     before = rt.free_bytes(args.device)
-    row = run(args.model, args.device, args.refs, args.group_size)
+    row = run(args.model, args.device, args.refs, args.group_size, args.chunk_size)
     row.update(free_before=before, free_after=rt.free_bytes(args.device))
     if row["free_before"] != row["free_after"]:
         raise ValueError("Device memory changed")

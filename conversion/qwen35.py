@@ -278,7 +278,7 @@ def specialize(programs):
 
 
 class TextModel:
-    def __init__(self, programs, device=0, *, group_size=None):
+    def __init__(self, programs, device=0, *, group_size=None, chunk_size=1):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
         keys = [
@@ -299,9 +299,16 @@ class TextModel:
             raise ValueError("Missing or ambiguous final norm")
         self.tail = len(steps) - starts[0]
         self.fused = "layers.0.conv_silu" in programs[0].plan["allocation"]
-        self.group_size = (
-            (MAX_GROUP_SIZE if self.fused else 1) if group_size is None else group_size
-        )
+        if (
+            type(chunk_size) is not int
+            or chunk_size not in (1, qwen35_te.CHUNK)
+            or (chunk_size > 1 and not self.fused)
+        ):
+            raise ValueError("Invalid prefill chunk size or program")
+        self.chunk_size = chunk_size
+        self.chunk = None
+        default_group = MAX_GROUP_SIZE if self.fused else 1
+        self.group_size = default_group if group_size is None else group_size
         if (
             type(self.group_size) is not int
             or not 1 <= self.group_size <= MAX_GROUP_SIZE
@@ -314,6 +321,39 @@ class TextModel:
         self.position = 0
         self.session.reset()
 
+    def bind(self, *, chunks=True):
+        if 0 not in self.session.pipelines:
+            self.session.pipelines[0] = self.session._bind(self.session.variants[0])
+        if chunks and self.chunk_size > 1 and self.chunk is None:
+            from .qwen35_prefill import Prefill
+
+            self.chunk = Prefill(self.session, self.tail, self.group_size)
+
+    @staticmethod
+    def _feeds(token, pos):
+        return dict(
+            token=np.array([token], np.int32),
+            position=np.array([pos], np.int32),
+            phase=rotary_table(1, 64, pos, 1e7),
+        )
+
+    def prefill(self, ids):
+        if self.position + len(ids) > self.capacity or any(
+            type(t) is not int or not 0 <= t < VOCAB for t in ids
+        ):
+            raise ValueError("Invalid prefill tokens")
+        n = self.chunk_size
+        end = len(ids) // n * n if n > 1 else 0
+        if end:
+            self.bind()
+            for j in range(0, end, n):
+                self.chunk.run(
+                    [self._feeds(ids[j + i], self.position + i) for i in range(n)]
+                )
+                self.position += n
+        for token in ids[end:]:
+            self.forward(token, logits=False)
+
     def forward(self, token, *, logits=True):
         if (
             type(token) is not int
@@ -321,15 +361,9 @@ class TextModel:
             or self.position >= self.capacity
         ):
             raise ValueError("Invalid token or context exhausted")
-        pos = self.position
-        if 0 not in self.session.pipelines:
-            self.session.pipelines[0] = self.session._bind(self.session.variants[0])
+        self.bind(chunks=False)
         pipe = self.session.pipelines[0]
-        feeds = dict(
-            token=np.array([token], np.int32),
-            position=np.array([pos], np.int32),
-            phase=rotary_table(1, 64, pos, 1e7),
-        )
+        feeds = self._feeds(token, self.position)
         pipe.run(
             feeds, skip_tail=0 if logits else self.tail, group_size=self.group_size
         )
@@ -345,8 +379,7 @@ class TextModel:
             or self.position + len(ids) + count - 1 > self.capacity
         ):
             raise ValueError("Invalid token count or context exceeded")
-        for token in ids[:-1]:
-            self.forward(token, logits=False)
+        self.prefill(ids[:-1])
         token = ids[-1]
         for _ in range(count):
             token = int(self.forward(token).argmax())
