@@ -7,9 +7,10 @@ from pathlib import Path
 import struct
 
 import numpy as np
+from inference.xh2_runtime import MAX_GROUP_SIZE
 
 from . import qwen35_kernels as kernels
-from . import qwen35_te
+from . import qwen35_te, qwen35_fused
 from .attention import build_attention
 from .block import Step
 from .compile_graph import Session, save, load
@@ -108,7 +109,10 @@ def split_ab():
     return c.build("split_ab")
 
 
-def compile_text(root, capacity=256, *, te=False):
+def compile_text(root, capacity=256, *, te=False, fused=False):
+    if fused and not te:
+        raise ValueError("Fused decoder requires the TE path")
+    shared = {} if fused else None
     cfg = json.loads((root / "config.json").read_text(encoding="utf8"))["text_config"]
     validate(cfg)
     if type(capacity) is not int or not 1 <= capacity <= cfg["max_position_embeddings"]:
@@ -131,19 +135,21 @@ def compile_text(root, capacity=256, *, te=False):
     def linear(src, key, dst):
         w = raw[key + ".weight"]
         if te:
-            return qwen35_te.project(emit, weight, src, w, dst)
+            return qwen35_te.project(emit, weight, src, w, dst, shared=shared)
         n, k = w.shape
         return emit(kernels.projection(k, n), (src, weight(key + ".weight", w)), dst)
 
     def norm(src, key, shape, dst, offset=1):
         return emit(
-            build_rms(shape),
+            qwen35_fused.rms(shape) if fused else build_rms(shape),
             (src, weight(key, fp32(raw[key + ".weight"]) + offset)),
             dst,
         )
 
     def point(op, size, dst, *args):
-        return emit(build_pointwise(op, (1, size)), args, dst)
+        return emit(
+            build_pointwise(op, (1, size), threaded=fused and size >= 32), args, dst
+        )
 
     x = emit(kernels.lookup(VOCAB, 1024), ("token", TABLE), "embedding")
     for index, kind in enumerate(cfg["layer_types"]):
@@ -175,17 +181,30 @@ def compile_text(root, capacity=256, *, te=False):
             if conv_weight.shape != (6144, 1, 4):
                 raise ValueError("Expected depthwise convolution")
             conv = weight(p + "conv", fp32(conv_weight)[:, 0, :])
-            h = emit(kernels.causal_conv(), (qkv, conv), p + "convolved", p + "history")
-            qkv = point("silu", 6144, p + "activated", h)
-            emit(kernels.split_qkv(), (qkv,), p + "q", p + "k", p + "v")
-            # RMS with epsilon/d and a constant 1/sqrt(d) is L2 normalization.
             unit = weight("unit", np.full(128, 128**-0.5, np.float32))
-            for label in ("q", "k"):
-                emit(
-                    build_rms((16, 128), 1e-6 / 128), (p + label, unit), p + label + "n"
+            if fused:
+                h = emit(
+                    kernels.causal_conv(silu=True),
+                    (qkv, conv),
+                    p + "conv_silu",
+                    p + "history",
                 )
+                emit(qwen35_fused.qkv_norm(), (h, unit), p + "qn", p + "kn", p + "v")
+            else:
+                h = emit(
+                    kernels.causal_conv(), (qkv, conv), p + "convolved", p + "history"
+                )
+                qkv = point("silu", 6144, p + "activated", h)
+                emit(kernels.split_qkv(), (qkv,), p + "q", p + "k", p + "v")
+                # RMS with epsilon/d and a constant 1/sqrt(d) is L2 normalization.
+                for label in ("q", "k"):
+                    emit(
+                        build_rms((16, 128), 1e-6 / 128),
+                        (p + label, unit),
+                        p + label + "n",
+                    )
             h = emit(
-                kernels.recurrent(),
+                kernels.recurrent(unroll=8 if fused else 1),
                 (p + "qn", p + "kn", p + "v", decay, beta),
                 p + "delta",
                 p + "state",
@@ -223,7 +242,7 @@ def compile_text(root, capacity=256, *, te=False):
         x = point("add", 1024, p + "y", r, h)
     final = norm(x, "norm", (1, 1024), "final")
     if te:
-        qwen35_te.project(emit, weight, final, raw[TABLE], "logits")
+        qwen35_te.project(emit, weight, final, raw[TABLE], "logits", shared=shared)
     else:
         emit(kernels.projection(1024, VOCAB), (final, TABLE), "logits")
     outputs = ("logits",)
@@ -231,7 +250,7 @@ def compile_text(root, capacity=256, *, te=False):
 
 
 class TextModel:
-    def __init__(self, programs, device=0):
+    def __init__(self, programs, device=0, *, group_size=None):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
         keys = [
@@ -251,6 +270,15 @@ class TextModel:
         if len(starts) != 1 or not 0 < starts[0] < len(steps) - 1:
             raise ValueError("Missing or ambiguous final norm")
         self.tail = len(steps) - starts[0]
+        self.fused = "layers.0.conv_silu" in programs[0].plan["allocation"]
+        self.group_size = (
+            (MAX_GROUP_SIZE if self.fused else 1) if group_size is None else group_size
+        )
+        if (
+            type(self.group_size) is not int
+            or not 1 <= self.group_size <= MAX_GROUP_SIZE
+        ):
+            raise ValueError("Invalid launch group size")
         self.session = Session(programs, device)
         self.position = 0
 
@@ -274,7 +302,9 @@ class TextModel:
             position=np.array([pos], np.int32),
             phase=rotary_table(1, 64, pos, 1e7),
         )
-        pipe.run(feeds, skip_tail=0 if logits else self.tail)
+        pipe.run(
+            feeds, skip_tail=0 if logits else self.tail, group_size=self.group_size
+        )
         self.position += 1
         return pipe.read("logits")[0] if logits else None
 
@@ -307,20 +337,31 @@ if __name__ == "__main__":
     build.add_argument(
         "--te", action="store_true", help="Use residual-split G32E8 projections"
     )
+    build.add_argument(
+        "--fused",
+        action="store_true",
+        help="Use fused TE kernels and grouped execution",
+    )
     run = subs.add_parser("run")
     run.add_argument("path", type=Path)
     run.add_argument("tokenizer", type=Path)
     run.add_argument("prompt")
     run.add_argument("--device", type=int, default=0)
     run.add_argument("--count", type=int, default=4)
+    run.add_argument("--group-size", type=int)
     args = parser.parse_args()
     if args.action == "compile":
-        save(compile_text(args.root, args.capacity, te=args.te), args.o)
+        save(
+            compile_text(
+                args.root, args.capacity, te=args.te or args.fused, fused=args.fused
+            ),
+            args.o,
+        )
     else:
         from tokenizers import Tokenizer
 
         tok = Tokenizer.from_file(str(args.tokenizer))
-        model = TextModel(load(args.path), args.device)
+        model = TextModel(load(args.path), args.device, group_size=args.group_size)
         ids = tok.encode(args.prompt, add_special_tokens=False).ids
         new = list(model.generate(ids, args.count))
         print(tok.decode(new))

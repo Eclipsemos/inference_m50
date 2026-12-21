@@ -84,33 +84,50 @@ class Device:
         return struct.unpack("<4Q", _io(self.alloc, _INFO, bytes(32)))[2]
 
     def submit(self, code, packet, rounds=1, cores=2):
-        if (
-            code.device is not self
-            or len(packet) not in (368, 416)
-            or not 1 <= rounds <= 255
-            or cores not in (1, 2)
-        ):
+        if not 1 <= rounds <= 255:
             raise ValueError("Invalid XH2 launch")
-        params = ctypes.create_string_buffer(packet)
-        with self.lock:
-            group = _io(self.ipu, _CREATE, bytes(4))
-            try:
-                cmd = group + struct.pack(
+        Device.submit_many(self, [(code, packet, cores)] * rounds, _TIMEOUT_US)
+
+    def submit_many(self, launches, timeout_us=None):
+        """Keep all distinct parameter buffers alive through one ordered group."""
+        if not 1 <= len(launches) <= 255:
+            raise ValueError("Expected 1..255 launches")
+        # XH2A sums timeout_us across the kernels. Bound a short graph group
+        # independently of its size. Keep the old budget for repeated rounds.
+        if timeout_us is None:
+            timeout_us = 8_000_000 // len(launches)
+        params = []
+        commands = []
+        for code, packet, cores in launches:
+            if (
+                code.device is not self
+                or len(packet) not in (368, 416)
+                or cores not in (1, 2)
+                or cores != launches[0][2]
+            ):
+                raise ValueError("Invalid XH2 launch")
+            params.append(ctypes.create_string_buffer(packet))
+            commands.append(
+                struct.pack(
                     "<IQI4xQ6I8x",
-                    _TIMEOUT_US,
+                    timeout_us,
                     code.ipu,
                     code.size,
-                    ctypes.addressof(params),
+                    ctypes.addressof(params[-1]),
                     len(packet),
                     2,
                     cores,
                     4,
                     1,
-                    _TIMEOUT_US,
+                    timeout_us,
                 )
-                for _ in range(rounds):
-                    _io(self.ipu, _LAUNCH, cmd)
-                _io(self.ipu, _EXECUTE, cmd)
+            )
+        with self.lock:
+            group = _io(self.ipu, _CREATE, bytes(4))
+            try:
+                for command in commands:
+                    _io(self.ipu, _LAUNCH, group + command)
+                _io(self.ipu, _EXECUTE, group + commands[-1])
             finally:
                 _io(self.ipu, _DESTROY, group)
 

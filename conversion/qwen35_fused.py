@@ -1,0 +1,84 @@
+"""Parallel head normalization and fused QKV handling for Qwen3.5."""
+
+from .qwen35_kernels import parallel, partition
+from .xh2_scalar import Kernel, tensor
+
+
+def _normalize(c, x, w, y, width, take, eps):
+    # Duplicate the reduction for harts sharing a row. The order of the FP32
+    # sum stays identical to the single-writer kernel, with no shared scratch.
+    c.const(0, 0)
+    c.const(4, 1 / width)
+    c.const(5, eps)
+    c.const(6, 1)
+    c.add(21, 0, x)
+    c.const(1, 0)
+    with c.loop(7, width // 8):
+        for j in range(8):
+            c.load(2, 21, 4 * j)
+            c.fp("mul", 2, 2, 2)
+            c.fp("add", 1, 1, 2)
+        c.add(21, 32)
+    c.fp("mul", 1, 1, 4)
+    c.fp("add", 1, 1, 5)
+    c.fp("sqrt", 1, 1)
+    c.fp("div", 1, 6, 1)
+    if take < width:
+        c.i("csrrs", 28, 0, 0xCF2)
+        c.i("andi", 28, 28, width // take - 1)
+        c.li(29, 4 * take)
+        c.r("mul", 29, 29, 28)
+        for ptr in (x, w, y):
+            c.r("add", ptr, ptr, 29)
+    with c.loop(7, take):
+        c.load(2, x)
+        c.load(3, w)
+        c.fp("mul", 2, 2, 1)
+        c.fp("mul", 2, 2, 3)
+        c.store(2, y)
+        for ptr in (x, w, y):
+            c.add(ptr, 4)
+
+
+def rms(shape):
+    if shape not in ((1, 1024), (16, 128), (1, 8, 256), (1, 2, 256)):
+        raise ValueError("Unsupported parallel normalization shape")
+    n = shape[-1]
+    rows = shape[-2]
+    c = Kernel([tensor("x", shape), tensor("weight", (n,))], [tensor("y", shape)])
+    c.i("csrrs", 28, 0, 0xCF2)
+    c.i("andi", 28, 28, 31)
+    c.i("srli", 28, 28, (32 // rows).bit_length() - 1)
+    c.li(29, 4 * n)
+    c.r("mul", 29, 29, 28)
+    for ptr in (10, 12):
+        c.r("add", ptr, ptr, 29)
+    _normalize(c, 10, 11, 12, n, n * rows // 32, 1e-6)
+    return parallel(c, "qwen35_parallel_rms")
+
+
+def qkv_norm():
+    """Harts 0..15 process Q and 16..31 process K. All copy a stripe of V."""
+    c = Kernel(
+        [tensor("qkv", (1, 6144)), tensor("weight", (128,))],
+        [tensor("q", (16, 128)), tensor("k", (16, 128)), tensor("v", (16, 128))],
+    )
+    c.li(15, 2 * 2048 * 4)
+    c.r("add", 15, 15, 10)
+    partition(c, 15, 256)
+    partition(c, 14, 256)
+    with c.loop(6, 64):
+        c.load(2, 15)
+        c.store(2, 14)
+        c.add(15, 4)
+        c.add(14, 4)
+    partition(c, 10, 512)
+    c.i("srli", 29, 28, 4)
+    c.word(0x000E8463, "beq")
+    c.add(12, 0, 13)
+    c.i("andi", 28, 28, 15)
+    c.li(29, 512)
+    c.r("mul", 29, 29, 28)
+    c.r("add", 12, 12, 29)
+    _normalize(c, 10, 11, 12, 128, 128, 1e-6 / 128)
+    return parallel(c, "qwen35_qkv_norm")

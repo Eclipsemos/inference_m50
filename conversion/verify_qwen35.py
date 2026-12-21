@@ -8,6 +8,7 @@ from time import perf_counter
 import numpy as np
 
 from .qwen35 import TextModel, VOCAB, load
+from .block import launch_groups
 from inference import xh2_runtime as rt
 
 
@@ -66,13 +67,17 @@ def compare(model, source):
     )
 
 
-def run(path, device, refs):
+def run(path, device, refs, group_size=None):
     programs = load(path)
-    model = TextModel(programs, device)
+    model = TextModel(programs, device, group_size=group_size)
     model.session.pipelines[0] = model.session._bind(programs[0])
     p = programs[0].plan
+    mods = model.session.pipelines[0].modules
     return dict(
         device=device,
+        group_size=model.group_size,
+        groups=len(list(launch_groups(mods, model.group_size))),
+        prefix_groups=len(list(launch_groups(mods[: -model.tail], model.group_size))),
         capacity=model.capacity,
         steps=p["steps"],
         cache_bytes=p["cache_bytes"],
@@ -87,10 +92,11 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("refs", type=Path, nargs="+")
     parser.add_argument("--device", type=int, default=0)
+    parser.add_argument("--group-size", type=int)
     parser.add_argument("-o", "--output", type=Path, required=True)
     args = parser.parse_args()
     before = rt.free_bytes(args.device)
-    row = run(args.model, args.device, args.refs)
+    row = run(args.model, args.device, args.refs, args.group_size)
     row.update(free_before=before, free_after=rt.free_bytes(args.device))
     if row["free_before"] != row["free_after"]:
         raise ValueError("Device memory changed")

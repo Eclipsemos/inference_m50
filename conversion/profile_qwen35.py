@@ -38,7 +38,8 @@ class Timed:
 def profile(path, device):
     programs = load(path)
     p = programs[0]
-    model = TextModel(programs, device)
+    # Separate submissions are necessary for per-kernel timing.
+    model = TextModel(programs, device, group_size=1)
     pipe = model.session._bind(p)
     model.session.pipelines[0] = pipe
     times = Counter()

@@ -394,7 +394,7 @@ class Module:
         self.sync()
         self.stream = stream
 
-    def run(self, sync=False, run_option=None):
+    def _prepare(self):
         workspace = self.manager.workspace if self.workspace_size else None
         if self.generated_te and (
             not workspace or workspace.size < self.workspace_size or workspace.ipu % 64
@@ -414,6 +414,10 @@ class Module:
             self.weights.ipu if self.weights else 0,
             self.weight_count,
         )
+        return workspace, packet
+
+    def run(self, sync=False, run_option=None):
+        workspace, packet = self._prepare()
         rounds = run_option.rounds if run_option else 1
         if sync:
             self.sync()
@@ -427,6 +431,30 @@ class Module:
 
     def sync(self):
         self.stream.sync()
+
+
+MAX_GROUP_SIZE = 8
+
+
+def run_group(modules):
+    """Execute bound modules in order on one device, retaining all resources."""
+    if not 1 <= len(modules) <= MAX_GROUP_SIZE:
+        raise ValueError("Invalid XH2 group size")
+    device = modules[0].device
+    launches = []
+    workspaces = []
+    for mod in modules:
+        if (
+            mod.device is not device
+            or mod.cores != modules[0].cores
+            or mod.generated_te != modules[0].generated_te
+        ):
+            raise ValueError("Incompatible modules in launch group")
+        mod.sync()
+        workspace, packet = mod._prepare()
+        workspaces.append(workspace)
+        launches.append((mod.code, packet, mod.cores))
+    device.submit_many(launches)
 
 
 def load(path, option):

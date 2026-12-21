@@ -47,7 +47,30 @@ def exp_negative(c):
     c.fp("mul", 8, 10, 11)
 
 
-def build_pointwise(op, shape):
+def activation_value(c, op, *, register=False):
+    """Input f1, optional multiplier f2, result f3. Requires zero f0 and exp_setup."""
+    # sigmoid(x) = exp(min(x,0)) / (1+exp(-abs(x)))
+    c.fp("sub", 8, 0, 1)
+    c.fp("min", 8, 8, 1)
+    exp_negative(c)
+    c.fp("add", 9, 25, 8)
+    c.fp("div", 3, 25, 9)
+    c.fp("mul", 4, 3, 8)
+    # FP32 sign determines which stable expression to keep.
+    if register:
+        c.word(112 << 25 | 1 << 15 | 29 << 7 | 83, "fp_raw")
+    else:
+        c.i("lw", 29, 10, 0)
+    c.shift_right(29, 29, 63)
+    c.word(0x000E8463, "beq")  # beq x29, x0, +8
+    c.fp("add", 3, 4, 0)
+    if op != "sigmoid":
+        c.fp("mul", 3, 1, 3)
+    if op == "swiglu":
+        c.fp("mul", 3, 3, 2)
+
+
+def build_pointwise(op, shape, *, threaded=False):
     size = shape_size(shape)
     inputs = [tensor("x", shape)]
     if op in BINARY:
@@ -56,6 +79,14 @@ def build_pointwise(op, shape):
         raise ValueError("Unknown pointwise operation")
     out = 10 + len(inputs)
     c = Kernel(inputs, [tensor("y", shape)])
+    if threaded:
+        from .qwen35_kernels import partition, parallel
+
+        if size % 32:
+            raise ValueError("Expected a multiple of 32 elements")
+        size //= 32
+        for ptr in range(10, out + 1):
+            partition(c, ptr, size * 4)
     c.const(0, 0)
     activation = op in ("sigmoid", "silu", "swiglu")
     if activation:
@@ -65,22 +96,7 @@ def build_pointwise(op, shape):
         if op in BINARY:
             c.load(2, 11)
         if activation:
-            # sigmoid(x) = exp(min(x,0)) / (1+exp(-abs(x)))
-            c.fp("sub", 8, 0, 1)
-            c.fp("min", 8, 8, 1)
-            exp_negative(c)
-            c.fp("add", 9, 25, 8)
-            c.fp("div", 3, 25, 9)
-            c.fp("mul", 4, 3, 8)
-            # FP32 sign determines which stable expression to keep.
-            c.i("lw", 29, 10, 0)
-            c.shift_right(29, 29, 63)
-            c.word(0x000E8463, "beq")  # beq x29, x0, +8
-            c.fp("add", 3, 4, 0)
-            if op != "sigmoid":
-                c.fp("mul", 3, 1, 3)
-            if op == "swiglu":
-                c.fp("mul", 3, 3, 2)
+            activation_value(c, op)
         elif op == "relu":
             c.fp("max", 3, 1, 0)
         else:
@@ -88,4 +104,6 @@ def build_pointwise(op, shape):
         c.store(3, out)
         for reg in range(10, out + 1):
             c.add(reg, 4)
+    if threaded:
+        return parallel(c, "parallel_" + op)
     return c.build("pointwise_" + op)

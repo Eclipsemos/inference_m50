@@ -151,13 +151,17 @@ def partial_rope(heads):
     return c.build("qwen35_partial_rope")
 
 
-def causal_conv():
+def causal_conv(*, silu=False):
+    from .pointwise import activation_value, exp_setup
+
     c = Kernel(
         [tensor("x", (1, 6144)), tensor("w", (6144, 4))],
         [tensor("y", (1, 6144)), tensor("conv_state", (6144, 3))],
     )
     for ptr, width in enumerate((4, 16, 4, 12), 10):
         partition(c, ptr, 192 * width)
+    if silu:
+        exp_setup(c)
     with c.loop(7, 192):
         for j in range(3):
             c.load(j, 13, 4 * j)
@@ -169,10 +173,14 @@ def causal_conv():
             c.fp("mul", 5 if j else 6, j, 4)
             if j:
                 c.fp("add", 6, 6, 5)
-        c.store(6, 12)
+        if silu:
+            c.const(0, 0)
+            c.fp("add", 1, 6, 0)
+            activation_value(c, "silu", register=True)
+        c.store(3 if silu else 6, 12)
         for ptr, width in enumerate((4, 16, 4, 12), 10):
             c.add(ptr, width)
-    return parallel(c, "qwen35_depthwise_conv")
+    return parallel(c, "qwen35_conv_silu" if silu else "qwen35_depthwise_conv")
 
 
 def split_qkv():
@@ -226,8 +234,10 @@ def decay():
     return c.build("qwen35_decay")
 
 
-def recurrent():
+def recurrent(*, unroll=1):
     """Each pair of harts owns a head. State is stored as [H,V,K]."""
+    if unroll not in (1, 8):
+        raise ValueError("Invalid recurrence unroll")
     shape = (16, 128)
     c = Kernel(
         [
@@ -253,32 +263,38 @@ def recurrent():
         c.add(17, 0, 16)
         c.add(18, 0, 11)
         c.const(4, 0)
-        with c.loop(7, 128):
-            c.load(5, 17)
-            c.load(6, 18)
-            c.fp("mul", 5, 5, 1)
-            c.store(5, 17)
-            c.fp("mul", 5, 5, 6)
-            c.fp("add", 4, 4, 5)
-            c.add(17, 4)
-            c.add(18, 4)
+        with c.loop(7, 128 // unroll):
+            for j in range(unroll):
+                c.load(5, 17, 4 * j)
+                c.load(6, 18, 4 * j)
+                c.fp("mul", 5, 5, 1)
+                if unroll == 1:
+                    c.store(5, 17)
+                c.fp("mul", 5, 5, 6)
+                c.fp("add", 4, 4, 5)
+            c.add(17, 4 * unroll)
+            c.add(18, 4 * unroll)
         c.load(5, 12)
         c.fp("sub", 4, 5, 4)
         c.fp("mul", 4, 4, 2)
         c.add(18, 0, 11)
         c.add(19, 0, 10)
         c.const(7, 0)
-        with c.loop(7, 128):
-            c.load(5, 16)
-            c.load(6, 18)
-            c.fp("mul", 6, 6, 4)
-            c.fp("add", 5, 5, 6)
-            c.store(5, 16)
-            c.load(6, 19)
-            c.fp("mul", 5, 5, 6)
-            c.fp("add", 7, 7, 5)
+        with c.loop(7, 128 // unroll):
+            for j in range(unroll):
+                c.load(5, 16, 4 * j)
+                c.load(6, 18, 4 * j)
+                if unroll != 1:
+                    # Recompute the decayed value instead of spilling it to DDR.
+                    c.fp("mul", 5, 5, 1)
+                c.fp("mul", 6, 6, 4)
+                c.fp("add", 5, 5, 6)
+                c.store(5, 16, 4 * j)
+                c.load(6, 19, 4 * j)
+                c.fp("mul", 5, 5, 6)
+                c.fp("add", 7, 7, 5)
             for ptr in (16, 18, 19):
-                c.add(ptr, 4)
+                c.add(ptr, 4 * unroll)
         c.fp("mul", 7, 7, 3)
         c.store(7, 15)
         c.add(15, 4)

@@ -1,5 +1,6 @@
 """CPU checks for the direct XH2 driver path."""
 
+import ctypes
 import gc
 import struct
 from threading import Lock
@@ -37,6 +38,55 @@ class PacketTests(unittest.TestCase):
 
 
 class DeviceTests(unittest.TestCase):
+    def test_group_launch_order_and_lifetime(self):
+        device = SimpleNamespace(ipu=7, lock=Lock())
+        launches = [
+            (
+                SimpleNamespace(device=device, ipu=4096 * i, size=128),
+                bytes([i]) * 368,
+                2,
+            )
+            for i in range(1, 4)
+        ]
+        queued = []
+
+        def submit(fd, request, buf):
+            if request == dev._CREATE:
+                return bytes(4)
+            if request == dev._LAUNCH:
+                queued.append(buf)
+            if request == dev._EXECUTE:
+                self.assertEqual(buf, queued[-1])
+                for cmd, (code, packet, _) in zip(queued, launches, strict=True):
+                    self.assertEqual(struct.unpack_from("<Q", cmd, 8)[0], code.ipu)
+                    addr, length = struct.unpack_from("<QI", cmd, 24)
+                    self.assertEqual(ctypes.string_at(addr, length), packet)
+
+        with patch.object(dev, "_io", side_effect=submit) as io:
+            dev.Device.submit_many(device, launches)
+        self.assertEqual(
+            [call.args[1] for call in io.call_args_list],
+            [dev._CREATE] + [dev._LAUNCH] * 3 + [dev._EXECUTE, dev._DESTROY],
+        )
+        with patch.object(dev, "_io") as io:
+            for invalid in ([], launches * 86, [launches[0], (*launches[1][:2], 1)]):
+                with self.assertRaises(ValueError):
+                    dev.Device.submit_many(device, invalid)
+            io.assert_not_called()
+
+    def test_group_early_failure(self):
+        device = SimpleNamespace(ipu=7, lock=Lock())
+        code = SimpleNamespace(device=device, ipu=4096, size=128)
+        with patch.object(
+            dev, "_io", side_effect=[bytes(4), None, OSError("launch failed"), None]
+        ) as io:
+            with self.assertRaisesRegex(OSError, "launch failed"):
+                dev.Device.submit_many(device, [(code, bytes(368), 2)] * 3)
+        self.assertEqual(
+            [call.args[1] for call in io.call_args_list],
+            [dev._CREATE, dev._LAUNCH, dev._LAUNCH, dev._DESTROY],
+        )
+
     def test_release_on_launch_failure(self):
         device = SimpleNamespace(ipu=7, lock=Lock())
         code = SimpleNamespace(device=device, ipu=1000, size=4096)

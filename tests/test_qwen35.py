@@ -20,10 +20,12 @@ from conversion.qwen35 import (
 )
 from conversion.verify_qwen35 import compare
 from conversion import qwen35_te as te
+from conversion.block import launch_groups
 from conversion.profile_qwen35 import group
 
 BASE = Path(__file__).resolve().parents[1] / "conversion/baselines/m61"
 TE_BASE = BASE.parent / "m62"
+FUSED_BASE = BASE.parent / "m63"
 
 
 def synthetic():
@@ -59,6 +61,82 @@ class TensorEngine(unittest.TestCase):
             (root / "config.json").write_text(json.dumps(dict(text_config=cfg)))
             (root / "model.safetensors").touch()
             cls.programs = compile_text(root, te=True)
+            cls.fused = compile_text(root, te=True, fused=True)
+
+    def test_fused_graph(self):
+        p = self.fused[0]
+        self.assertEqual(len(p.steps), 1152)
+        self.assertEqual(p.plan["cache"], self.programs[0].plan["cache"])
+        self.assertEqual(
+            p.plan["constant_bytes"], self.programs[0].plan["constant_bytes"]
+        )
+        self.assertEqual(p.plan["arena_bytes"], 102846464)
+        products = [s for s in p.steps if ".te" in s.outputs[0]]
+        self.assertEqual(len(products), 458)
+        self.assertEqual(len({s.inputs[0] for s in products}), 193)
+        self.assertIn("layers.0.conv_silu", p.plan["allocation"])
+        self.assertNotIn("layers.0.activated", p.plan["allocation"])
+        with patch("conversion.compile_graph.rt.Option"):
+            model = TextModel(self.fused)
+            with self.assertRaises(ValueError):
+                TextModel(self.fused, group_size=65)
+        self.assertEqual(model.tail, 143)
+        pipe = Mock()
+        model.session.pipelines[0] = pipe
+        model.forward(760, logits=False)
+        self.assertEqual(pipe.run.call_args.kwargs, dict(skip_tail=143, group_size=8))
+
+    def test_launch_groups(self):
+        mods = [Mock(cores=n, generated_te=False) for n in [1, 2, 2, 2, 1, 1]]
+        groups = list(launch_groups(mods, 2))
+        self.assertEqual([len(g) for g in groups], [1, 2, 1, 2])
+        self.assertEqual(sum(groups, []), mods)
+        mods[2].generated_te = True
+        self.assertEqual([len(g) for g in launch_groups(mods, 8)], [1, 1, 1, 1, 2])
+        for bad in (-1, True, 0, 9, 32):
+            with self.assertRaises(ValueError):
+                list(launch_groups(mods, bad))
+
+    def test_fused_card_evidence(self):
+        def read(base, name):
+            return [
+                json.loads(x)
+                for x in (base / (name + ".jsonl")).read_text().splitlines()
+            ]
+
+        before = read(TE_BASE, "sathex")
+        now = read(FUSED_BASE, "sathex")
+        self.assertEqual([r["device"] for r in now], [0, 1])
+        known = {tuple(s["ids"]): s for s in before[0]["samples"]}
+        (extra,) = read(FUSED_BASE, "repeat")
+        self.assertEqual(len(extra["samples"]), 6)
+        for row in now + [extra]:
+            self.assertEqual(row["free_before"], row["free_after"])
+            self.assertEqual(
+                (row["group_size"], row["groups"], row["prefix_groups"]), (8, 400, 368)
+            )
+            for k in ("steps", "arena_bytes", "cache_bytes", "constant_bytes"):
+                self.assertEqual(row[k], self.fused[0].plan[k])
+            for sample in row["samples"]:
+                ref = known[tuple(sample["ids"])]
+                for a, b in zip(sample["results"], ref["results"], strict=True):
+                    for k in ("token", "expected", "rmse", "peak", "cosine"):
+                        self.assertEqual(a[k], b[k])
+        for a, b in zip(before, now, strict=True):
+            self.assertEqual(
+                [s["ids"] for s in a["samples"]], [s["ids"] for s in b["samples"]]
+            )
+        comparison = read(FUSED_BASE, "comparison")
+        self.assertEqual(
+            [(x["steps"], x["groups"]) for x in comparison],
+            [(1541, 1541), (1541, 1004), (1152, 1152), (1152, 400)],
+        )
+        for row in comparison:
+            self.assertEqual(row["logits"], comparison[0]["logits"])
+            self.assertEqual(set(row["state"]), {"history", "state", "keys", "values"})
+            self.assertEqual(row["state"], comparison[0]["state"])
+            self.assertEqual(row["te"], 458)
+            self.assertEqual(len(row["seconds"]), 5)
 
     def test_packed_weights(self):
         v = np.random.default_rng(62).normal(size=(32, 512)).astype(np.float32)

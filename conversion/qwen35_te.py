@@ -112,6 +112,19 @@ def pack(k, start):
     return parallel(c, "qwen35_te_pack")
 
 
+def _partial(c, ptr):
+    c.add(20, 0, ptr)
+    for j in range(1, 5):
+        _float(c, 20, j)
+        c.r("add", 20, 20, 22)
+    c.fp("mul", 4, 4, 6)
+    c.fp("add", 4, 4, 3)
+    c.fp("add", 4, 4, 2)
+    c.fp("mul", 4, 4, 6)
+    c.fp("add", 4, 4, 1)
+    c.add(ptr, 2)
+
+
 @lru_cache(None)
 def reduce_tile(n, count):
     if not 0 < n <= N or n % 32 or not 1 <= count <= 4:
@@ -127,17 +140,8 @@ def reduce_tile(n, count):
     with c.loop(6, n // 32):
         c.const(0, 0)
         for i in range(count):
-            c.add(20, 0, 10 + i)
-            for j in range(1, 5):
-                _float(c, 20, j)
-                c.r("add", 20, 20, 22)
-            c.fp("mul", 4, 4, 6)
-            c.fp("add", 4, 4, 3)
-            c.fp("add", 4, 4, 2)
-            c.fp("mul", 4, 4, 6)
-            c.fp("add", 4, 4, 1)
+            _partial(c, 10 + i)
             c.fp("add", 0, 0, 4)
-            c.add(10 + i, 2)
         c.store(0, 10 + count)
         c.add(10 + count, 4)
     return parallel(c, "qwen35_te_reduce")
@@ -170,13 +174,19 @@ def matmul(n):
     return build_shape(ROWS, N, n)
 
 
-def project(emit, weight, src, w, dst):
+def project(emit, weight, src, w, dst, *, shared=None):
     """Split K into 1024 values and N into 2048 outputs per physical product."""
     n, k = w.shape
     if k not in (1024, 2048, 3584) or n % 32 or n <= 0:
         raise ValueError("Unexpected projection shape")
-    tiles = [emit(pack(k, s), (src,), f"{dst}.a{s}") for s in range(0, k, WIDTH)]
+    if shared is not None and (src, k) in shared:
+        tiles = shared[src, k]
+    else:
+        tiles = [emit(pack(k, s), (src,), f"{dst}.a{s}") for s in range(0, k, WIDTH)]
+        if shared is not None:
+            shared[src, k] = tiles
     parts = []
+    pending = []
     for r in range(0, n, N):
         m = min(N, n - r)
         partial = []
@@ -185,6 +195,15 @@ def project(emit, weight, src, w, dst):
             key = f"{dst}.b{r}_{s}"
             b = weight(key, split_weights(w[r : r + m, s : s + WIDTH]))
             partial.append(emit(matmul(m), (a, b), f"{dst}.te{r}_{s}"))
+        if shared is not None and n > N and len(tiles) == 1:
+            pending.append((partial[0], m))
+            if len(pending) < 8 and r + m < n:
+                continue
+            args, sizes = zip(*pending)
+            name = dst if n <= 8 * N else f"{dst}.y{r}"
+            parts.append((emit(reduce_join(sizes), args, name), sum(sizes)))
+            pending.clear()
+            continue
         name = dst if n <= N else f"{dst}.y{r}"
         parts.append((emit(reduce_tile(m, len(tiles)), partial, name), m))
     level = 0
@@ -201,3 +220,28 @@ def project(emit, weight, src, w, dst):
         parts = new
         level += 1
     return dst
+
+
+@lru_cache(None)
+def reduce_join(sizes):
+    """Reduce up to eight adjacent products directly into the final FP32 rows."""
+    if not 1 <= len(sizes) <= 8 or any(not 0 < n <= N or n % 32 for n in sizes):
+        raise ValueError("Invalid TE reduction sizes")
+    c = Kernel(
+        [_matrix(f"y{i}", N, (ROWS, n)) for i, n in enumerate(sizes)],
+        [tensor("out", (1, sum(sizes)))],
+    )
+    c.const(6, 1 / 64)
+    c.li(22, 2 * N)
+    out = 10 + len(sizes)
+    for i, n in enumerate(sizes):
+        partition(c, 10 + i, n // 32 * 2)
+        c.add(19, 0, out)
+        partition(c, 19, n // 32 * 4)
+        with c.loop(6, n // 32):
+            _partial(c, 10 + i)
+            c.store(4, 19)
+            c.add(19, 4)
+        c.li(7, n * 4)
+        c.r("add", out, out, 7)
+    return parallel(c, "qwen35_te_reduce_join")

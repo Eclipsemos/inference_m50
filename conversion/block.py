@@ -214,21 +214,45 @@ class Pipeline:
                     state[name].set_zero()
             self.modules.append(mod)
 
-    def run(self, feeds, *, skip_tail=0):
+    def run(self, feeds, *, skip_tail=0, group_size=1):
         if type(skip_tail) is not int or not 0 <= skip_tail < len(self.modules):
             raise ValueError("Invalid execution prefix")
+        if type(group_size) is not int or not 1 <= group_size <= rt.MAX_GROUP_SIZE:
+            raise ValueError("Invalid launch group size")
         if set(feeds) != set(self.feeds):
             raise ValueError("Missing or extra graph inputs")
         for name, (mod, arg) in self.feeds.items():
             mod.set_input(arg, feeds[name])
-        for mod in self.modules[: len(self.modules) - skip_tail]:
-            mod.run(sync=True)
+        active = self.modules[: len(self.modules) - skip_tail]
+        if group_size == 1:
+            for mod in active:
+                mod.run(sync=True)
+        else:
+            for group in launch_groups(active, group_size):
+                rt.run_group(group)
 
     def read(self, name):
         value = self.values[name]
         data = value.info.host()
         value.buffer().copy_to_host(data.base)
         return data
+
+
+def launch_groups(modules, limit):
+    """Keep core count and execution engine constant within a bounded group."""
+    if type(limit) is not int or not 1 <= limit <= rt.MAX_GROUP_SIZE:
+        raise ValueError("Invalid launch group size")
+    start = 0
+    while start < len(modules):
+        end = start + 1
+        while (
+            end < min(start + limit, len(modules))
+            and modules[end].cores == modules[start].cores
+            and modules[end].generated_te == modules[start].generated_te
+        ):
+            end += 1
+        yield modules[start:end]
+        start = end
 
 
 class DecoderBlock:
