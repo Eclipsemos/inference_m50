@@ -54,7 +54,7 @@ def _float(c, ptr, f):
 
 
 @lru_cache(None, typed=True)
-def pack(k, start, *, row=0):
+def pack(k, start, *, row=0, rendezvous=True):
     """Overwrite four rows in an otherwise zero tile. Two harts share each scale."""
     width = min(WIDTH, k - start)
     if start % WIDTH or start < 0 or width not in (512, 1024):
@@ -119,7 +119,7 @@ def pack(k, start, *, row=0):
             _half(c, src, ptr)
             c.add(ptr, 2)
         c.add(10, 4)
-    return parallel(c, "qwen35_te_pack")
+    return parallel(c, "qwen35_te_pack", rendezvous=rendezvous)
 
 
 def _partial(c, ptr):
@@ -136,7 +136,7 @@ def _partial(c, ptr):
 
 
 @lru_cache(None, typed=True)
-def reduce_tile(n, count, *, row=0):
+def reduce_tile(n, count, *, row=0, rendezvous=True):
     if not 0 < n <= N or n % 32 or not 1 <= count <= 4:
         raise ValueError("Invalid TE reduction")
     c = Kernel(
@@ -155,7 +155,7 @@ def reduce_tile(n, count, *, row=0):
             c.fp("add", 0, 0, 4)
         c.store(0, 10 + count)
         c.add(10 + count, 4)
-    return parallel(c, "qwen35_te_reduce")
+    return parallel(c, "qwen35_te_reduce", rendezvous=rendezvous)
 
 
 @lru_cache(None)
@@ -234,7 +234,7 @@ def project(emit, weight, src, w, dst, *, shared=None):
 
 
 @lru_cache(None, typed=True)
-def reduce_join(sizes, *, row=0):
+def reduce_join(sizes, *, row=0, rendezvous=True):
     """Reduce up to eight adjacent products directly into the final FP32 rows."""
     if not 1 <= len(sizes) <= 8 or any(not 0 < n <= N or n % 32 for n in sizes):
         raise ValueError("Invalid TE reduction sizes")
@@ -256,4 +256,4 @@ def reduce_join(sizes, *, row=0):
             c.add(19, 4)
         c.li(7, n * 4)
         c.r("add", out, out, 7)
-    return parallel(c, "qwen35_te_reduce_join")
+    return parallel(c, "qwen35_te_reduce_join", rendezvous=rendezvous)

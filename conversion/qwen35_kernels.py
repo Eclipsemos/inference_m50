@@ -9,12 +9,16 @@ from inference.xh2_te import _sync, _barrier
 from inference.xh2_vector import _branch
 
 
-def parallel(c, name):
+def parallel(c, name, *, rendezvous=True):
     """Each of the 32 XH2 harts owns a disjoint output partition."""
     # Wait for every writer before publishing the output to another launch.
     c.i("csrrs", 5, 0, 0xCF2)
     c.i("andi", 5, 5, 31)
     words = c.words
+    # Rendezvous before any lane can signal completion. The legacy layout
+    # is only regenerated for identifying pre-M6.8 projection kernels.
+    if rendezvous:
+        words.extend(_issue(_barrier(), {}))
     start = len(words)
     for h in range(32):
         c.li(6, h)

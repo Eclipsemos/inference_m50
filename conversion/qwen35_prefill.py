@@ -27,24 +27,22 @@ def expand(steps):
             products.add(dst)
             yield s, None, _product(n)
             continue
-        for i in range(CHUNK):
-            data = s.data
-            if outs[0][0] == "te_padded":
-                k = ins[0][1].shape[-1]
-                start = int(dst.rsplit(".a", 1)[1])
-                data = pack(k, start, row=i)
-            elif products.intersection(s.inputs):
-                if not products.issuperset(s.inputs):
-                    raise ValueError("Unexpected projection consumers")
-                sizes = tuple(t.shape[-1] for _, t in ins)
-                data = (
-                    reduce_join(sizes, row=i)
-                    if len(sizes) > 1 and sum(sizes) == outs[0][1].shape[-1]
-                    else reduce_tile(sizes[0], len(sizes), row=i)
-                )
-            if i == 0 and data != s.data:
+        builder = None
+        if outs[0][0] == "te_padded":
+            builder, args = pack, (ins[0][1].shape[-1], int(dst.rsplit(".a", 1)[1]))
+        elif products.intersection(s.inputs):
+            if not products.issuperset(s.inputs):
+                raise ValueError("Unexpected projection consumers")
+            sizes = tuple(t.shape[-1] for _, t in ins)
+            if len(sizes) > 1 and sum(sizes) == outs[0][1].shape[-1]:
+                builder, args = reduce_join, (sizes,)
+            else:
+                builder, args = reduce_tile, (sizes[0], len(sizes))
+        if builder and s.data != builder(*args):
+            if s.data != builder(*args, rendezvous=False):
                 raise ValueError("Unrecognized split projection")
-            yield s, i, data
+        for i in range(CHUNK):
+            yield s, i, builder(*args, row=i) if builder else s.data
     if len(products) != 336:
         raise ValueError("Unexpected prefill product count")
 

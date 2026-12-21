@@ -47,3 +47,21 @@ OPENBLAS_NUM_THREADS=1 python3 -m conversion.verify_prefix narrow.xh2 english.np
 ```
 
 [两张卡各自完成的验证](baselines/m67/sathex.jsonl)覆盖首次、重复、延长、无关输入和淘汰后重算。重复请求复用 4 个位置，首 token 从 3.99 和 4.18 秒降至 1.06 和 1.24 秒。重复和延长请求的对应词表分数及最终四类状态摘要与重算逐字节一致。测量含快照传输，不含额外的校验读回。此前两卡在分组上限 4 时均出现驱动超时，改回默认上限 8 后卡 1 也有一次超时。表中只记录完成校验的轮次，不能用来估算稳定性。
+
+## M6.8 独立 HTTP 服务
+
+[本地服务](serve_qwen35.py)使用自研编译产物、XH2 用户态运行时、M50 内核驱动和原始 tokenizer.json。运行环境为 Linux AArch64、Python 3.10、NumPy 和 tokenizers 0.22.2。仅绑定回环地址，使用可信模型文件。与 8081 原有服务分开运行。重新编译可在并行标量内核发送完成事件前增加一次同步。预填充也能识别旧版投影内核，旧包的逐 token 内核仍保留旧代码。
+
+```bash
+python3 -m conversion.qwen35 compile "$MODEL" --narrow -o guarded.xh2
+python3 -m conversion.serve_qwen35 guarded.xh2 "$MODEL/tokenizer.json" --devices 0 --port 18068
+```
+
+```bash
+curl -s http://127.0.0.1:18068/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3.5-0.8b-xh2","messages":[{"role":"user","content":"中国的首都是哪里？只回答城市名。"}],"max_tokens":3}'
+```
+
+支持 `/health`、`/v1/models`、`/v1/completions` 的字符串 prompt 和 `/v1/chat/completions` 的单轮用户文本。限定贪心、非流式、单条结果，默认最多生成 16 token，验证包上下文容量为 256。响应的 xh2 字段包含卡号、缓存命中长度、生成 ID 和引擎耗时。每张卡独占执行一次请求，优先分配已保存最长前缀的空闲卡。无空闲卡返回 503。计算异常返回 500 并停用对应卡，需要检查驱动状态后重启该服务。缓存限单机可信环境使用，可用 `--entries 0` 关闭。
+
+早期卡 0 的对话请求出现驱动超时并返回 500。增加同步并重新编译后，[逐卡 HTTP 验证](baselines/m68/sathex.jsonl)均通过，英文续写和两次中文问答的输出 ID 均与 CPU 样本一致。中文首 token 从 16.65 和 16.91 秒降至重复请求的 1.44 和 1.46 秒。服务用时不含装载、HTTP 处理和分词。验证命令为 `python3 -m conversion.verify_service guarded.xh2 tokenizer.json --device 0 -o service0.json`，另一张卡改用 1 和独立输出文件。临时端口在测试结束时关闭。

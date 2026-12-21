@@ -110,6 +110,14 @@ class TensorEngine(unittest.TestCase):
         for step, i, data in calls:
             if i == 0:
                 self.assertEqual(data, step.data)
+        old = list(steps)
+        index = next(i for i, s in enumerate(old) if s.outputs[0].endswith(".a0"))
+        step = old[index]
+        from conversion.block import Step
+
+        old[index] = Step(te.pack(1024, 0, rendezvous=False), step.inputs, step.outputs)
+        self.assertNotEqual(old[index].data, step.data)
+        self.assertEqual([d for _, _, d in expand(old)], [d for _, _, d in calls])
         with self.assertRaises(ValueError):
             list(expand(self.fused[0].steps))
         for i in (True, -1, 4):
