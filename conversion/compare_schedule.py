@@ -1,0 +1,134 @@
+"""Alternating, same-device, byte-exact comparison of two compiled Qwen schedules."""
+
+from argparse import ArgumentParser
+from hashlib import sha256
+import json
+from pathlib import Path
+from time import perf_counter
+import numpy as np
+
+from inference import xh2_runtime as rt
+from .block import launch_groups
+from .qwen35 import TextModel, parallel_attention, load, TABLE
+from .qwen35_schedule import schedule
+from .verify_fused import state_digests
+from .verify_qwen35 import compare
+from .compare_m50 import PROMPTS
+
+
+def sample(model, ids, n):
+    model.reset()
+    token = ids[-1]
+    times = []
+    tokens = []
+    scores = sha256()
+    start = perf_counter()
+    model.prefill(ids[:-1])
+    for _ in range(n):
+        y = model.forward(token)
+        if not np.isfinite(y).all():
+            raise ValueError("Non-finite logits")
+        token = int(y.argmax())
+        times.append(perf_counter() - start)
+        scores.update(y.tobytes())
+        tokens.append(token)
+        start = perf_counter()
+    return dict(
+        ids=ids,
+        tokens=tokens,
+        seconds=times,
+        logits=scores.hexdigest(),
+        state=state_digests(model),
+    )
+
+
+def run(paths, device, chunk, rounds, n, refs=()):
+    if n < 2 or rounds < 2:
+        raise ValueError("Expected at least two tokens and rounds")
+    models = []
+    specs = []
+    for path in paths:
+        before = rt.free_bytes(device)
+        programs = (
+            schedule(models[0].session.variants)
+            if path is None
+            else parallel_attention(load(path))
+        )
+        p = programs[0]
+        model = TextModel(programs, device, chunk_size=chunk)
+        model.bind()
+        models.append(model)
+        groups = list(
+            launch_groups(model.session.pipelines[0].modules, model.group_size)
+        )
+        specs.append(
+            dict(
+                name=path.name if path else "scheduled-in-memory",
+                groups=len(groups),
+                steps=p.plan["steps"],
+                width=p.constants[TABLE].shape[1],
+                constant_bytes=p.plan["constant_bytes"],
+                arena_bytes=p.plan["arena_bytes"],
+                resident=before - rt.free_bytes(device),
+            )
+        )
+    if (
+        specs[0]["width"] != specs[1]["width"]
+        or models[0].capacity != models[1].capacity
+    ):
+        raise ValueError("Mismatched models")
+    for model in models:
+        sample(model, PROMPTS[0], 2)
+    pairs = []
+    for r in range(rounds):
+        for j, ids in enumerate(PROMPTS):
+            first = (r + j) % 2
+            values = [None, None]
+            for i in (first, 1 - first):
+                values[i] = sample(models[i], ids, n)
+            for key in ("tokens", "logits", "state"):
+                if values[0][key] != values[1][key]:
+                    raise ValueError(f"Different {key} at round {r}, prompt {j}")
+            pairs.append(dict(first=first, original=values[0], scheduled=values[1]))
+    return dict(
+        device=device,
+        chunk=chunk,
+        rounds=rounds,
+        n=n,
+        specs=specs,
+        pairs=pairs,
+        reference=[compare(models[1], ref) for ref in refs],
+    )
+
+
+if __name__ == "__main__":
+    p = ArgumentParser(description=__doc__)
+    p.add_argument("baseline", type=Path)
+    p.add_argument(
+        "candidate",
+        type=Path,
+        nargs="?",
+        help="Omit to schedule the same weights in memory",
+    )
+    p.add_argument("--device", type=int, default=0)
+    p.add_argument("--chunk", type=int, default=4)
+    p.add_argument("--rounds", type=int, default=2)
+    p.add_argument("--tokens", type=int, default=6)
+    p.add_argument("--refs", type=Path, nargs="+", default=[])
+    p.add_argument("-o", type=Path, required=True)
+    args = p.parse_args()
+    before = rt.free_bytes(args.device)
+    row = run(
+        [args.baseline, args.candidate],
+        args.device,
+        args.chunk,
+        args.rounds,
+        args.tokens,
+        args.refs,
+    )
+    after = rt.free_bytes(args.device)
+    if before != after:
+        raise ValueError("Device memory changed")
+    row.update(free_before=before, free_after=after)
+    with args.o.open("x") as f:
+        print(json.dumps(row), file=f)
