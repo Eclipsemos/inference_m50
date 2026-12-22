@@ -30,6 +30,6 @@
 | 单卡测到了多少 TOPS | [稀疏卷积口径](reports/hardware/compute.md)与[双卡分别实测](reports/qwen35/m7.md#m71-硬件基准) |
 | Intel 和 Astra 的差异来自哪里 | [权重对照](reports/moe/astra.md)和[引擎优化](reports/moe/decoding.md) |
 | 自研运行时与官方服务差多少 | [同包对照](benchmarks.md#同一份后摩-gguf) |
-| M9 加速了哪部分 | [权重预布局与整模对照](reports/qwen35/m9.md) |
+| M10 加速了哪部分 | [写回、分块与前馈融合](reports/qwen35/m10.md) · [M9 基线](reports/qwen35/m9.md) |
 
 报告按实验时的硬件、代码和配置记录。复现现行流程请优先使用上面的操作指南。需要阶段编号或原始数据时，查看[实验索引](reports/README.md)和[数据目录](../conversion/baselines/README.md)。

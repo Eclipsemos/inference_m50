@@ -49,6 +49,6 @@ python -m inference.hmm example.hmm
 
 ## 当前进展
 
-独立编译器已在 Qwen3.5-0.8B 和 2B 文本模型上验证权重预布局。与同卡重测的上一版独立编译包相比，短文本解码分别提高 **12.0% 和 13.8%**，绑定显存减少约 **42%**。详见 [M9 实测与复现](docs/reports/qwen35/m9.md) 和 [同一 GGUF 的运行时对照](docs/benchmarks.md#同一份后摩-gguf)。
+M10 缩小矩阵写回范围，按列分块，并融合前馈层的投影归并与激活。与同轮重测的 M9 独立编译包相比，Qwen3.5-0.8B 和 2B 的短文本解码分别提高 **19.4% 和 28.0%**，绑定显存分别减少 **17.6% 和 4.4%**。详见 [M10 实测与复现](docs/reports/qwen35/m10.md) 和 [同一 GGUF 的运行时对照](docs/benchmarks.md#同一份后摩-gguf)。
 
 研究后摩生态可从[源码与二进制边界](docs/reports/runtime/openness.md)、[Astra 与 Intel 量化对照](docs/reports/moe/astra.md)和[完整实验索引](docs/reports/README.md)开始。

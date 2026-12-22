@@ -14,6 +14,7 @@
 | [m71](m71) 至 [m79](m79) | 硬件与端到端对照 | [M7](../../docs/reports/qwen35/m7.md) |
 | [m81](m81) 至 [m84](m84) | 低位宽、调度、配对基准 | [M8](../../docs/reports/qwen35/m8.md) |
 | [m91](m91) 至 [m94](m94) | 小行数调度、编码、权重预排和整模验证 | [M9](../../docs/reports/qwen35/m9.md) |
+| [m101](m101) 至 [m104](m104) | 写回、列分块、前馈融合和整模对照 | [M10](../../docs/reports/qwen35/m10.md) |
 
 ## 读一份配对记录
 
@@ -29,4 +30,4 @@ for spec, key in zip(record["specs"], ("original", "scheduled"), strict=True):
     print(spec["name"], round(len(times) / sum(times), 3), "token/s")
 ```
 
-`original` 对应 M8.3，`scheduled` 对应 M9。`seconds[0]` 包含预填充和首个输出。`resident` 是绑定占用的字节数。`logits` 与 `state` 存摘要，`reference` 保存逐步 CPU 对照结果。完整验证逻辑见 [compare_schedule.py](../compare_schedule.py) 和[回归测试](../../tests/test_qwen35_prepack.py)。
+`original` 对应 M8.3，`scheduled` 对应 M9。读取 `m104` 数据时，两者分别对应 M9 和 M10。`seconds[0]` 包含预填充和首个输出。`resident` 是绑定占用的字节数。`logits` 与 `state` 存摘要，`reference` 保存逐步 CPU 对照结果。完整验证逻辑见 [compare_schedule.py](../compare_schedule.py) 和[回归测试](../../tests/test_qwen35_prepack.py)。

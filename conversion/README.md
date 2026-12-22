@@ -21,7 +21,7 @@
 |---|---|
 | 算子生成与权重布局 | [标量内核](xh2_scalar.py)、[量化线性层](quant_linear.py)、[G32E8 编码](g32e8.py)、[预排权重](prepack_te.py) |
 | 计算图与内存 | [图规划](graph.py)、[打包与会话](compile_graph.py)、[解码层](block.py) |
-| Qwen3.5 推理 | [编译与生成](qwen35.py)、[矩阵投影](qwen35_te.py)、[调度](qwen35_schedule.py)、[预布局](qwen35_prepack.py)、[预填充](qwen35_prefill.py)、[缓存](qwen35_cache.py) |
+| Qwen3.5 推理 | [编译与生成](qwen35.py)、[矩阵投影](qwen35_te.py)、[调度](qwen35_schedule.py)、[预布局](qwen35_prepack.py)、[分块](qwen35_tiles.py)、[融合激活](qwen35_swiglu.py)、[预填充](qwen35_prefill.py)、[缓存](qwen35_cache.py) |
 | 精度与性能 | [CPU 参考](qwen35_reference.py)、[卡上验证](verify_qwen35.py)、[同卡对照](compare_schedule.py)、[原始数据](baselines/README.md) |
 | MoE 与独立量化 | [AutoRound](autoround.py)、[单层](moe_block.py)、[Astra](independent/README.md) |
 

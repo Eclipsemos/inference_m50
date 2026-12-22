@@ -54,13 +54,26 @@ def _float(c, ptr, f):
     c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
 
 
+def _rows(name, n, row, chunk):
+    if chunk is None:
+        return _matrix(name, N, (ROWS, n))
+    if (
+        type(chunk) is not int
+        or chunk not in (1, *CHUNKS)
+        or type(row) is not int
+        or not 0 <= row < chunk
+    ):
+        raise ValueError("Invalid physical row extent")
+    return _matrix(name, N, (ROWS * chunk, n), trim_rows=True)
+
+
 @lru_cache(None, typed=True)
-def pack(k, start, *, row=0, rendezvous=True, sparse_write=False):
+def pack(k, start, *, row=0, rendezvous=True, sparse_write=False, chunk=None):
     """Overwrite four rows in an otherwise zero tile. Two harts share each scale."""
     width = min(WIDTH, k - start)
     if start % WIDTH or start < 0 or width not in (512, 1024):
         raise ValueError("Invalid TE activation tile")
-    c = Kernel([tensor("x", (1, k))], [_matrix("te_padded", N, (ROWS, N))])
+    c = Kernel([tensor("x", (1, k))], [_rows("te_padded", N, row, chunk)])
     _offset(c, 11, row)
     c.li(6, 4 * start)
     c.r("add", 10, 10, 6)
@@ -148,10 +161,10 @@ def _partial(c, ptr):
 
 
 @lru_cache(None, typed=True)
-def reduce_tile(n, count, *, row=0, rendezvous=True, residual=False):
+def reduce_tile(n, count, *, row=0, rendezvous=True, residual=False, chunk=None):
     if not 0 < n <= N or n % 32 or count not in (1, 2, 3, 4, 6):
         raise ValueError("Invalid TE reduction")
-    inputs = [_matrix(f"y{i}", N, (ROWS, n)) for i in range(count)]
+    inputs = [_rows(f"y{i}", n, row, chunk) for i in range(count)]
     if residual:
         inputs.append(tensor("residual", (1, n)))
     out = 10 + len(inputs)
@@ -254,12 +267,12 @@ def project(emit, weight, src, w, dst, *, shared=None):
 
 
 @lru_cache(None, typed=True)
-def reduce_join(sizes, *, row=0, rendezvous=True):
+def reduce_join(sizes, *, row=0, rendezvous=True, chunk=None):
     """Reduce up to eight adjacent products directly into the final FP32 rows."""
     if not 1 <= len(sizes) <= 8 or any(not 0 < n <= N or n % 32 for n in sizes):
         raise ValueError("Invalid TE reduction sizes")
     c = Kernel(
-        [_matrix(f"y{i}", N, (ROWS, n)) for i, n in enumerate(sizes)],
+        [_rows(f"y{i}", n, row, chunk) for i, n in enumerate(sizes)],
         [tensor("out", (1, sum(sizes)))],
     )
     c.const(6, 1 / 64)

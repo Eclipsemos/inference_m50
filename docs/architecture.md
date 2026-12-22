@@ -36,7 +36,7 @@ flowchart TD
 | 读取 | [read_weights / compile_text](../conversion/qwen35.py) | 文本塔结构、权重维度和词表 |
 | 生成 | [控制核](../conversion/xh2_scalar.py)、[投影](../conversion/qwen35_te.py)、[张量指令](../inference/xh2_te.py)、[代码生成](../inference/xh2_te_codegen.py) | 张量形状、物理步长、核间同步和缓冲区大小 |
 | 规划 | [plan](../conversion/graph.py)、[schedule](../conversion/qwen35_schedule.py) | 输入输出类型、常量、状态和临时缓冲区生命周期 |
-| 权重预布局 | [prepack](../conversion/qwen35_prepack.py)、[G32E8](../conversion/g32e8.py) | 主机编码必须与设备转换一致，解码与预填充共用权重 |
+| 权重预布局 | [prepack](../conversion/qwen35_prepack.py)、[G32E8](../conversion/g32e8.py)、[列分块与前馈融合](../conversion/qwen35_tiles.py) | 主机编码必须与设备转换一致，解码与预填充共用权重 |
 | 保存和加载 | [save / load / Session](../conversion/compile_graph.py) | 包含图清单、HMM 和常量。加载时核对摘要和分配计划 |
 | 生成 | [TextModel](../conversion/qwen35.py)、[Prefill](../conversion/qwen35_prefill.py)、[PrefixCache](../conversion/qwen35_cache.py) | 多位置共享乘法，状态按位置更新，前缀按设备隔离 |
 

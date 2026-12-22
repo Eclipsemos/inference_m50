@@ -8,6 +8,8 @@ from . import compact_te
 from .build_te import build_shape
 from .graph import _layout
 from .qwen35_prepack import product as prepacked_product
+from .qwen35_tiles import product as direct_product
+from .qwen35_swiglu import swiglu
 from .qwen35_te import CHUNK, CHUNKS, ROWS, N, pack, matmul, reduce_join, reduce_tile
 
 
@@ -38,6 +40,8 @@ def expand(steps, chunk=CHUNK):
                 data = _product(n, chunk)
             elif s.data == prepacked_product(n):
                 data = prepacked_product(n, chunk)
+            elif s.data == direct_product(n):
+                data = direct_product(n, chunk)
             else:
                 raise ValueError("Prefill requires the M6.5 narrow program")
             products.add(dst)
@@ -59,8 +63,15 @@ def expand(steps, chunk=CHUNK):
             options["residual"] = residual
         elif outs[0][0] == "te_padded":
             builder, args = pack, (ins[0][1].shape[-1], int(dst.rsplit(".a", 1)[1]))
-            if s.data == pack(*args, sparse_write=True):
+            if outs[0][1].size == ROWS * N * 2:
+                options["chunk"] = 1
+            if s.data == pack(*args, sparse_write=True, **options):
                 options["sparse_write"] = True
+        elif dst.endswith(".ff") and products.intersection(s.inputs):
+            if not products.issuperset(s.inputs):
+                raise ValueError("Mixed fused gate inputs")
+            builder, args = swiglu, (outs[0][1].shape[-1],)
+            options["chunk"] = 1
         elif products.intersection(s.inputs):
             args = s.inputs
             if ins[-1][0] == "residual":
@@ -70,15 +81,21 @@ def expand(steps, chunk=CHUNK):
             if not products.issuperset(args):
                 raise ValueError("Unexpected projection consumers")
             sizes = tuple(t.shape[-1] for _, t in ins)
+            if ins[0][1].size == ROWS * N * 2:
+                options["chunk"] = 1
             if len(sizes) > 1 and sum(sizes) == outs[0][1].shape[-1]:
                 builder, args = reduce_join, (sizes,)
             else:
                 builder, args = reduce_tile, (sizes[0], len(sizes))
         if builder and s.data != builder(*args, **options):
-            if builder in (compact_te.pack, compact_te.reduce) or s.data != builder(
-                *args, rendezvous=False, **options
+            if (
+                "chunk" in options
+                or builder in (compact_te.pack, compact_te.reduce)
+                or s.data != builder(*args, rendezvous=False, **options)
             ):
                 raise ValueError("Unrecognized split projection")
+        if "chunk" in options:
+            options["chunk"] = chunk
         for i in range(chunk):
             yield s, i, builder(*args, row=i, **options) if builder else s.data
     if (len(products), len(compact)) not in ((336, 0), (672, 0), (0, 264), (0, 336)):
@@ -96,6 +113,7 @@ class Prefill:
         pipe = session.pipelines[0]
         lanes, packed, results = {}, {}, {}
         slots = {}
+        wide_results = {}
         self.feeds = {}
         modules = []
         lanes_used = []
@@ -156,6 +174,13 @@ class Prefill:
                     mod.set_dev_output(arg, rt.Tensor(info, slots[slot]))
                 elif mod.generated_te:
                     results[name] = pipe.values[name].buffer()
+                    # A trimmed decoder slot fits one token only. The expanded
+                    # product holds every row until its last lane consumes it.
+                    if results[name].size < info.size:
+                        slot = p.plan["allocation"][name]["slot"]
+                        if slot not in wide_results:
+                            wide_results[slot] = mod.device.allocate(info.size)
+                        results[name] = wide_results[slot]
                     mod.set_dev_output(arg, rt.Tensor(info, results[name]))
                 else:
                     slot = p.plan["allocation"][name]["slot"]

@@ -10,7 +10,7 @@
 
 ```bash
 export MODEL=/path/to/Qwen3.5-0.8B
-export PACKAGE=/path/to/m9-08.xh2
+export PACKAGE=/path/to/m10-08.xh2
 export OPENBLAS_NUM_THREADS=1
 python3 -m conversion.qwen35 run "$PACKAGE" "$MODEL/tokenizer.json" \
   'The capital of France is' --device 0 --count 3 --parallel-attention
@@ -22,18 +22,19 @@ python3 -m conversion.qwen35 run "$PACKAGE" "$MODEL/tokenizer.json" \
 
 准备 Python 3.10 或更高版本和 NumPy。输入目录需要 `config.json`、对应 `tokenizer.json` 和**恰好一份**未分片的 `*.safetensors`。编译器读取 `model.language_model.` 下的文本权重。输入版本和校验值见 [0.8B](../reports/qwen35/text-compiler.md#编译和执行) 与 [2B](../reports/qwen35/m7.md#m78-扩展至-qwen35-2b)。
 
-以下示例复现 M9 的高精度路径。每步写入新文件，保留中间包便于比较。编译主机需有足够空间同时存放原始权重、中间包和最终产物。仅 2B 的两个中间包就约 17.1 GB。分开编译和推理时，只需将最终包及匹配的分词器送到板端。
+以下示例从 M9 的高精度路径升级到 M10。每步写入新文件，保留中间包便于比较。编译主机需有足够空间同时存放原始权重、中间包和最终产物。2B 的窄行图、调度包和 M9 中间包合计约 22 GB。分开编译和推理时，只需将最终包及匹配的分词器送到板端。
 
 ### 0.8B
 
 ```bash
 export MODEL=/path/to/Qwen3.5-0.8B
-export PACKAGE=build/08/m9-08.xh2
+export PACKAGE=build/08/m10-08.xh2
 mkdir -p build/08
 python3 -m conversion.qwen35 compile "$MODEL" --narrow --capacity 256 -o build/08/narrow.xh2
 python3 -m conversion.qwen35 optimize build/08/narrow.xh2 -o build/08/fast.xh2
 python3 -m conversion.qwen35 schedule build/08/fast.xh2 -o build/08/m83.xh2
-python3 -m conversion.qwen35_prepack build/08/m83.xh2 -o "$PACKAGE"
+python3 -m conversion.qwen35_prepack build/08/m83.xh2 -o build/08/m9-08.xh2
+python3 -m conversion.qwen35_tiles build/08/m9-08.xh2 -o "$PACKAGE"
 ```
 
 ### 2B
@@ -42,11 +43,12 @@ python3 -m conversion.qwen35_prepack build/08/m83.xh2 -o "$PACKAGE"
 
 ```bash
 export MODEL=/path/to/Qwen3.5-2B
-export PACKAGE=build/2b/m9-2b.xh2
+export PACKAGE=build/2b/m10-2b.xh2
 mkdir -p build/2b
 python3 -m conversion.qwen35 compile "$MODEL" --narrow --capacity 256 -o build/2b/narrow.xh2
 python3 -m conversion.qwen35 schedule build/2b/narrow.xh2 -o build/2b/m83.xh2
-python3 -m conversion.qwen35_prepack build/2b/m83.xh2 -o "$PACKAGE"
+python3 -m conversion.qwen35_prepack build/2b/m83.xh2 -o build/2b/m9-2b.xh2
+python3 -m conversion.qwen35_tiles build/2b/m9-2b.xh2 -o "$PACKAGE"
 ```
 
 | 步骤 | 改变了什么 |
@@ -55,6 +57,7 @@ python3 -m conversion.qwen35_prepack build/2b/m83.xh2 -o "$PACKAGE"
 | [optimize](../reports/qwen35/m7.md#m75-融合残差与门控) | 合并残差和门控，0.8B 的执行步骤从 1,152 降到 1,098 |
 | [schedule](../../conversion/qwen35_schedule.py) | 对独立投影排序，提前合并词表分片，重新规划临时显存 |
 | [prepack](../../conversion/qwen35_prepack.py) | 把已识别的窄行投影权重离线转换为 G32E8，运行时直接读取 |
+| [tiles](../../conversion/qwen35_tiles.py) | 从 M9 包升级到 M10，裁剪行缓冲、预排片间交换并融合前馈层。已有 M9 包只需执行本步骤 |
 
 `--compact` 是另一组低位宽实验。它与 `--narrow` 互斥，不能沿用上面的预布局流程。请先看[量化误差](../reports/qwen35/m8.md#m82-整模编译与精度筛选)。
 
@@ -75,7 +78,7 @@ curl -fsS http://127.0.0.1:18068/v1/chat/completions \
   -d '{"model":"qwen3.5-0.8b-xh2","messages":[{"role":"user","content":"中国的首都是哪里？只回答城市名。"}],"max_tokens":3}'
 ```
 
-服务绑定回环地址，`/v1/chat/completions` 只接受单条 user 消息，`/v1/completions` 可用 `prompt` 续写。仅支持 `temperature=0`、`n=1`、`stream=false`。总长度受编译时容量限制。早期独立服务的验证范围见[服务报告](../reports/qwen35/serving.md)，M9 整模基准使用进程内调用。
+服务绑定回环地址，`/v1/chat/completions` 只接受单条 user 消息，`/v1/completions` 可用 `prompt` 续写。仅支持 `temperature=0`、`n=1`、`stream=false`。总长度受编译时容量限制。早期独立服务的验证范围见[服务报告](../reports/qwen35/serving.md)，M9 和 M10 整模基准使用进程内调用。
 
 ## 核对输出与耗时
 
@@ -83,7 +86,7 @@ curl -fsS http://127.0.0.1:18068/v1/chat/completions \
 
 ```bash
 OPENBLAS_NUM_THREADS=1 python3 -m conversion.compare_schedule \
-  build/08/m83.xh2 build/08/m9-08.xh2 --device 0 --tokens 6 -o build/08/paired.json
+  build/08/m9-08.xh2 build/08/m10-08.xh2 --device 0 --tokens 6 -o build/08/paired.json
 ```
 
 要独立检查精度，先在具备 PyTorch、Transformers、safetensors 和 tokenizers 的 CPU 环境生成参考，再将 NPZ 放到板端。版本与其他样例见 [CPU 对照步骤](../reports/qwen35/text-compiler.md#复测)。
@@ -93,4 +96,4 @@ python3 -m conversion.qwen35_reference "$MODEL" english.npz --prompt 'The capita
 python3 -m conversion.verify_qwen35 "$PACKAGE" english.npz --device 0 --chunk-size 4 -o checked.json
 ```
 
-常规检查要求每步贪心 token 相同、全词表余弦相似度 ≥ 0.9999、RMSE ≤ 0.03。`--teacher-forcing` 用于分析偏差。完整配对流程、样本及局限见 [M9 报告](../reports/qwen35/m9.md#m94-整模推理)。
+常规检查要求每步贪心 token 相同、全词表余弦相似度 ≥ 0.9999、RMSE ≤ 0.03。`--teacher-forcing` 用于分析偏差。完整配对流程、样本及局限见 [M10 报告](../reports/qwen35/m10.md)。
