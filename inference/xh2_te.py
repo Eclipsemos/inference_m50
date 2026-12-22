@@ -142,24 +142,34 @@ def _compute(half, j, rows=None):
 
 
 def _active(
-    core, tile, rows=None, *, local_rows=False, prepacked=False, trim_rows=False
+    core,
+    tile,
+    rows=None,
+    *,
+    local_rows=False,
+    prepacked=False,
+    trim_rows=False,
+    direct_cols=None,
 ):
     route = (core << 25) + (tile << 23)
     signal = 0x8000000 + route
     if core:
         yield (64, signal + 9)
+    base_core = 0 if direct_cols is not None and direct_cols <= 1024 else core
     for index in (0, 1):
         if index and prepacked:
-            # Each tile receives its own 512 KiB of the native B layout.
+            # With one physical B slab the other core mirrors core 0 into
+            # unused columns. Every tile participates in the same barriers.
+            direct = direct_cols is not None
             yield from _sync(core, tile)
             yield (
                 4,
                 0x7FFFF000000000,
-                0x80000000,
+                0xC0000000 if direct else 0x80000000,
                 0x4000000003007FFF,
-                Address(1, (core * 4 + tile) << 13),
+                Address(1, (base_core * 4 + tile) << 13),
                 (tile << 52) + 0x3F0000100 + (1 << (16 + 2 * tile + core)),
-                0x80000000000562,
+                0xC0000000000562 if direct else 0x80000000000562,
             )
             yield (60, 0x162)
             yield from _sync(core, tile)
@@ -223,18 +233,23 @@ def _active(
                 yield (64, signal + 11)
                 yield (64, route + 10)
             yield (64, route + 9)
-    yield from _exchange(tile)
-    if not local_rows:
-        yield (60, 0xD3)
-    yield (60, 0xD5 + tile)
-    for step in (1, 2, 3):
-        other = (tile - step) % 4
-        yield (60, 0xD5 + other)
-        yield (64, 0x8000000 + (core << 25) + (other << 23) + 0xD9 + tile)
-        yield (60, 0xD9 + (tile + step) % 4)
+    if direct_cols is None:
+        yield from _exchange(tile)
+        if not local_rows:
+            yield (60, 0xD3)
+        yield (60, 0xD5 + tile)
+        for step in (1, 2, 3):
+            other = (tile - step) % 4
+            yield (60, 0xD5 + other)
+            yield (64, 0x8000000 + (core << 25) + (other << 23) + 0xD9 + tile)
+            yield (60, 0xD9 + (tile + step) % 4)
     yield (64, signal + 11 + core)
+    groups = 8
+    if direct_cols is not None:
+        width = min(1024, direct_cols - 1024 * base_core)
+        groups = 2 * ((width + 255) // 256)
     for half in range(2):
-        for j in range(8):
+        for j in range(groups):
             yield from _prepare(core, tile, half, j // 2, j % 2)
             if j:
                 yield (60, 7)
@@ -269,7 +284,14 @@ def _active(
 
 
 def program(
-    hart, n=N, *, rows=None, local_rows=False, prepacked=False, trim_rows=False
+    hart,
+    n=N,
+    *,
+    rows=None,
+    local_rows=False,
+    prepacked=False,
+    trim_rows=False,
+    direct_cols=None,
 ):
     """Emit packets, SYSTEM immediates and shared slab calls in hart order."""
     if type(hart) is not int or not 0 <= hart < 32:
@@ -280,6 +302,15 @@ def program(
         n != N or type(rows) is not int or rows not in (1, 4, 8, 16, 32, 64)
     ):
         raise ValueError("Unsupported small-row tensor schedule")
+    if direct_cols is not None and (
+        not prepacked
+        or not trim_rows
+        or type(direct_cols) is not int
+        or not 1 <= direct_cols <= N
+    ):
+        raise ValueError(
+            "Direct weight layout requires prepacked trimmed rows and 1..2048 columns"
+        )
     if trim_rows and not local_rows:
         raise ValueError("Trimmed rows require a local-row kernel")
     if prepacked and not local_rows:
@@ -302,6 +333,7 @@ def program(
             local_rows=local_rows,
             prepacked=prepacked,
             trim_rows=trim_rows,
+            direct_cols=direct_cols,
         )
     yield (0xF00,)
     yield (0xFF0,)

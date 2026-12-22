@@ -35,7 +35,15 @@ def build(n=N):
 
 
 def build_shape(
-    m, k, n, *, narrow=False, local_rows=False, prepacked=False, trim_rows=False
+    m,
+    k,
+    n,
+    *,
+    narrow=False,
+    local_rows=False,
+    prepacked=False,
+    trim_rows=False,
+    direct=False,
 ):
     """Keep native row pitch. Optionally allocate only the rows touched by DMA."""
     if any(type(d) is not int or not 1 <= d <= LARGE for d in (m, k, n)):
@@ -49,6 +57,7 @@ def build_shape(
         local_rows=local_rows,
         prepacked=prepacked,
         trim_rows=trim_rows,
+        direct_cols=n if direct else None,
     )
     shapes = ((m, k), (k, n), (m, n))
     return package(
@@ -59,7 +68,9 @@ def build_shape(
         else f"m54_te_matmul_{tile}",
         image,
         *(
-            tensor("b", (2, 4, 8, 1024, 64), "int8")
+            tensor("b", ((n + 1023) // 1024, 4, 2048, 4, 64), "int8")
+            if name == "b" and direct
+            else tensor("b", (2, 4, 8, 1024, 64), "int8")
             if name == "b" and prepacked
             else _matrix(name, tile, shape, trim_rows=trim_rows)
             for name, shape in zip("aby", shapes, strict=True)
