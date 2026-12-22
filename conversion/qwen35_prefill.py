@@ -89,6 +89,8 @@ def expand(steps, chunk=CHUNK):
             if not products.issuperset(s.inputs):
                 raise ValueError("Mixed fused gate inputs")
             builder, args = swiglu, (outs[0][1].shape[-1],)
+            if args == (3584,) and s.data == swiglu(3584, wide=True):
+                options["wide"] = True
             options["chunk"] = 1
         elif products.intersection(s.inputs):
             args = s.inputs

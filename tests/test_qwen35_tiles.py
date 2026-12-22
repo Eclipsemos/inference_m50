@@ -47,6 +47,26 @@ class TileTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             upgrade({})
 
+    def test_wide_swiglu(self):
+        with self.assertRaises(ValueError):
+            swiglu(6144, wide=True)
+        self.assertEqual(_layout(swiglu(3584)), _layout(swiglu(3584, wide=True)))
+        prods = [
+            Step(product(n), ("p.a0", f"b{i}"), (f"p.te{i}",))
+            for i, n in enumerate((2048, 1536) * 2)
+        ]
+        gate = Step(
+            swiglu(3584, wide=True), tuple(s.outputs[0] for s in prods), ("p.ff",)
+        )
+        for chunk in CHUNKS:
+            stream = expand([*prods, gate], chunk)
+            for _ in prods:
+                next(stream)
+            for i in range(chunk):
+                self.assertEqual(
+                    next(stream)[2], swiglu(3584, chunk=chunk, row=i, wide=True)
+                )
+
     def test_prefill_extents(self):
         p = Step(pack(1024, 0, sparse_write=True, chunk=1), ("x",), ("p.a0",))
         prods = [

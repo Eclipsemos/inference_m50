@@ -421,6 +421,7 @@ class TextModel:
         burst=True,
         shared_dots=True,
         history_columns=True,
+        wide_swiglu=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -481,7 +482,7 @@ class TextModel:
         if self.wide:
             from .qwen35_wide import upgrade as widen
 
-            programs = widen(programs, wide_pack=wide_pack)
+            programs = widen(programs, wide_pack=wide_pack, wide_swiglu=wide_swiglu)
         self.resident = linked if resident is None else resident
         if self.resident:
             from .qwen35_layout import pin_operands

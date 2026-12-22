@@ -238,11 +238,15 @@ def upgrade_linear(programs):
     }
 
 
-def upgrade(programs, *, wide_pack=True):
+def upgrade(programs, *, wide_pack=True, wide_swiglu=False):
+    from .qwen35_swiglu import swiglu
+
     p = programs[0]
     steps = []
     for s in p.steps:
-        if any(".te" in name for name in s.inputs):
+        if wide_swiglu and s.outputs[0].endswith(".ff") and s.data == swiglu(3584):
+            s = replace(s, data=swiglu(3584, wide=True))
+        elif any(".te" in name for name in s.inputs):
             s = replace(s, data=_rewrite(s.data))
         elif wide_pack and s.outputs and ".a" in s.outputs[0]:
             ins, outs = _layout(s.data)
