@@ -22,9 +22,8 @@ def parallel(c, name, *, rendezvous=True, workspace=0):
     )
 
 
-def finish(c, *, rendezvous=True, resume=False):
+def finish(c, *, rendezvous=True):
     """Synchronize the 32 harts, clobbering x5, x6 and x20."""
-    ends = []
     # Wait for every writer before publishing the output to another launch.
     c.i("csrrs", 5, 0, 0xCF2)
     c.i("andi", 5, 5, 31)
@@ -56,10 +55,6 @@ def finish(c, *, rendezvous=True, resume=False):
         words.extend(
             _issue([(0xFF0,), (57, 0, 0, 0), (0xF20,), (0xFD0,), (0xFC0,)], {})
         )
-        if resume:
-            ends.append(len(words) - 1)
-    for end in ends:
-        words[end] = _jump(4 * (len(words) - end))
 
 
 def partition(c, ptr, stride):

@@ -90,17 +90,18 @@ def validate(device):
     )
 
 
-def compare_rows(device, *, shared=False, columns=False):
+def compare_rows(device, *, shared=False, columns=False, fused=False, cap=64):
     from statistics import median
     from .xh2_link import Linked
 
-    cap = 64
     data = [
-        history(cap, shared=True, columns=i)
-        if columns
-        else history(cap, shared=i)
-        if shared
-        else history(cap, paired=i)
+        history(
+            cap,
+            paired=shared or columns or fused or i,
+            shared=columns or fused or (shared and i),
+            columns=fused or (columns and i),
+            fused=fused and i,
+        )
         for i in (False, True)
     ]
     mods = [rt.load_bytes(d, rt.Option(device)) for d in data]
@@ -133,20 +134,34 @@ def compare_rows(device, *, shared=False, columns=False):
                 x = np.array([i], np.int32)
             for m in mods:
                 m.set_input(name, x)
-        if shared or columns:
+        if shared or columns or fused:
             # Check the first invocation with fresh inputs before linked repeats.
-            for m in mods:
-                rt.run_group([m], prepared=True)
+            for j, m in enumerate(mods):
+                try:
+                    rt.run_group([m], prepared=True)
+                except TimeoutError as e:
+                    raise TimeoutError(
+                        f"First invocation timed out at position {i}, variant {j}"
+                    ) from e
             for name in mods[0].outputs:
                 a, b = [m.get_output(name).numpy() for m in mods]
                 np.testing.assert_array_equal(
                     a.view("u4"), b.view("u4"), err_msg=f"first {i} {name}"
                 )
         times = [[], []]
-        for r in range(6 if i in (0, 1, 2, 3, 4, 6, 8, 16, 32, 63) else 1):
+        for r in range(
+            6
+            if i in (0, 1, 2, 3, 4, 6, 8, 16, 32, 63, 64, 127, 128, 191, 192, 254, 255)
+            else 1
+        ):
             for j in ((r % 2), 1 - r % 2):
                 a = now()
-                seq[j].run()
+                try:
+                    seq[j].run()
+                except TimeoutError as e:
+                    raise TimeoutError(
+                        f"Linked invocation timed out at position {i}, variant {j}, round {r}"
+                    ) from e
                 times[j].append((now() - a) / 6e6)
         for name in mods[0].outputs:
             a, b = [m.get_output(name).numpy() for m in mods]
@@ -169,8 +184,9 @@ def compare_rows(device, *, shared=False, columns=False):
         capacity=cap,
         device=device,
         times=rows,
-        shared_dots=shared or columns,
-        history_columns=columns,
+        shared_dots=shared or columns or fused,
+        history_columns=columns or fused,
+        fused_update=fused,
         bitwise=True,
         guards=True,
     )
@@ -254,15 +270,27 @@ if __name__ == "__main__":
         help="Compare one and two history rows at a time",
     )
     p.add_argument("--shared-dots", action="store_true")
+    p.add_argument("--capacity", type=int, choices=(64, 256), default=64)
+    p.add_argument("--fused-update", action="store_true")
     p.add_argument("--history-columns", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument("--refs", nargs="+", type=Path)
     p.add_argument("-o", type=Path, required=True)
     args = p.parse_args()
-    if (args.shared_dots or args.history_columns) and (
-        args.model or args.paired or (args.history_columns and args.shared_dots)
+    if (
+        sum(
+            (
+                args.shared_dots,
+                args.history_columns,
+                args.fused_update,
+                bool(args.model or args.paired),
+            )
+        )
+        > 1
     ):
         p.error("Choose one standalone kernel comparison")
+    if args.capacity != 64 and not args.fused_update:
+        p.error("Use --fused-update for the 256-position kernel test")
     if bool(args.model) != bool(args.refs):
         p.error("Supply model and CPU references together")
     if args.tokens < 2:
@@ -273,9 +301,16 @@ if __name__ == "__main__":
         if args.model
         else (
             compare_rows(
-                args.device, shared=args.shared_dots, columns=args.history_columns
+                args.device,
+                shared=args.shared_dots,
+                columns=args.history_columns,
+                fused=args.fused_update,
+                cap=args.capacity,
             )
-            if args.paired or args.shared_dots or args.history_columns
+            if args.paired
+            or args.shared_dots
+            or args.history_columns
+            or args.fused_update
             else validate(args.device)
         )
     )

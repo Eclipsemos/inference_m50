@@ -425,6 +425,7 @@ class TextModel:
         wide_norm=True,
         te_controls=False,
         dual=True,
+        fused_update=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -475,6 +476,7 @@ class TextModel:
                 self.capacity,
                 shared=shared_dots,
                 columns=shared_dots and history_columns,
+                fused=shared_dots and history_columns and fused_update,
             )
         self.paired = linked if paired is None else paired
         if self.paired:
