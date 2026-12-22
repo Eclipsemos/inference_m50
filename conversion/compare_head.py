@@ -10,6 +10,7 @@ from inference import xh2_runtime as rt
 from .qwen35 import TextModel, parallel_attention, load
 from .compare_m50 import PROMPTS
 from .verify_greedy import sample
+from .verify_qwen35 import compare
 
 CASES = (
     "Write a Python function that returns",
@@ -23,7 +24,7 @@ CASES = (
 )
 
 
-def check(models, ids, n, *, head_only=True):
+def check(models, ids, n, *, head_only=True, compact=False):
     for m in models:
         m.reset()
         m.prefill(ids[:-1])
@@ -34,7 +35,12 @@ def check(models, ids, n, *, head_only=True):
         if not (np.isfinite(a).all() and np.isfinite(b).all()):
             raise ValueError("Invalid logits")
         if head_only:
-            for region in (slice(0, 131072), slice(245760, None)):
+            regions = (
+                (slice(0, 16384), slice(81920, None))
+                if compact
+                else (slice(0, 131072), slice(245760, None))
+            )
+            for region in regions:
                 np.testing.assert_array_equal(
                     a[region].view("u4"), b[region].view("u4")
                 )
@@ -50,16 +56,18 @@ def check(models, ids, n, *, head_only=True):
     return dict(ids=ids, results=results)
 
 
-def run(paths, tokenizer, device, *, split_rms=False):
+def run(paths, tokenizer, device, *, split_rms=False, compact=False, refs=()):
     from tokenizers import Tokenizer
 
+    if compact and (split_rms or not refs):
+        raise ValueError("Compact comparison requires CPU references and fixed RMSNorm")
     tok = Tokenizer.from_file(str(tokenizer))
     models = []
     specs = []
     if split_rms and paths[0].resolve() != paths[1].resolve():
         raise ValueError("Use the same package twice to compare RMSNorm")
     for path in paths:
-        split = split_rms and bool(models)
+        split = compact or (split_rms and bool(models))
         free = rt.free_bytes(device)
         m = TextModel(
             parallel_attention(load(path)),
@@ -68,6 +76,7 @@ def run(paths, tokenizer, device, *, split_rms=False):
             linked=True,
             history=True,
             split_rms=split,
+            te_controls=compact,
         )
         m.bind()
         m.bind_greedy()
@@ -83,7 +92,12 @@ def run(paths, tokenizer, device, *, split_rms=False):
         )
         sample(m, PROMPTS[0], 2, True)
     pairs = []
-    n = 8
+    n = 32 if compact else 8
+    references = [compare(models[1], path) for path in refs]
+    for row in references:
+        expected = [r["expected"] for r in row["results"]]
+        if sample(models[1], row["ids"], len(expected), True)["tokens"] != expected:
+            raise ValueError("Device greedy differs from CPU")
     for r in range(3):
         for j, ids in enumerate(PROMPTS):
             first = (r + j) % 2
@@ -98,9 +112,18 @@ def run(paths, tokenizer, device, *, split_rms=False):
                 raise ValueError("State changed on an identical history")
             pairs.append(dict(first=first, original=values[0], scheduled=values[1]))
     cases = [
-        check(models, tok.encode(t).ids, 4, head_only=not split_rms) for t in CASES
+        check(models, tok.encode(t).ids, 4, head_only=not split_rms, compact=compact)
+        for t in CASES
     ]
-    return dict(device=device, n=n, specs=specs, pairs=pairs, cases=cases)
+    return dict(
+        device=device,
+        n=n,
+        specs=specs,
+        pairs=pairs,
+        cases=cases,
+        compact=compact,
+        references=references,
+    )
 
 
 if __name__ == "__main__":
@@ -112,11 +135,24 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare the same package with and without striped RMSNorm",
     )
+    p.add_argument(
+        "--compact",
+        action="store_true",
+        help="Compare M11.14 and compact with striped RMSNorm and TE controls on both",
+    )
+    p.add_argument("--refs", nargs="+", type=Path, default=[])
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
     a = p.parse_args()
     before = rt.free_bytes(a.device)
-    row = run(a.paths, a.tokenizer, a.device, split_rms=a.split_rms)
+    row = run(
+        a.paths,
+        a.tokenizer,
+        a.device,
+        split_rms=a.split_rms,
+        compact=a.compact,
+        refs=a.refs,
+    )
     after = rt.free_bytes(a.device)
     if after != before:
         raise ValueError("Device memory changed")

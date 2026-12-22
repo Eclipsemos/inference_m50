@@ -78,7 +78,12 @@ def paired_join():
     return parallel(c, "qwen35_te_reduce_join")
 
 
-def upgrade(programs):
+def paired_shards(compact):
+    """Each index covers 16384 consecutive IDs. Never pair the partial tile."""
+    return (*range(1, 5), *range(8, 15)) if compact else tuple(range(8, 15))
+
+
+def upgrade(programs, *, compact=False):
     if set(programs) != {0}:
         raise ValueError("Expected one decoder")
     p = programs[0]
@@ -101,9 +106,9 @@ def upgrade(programs):
         raise ValueError("Expected the scheduled vocabulary activation")
     if len(steps) <= indices[0] + 9 * 15:
         raise ValueError("Incomplete vocabulary graph")
-    # Preserve the leading half and the final, partial shard at split precision.
+    # Compact also pairs four interior shards. The embedding is never modified.
     changes = []
-    for shard in range(8, 15):
+    for shard in paired_shards(compact):
         start = indices[0] + 1 + 9 * shard
         items = steps[start : start + 8]
         leaf = steps[start + 8]
@@ -148,10 +153,13 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path)
     parser.add_argument("-o", type=Path, required=True)
+    parser.add_argument(
+        "--compact", action="store_true", help="Pair 11 rather than 7 vocabulary shards"
+    )
     args = parser.parse_args()
     if args.o.exists():
         parser.error("Expected a fresh destination")
-    programs = upgrade(load(args.model))
+    programs = upgrade(load(args.model), compact=args.compact)
     save(programs, args.o)
     print(
         args.o.stat().st_size,

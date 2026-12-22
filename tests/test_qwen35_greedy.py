@@ -3,7 +3,7 @@
 from dataclasses import replace
 import unittest
 import numpy as np
-from conversion.qwen35_head import paired_weight, paired_join, SIZES
+from conversion.qwen35_head import paired_weight, paired_join, paired_shards, SIZES
 from conversion.qwen35_layout import format_weight
 from conversion.prepack_te import pack_weight, direct_weight
 from conversion.block import Step
@@ -15,6 +15,16 @@ from conversion.xh2_link import link
 
 
 class GreedyTests(unittest.TestCase):
+    def test_compact_head(self):
+        for compact, count in ((False, 94), (True, 78)):
+            paired = paired_shards(compact)
+            self.assertEqual(tuple(sorted(set(paired))), paired)
+            self.assertTrue(set(paired) <= set(range(15)))
+            self.assertEqual(122 - 4 * len(paired), count)
+        self.assertEqual(
+            set(paired_shards(True)) - set(paired_shards(False)), {1, 2, 3, 4}
+        )
+
     def test_layout(self):
         for sizes, start in [((2048,) * 8, 0), ((2048, 512), 245760)]:
             data = top(sizes, start)
