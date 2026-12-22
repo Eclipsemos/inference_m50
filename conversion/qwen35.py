@@ -433,6 +433,7 @@ class TextModel:
         batched_history=False,
         wide_history=True,
         interleaved=True,
+        grouped_attention=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -458,7 +459,9 @@ class TextModel:
             if any(
                 s.data == decode_attention(self.capacity) for s in programs[0].steps
             ):
-                programs = share_scores(programs, self.capacity)
+                programs = share_scores(
+                    programs, self.capacity, grouped=grouped_attention
+                )
                 self.shared_scores = True
         # The vocabulary projection may span hundreds of steps. Only skip
         # the final norm and its consumers when updating the prefix caches.

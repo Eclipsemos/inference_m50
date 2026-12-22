@@ -33,6 +33,11 @@ class GQA(unittest.TestCase):
             self.assertEqual(_layout(a)[1][1], outs[1])
             self.assertEqual(_layout(b)[1], [outs[0], outs[2]])
             self.assertTrue(link([a, b]))
+            grouped = [scores(n, grouped=True), values(n, grouped=True)]
+            self.assertTrue(link(grouped))
+            for old, new in zip((a, b), grouped):
+                self.assertEqual(_layout(old), _layout(new))
+                self.assertNotEqual(old, new)
         for invalid in (-1, 0, True, 32769):
             for fn in (scores, values):
                 with self.assertRaises(ValueError):
@@ -49,6 +54,10 @@ class GQA(unittest.TestCase):
         p = Program(steps, {}, out, plan(steps, {}, out), {})
         new = upgrade({0: p}, 17)[0]
         self.assertEqual(len(new.steps), 12)
+        grouped = upgrade({0: p}, 17, grouped=True)[0]
+        self.assertEqual(grouped.plan, new.plan)
+        for i, s in enumerate(grouped.steps):
+            self.assertEqual(s.data, (scores, values)[i % 2](17, grouped=True))
         for key in ("cache", "cache_bytes", "feeds"):
             self.assertEqual(new.plan[key], p.plan[key])
         with self.assertRaises(ValueError):

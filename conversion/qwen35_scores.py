@@ -71,8 +71,111 @@ def _eight(c, ptr, f, x):
         c.fp("bits", f + 2 * j + 1, x + j)
 
 
+def _score_block(c, n):
+    # x9 counts remaining positions including the current column, x18 is
+    # a four-position stride. The current key may still be in flight.
+    for q in range(1, n):
+        c.r("add", 14 + q, 13 + q, 18)
+    # Only the last key in a block can be the live input.
+    c.li(7, 4 * n - 3)
+    c.words.append(_branch(9, 7, 8))
+    c.add(13 + n, 0, 11)
+    for q in range(n):
+        c.fp("bits", q, 0)
+    c.add(24, 0, 10)
+    with c.loop(6, 32):
+        for j in range(4):
+            c.i("ld", 20 + j, 24, 8 * j)
+        for j in range(4):
+            c.i("ld", 27 + j, 14, 8 * j)
+        for i in range(4):
+            c.fp("bits", 4 + 2 * i, 20 + i)
+            c.i("srli", 20 + i, 20 + i, 32)
+            c.fp("bits", 5 + 2 * i, 20 + i)
+        for q in range(n):
+            r = 27 if not q % 2 else 20
+            if q + 1 < n:
+                for i in range(4):
+                    c.i("ld", (20 if not q % 2 else 27) + i, 15 + q, 8 * i)
+            f = 16 + 8 * (q % 2)
+            for i in range(4):
+                c.fp("bits", f + 2 * i, r + i)
+                c.i("srli", r + i, r + i, 32)
+                c.fp("bits", f + 1 + 2 * i, r + i)
+            for i in range(8):
+                c.fp("mul", f + i, 4 + i, f + i)
+            # Interleave two reductions, keeping each FP32 sum in K order.
+            if q % 2 or q + 1 == n:
+                for i in range(8):
+                    for lane in range(q % 2 + 1):
+                        d = q - q % 2 + lane
+                        c.fp("add", d, d, 16 + 8 * lane + i)
+            c.add(14 + q, 32)
+        c.add(24, 32)
+    for q in range(n):
+        c.fp("mul", q, q, 12)
+    for q in range(n):
+        c.store(q, 13, 16 * q)
+    c.add(13, 16 * n)
+    c.li(7, 8192 * n - 1024)
+    c.r("add", 14, 14, 7)
+    c.add(9, -4 * n)
+
+
+def _group_scores(c):
+    # Full groups of four, then the optional two- and one-position tails.
+    for shift in (2, 1, 0):
+        c.i("srli", 25, 8, shift)
+        c.i("andi", 8, 8, (1 << shift) - 1)
+        skip = len(c.words)
+        c.words.append(0)
+        with c.countdown(25):
+            _score_block(c, 1 << shift)
+        c.words[skip] = _branch(25, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
+
+
+def _values_block(c, n, repeat):
+    from .qwen35_history import _unpack
+    from .qwen35_wide import out4
+
+    with c.loop(8, repeat):
+        c.add(23, 0, 17)
+        c.add(24, 0, 14)
+        for i in range(n):
+            c.fp("bits", i, 0)
+        c.add(9, 0, 19)
+        with c.countdown(9):
+            c.words.append(_branch(9, 7, 8))
+            c.add(24, 0, 11)
+            c.load(31, 23)
+            for j in range(2):
+                c.i("ld", 26 + j, 24, 8 * j)
+            for off in range(0, n, 4):
+                reg = 26 if off % 8 == 0 else 28
+                if off + 4 < n:
+                    for j in range(2):
+                        c.i(
+                            "ld",
+                            (28 if reg == 26 else 26) + j,
+                            24,
+                            4 * off + 16 + 8 * j,
+                        )
+                _unpack(c, reg, 24)
+                for i in range(4):
+                    c.fp("mul", 24 + i, 24 + i, 31)
+                for i in range(4):
+                    c.fp("add", off + i, off + i, 24 + i)
+            c.add(23, 4)
+            c.add(24, 1024)
+            c.add(24, 1024)
+        for i in range(0, n, 4):
+            out4(c, 13, range(i, i + 4))
+        for ptr in (11, 14):
+            c.add(ptr, 4 * n)
+
+
 @lru_cache(None)
-def scores(cap):
+def scores(cap, *, grouped=False):
     c = Kernel(
         [tensor("q", Q), tensor("k", KV), tensor("position", (1,), "int32")],
         [tensor("scores", (8, cap)), tensor("keys", (cap, 2, 256))],
@@ -100,35 +203,38 @@ def scores(cap):
     c.r("sub", 9, 19, 27)
     c.add(8, 3, 9)
     c.i("srli", 8, 8, 2)
-    c.li(7, 1)
-    with c.countdown(8):
-        c.add(24, 0, 10)
-        c.add(26, 0, 14)
-        # Read the current key directly, independent of peer cache writes.
-        c.words.append(_branch(9, 7, 8))
-        c.add(26, 0, 11)
-        c.fp("bits", 1, 0)
-        with c.loop(6, 32):
-            _eight(c, 24, 2, 20)
-            _eight(c, 26, 16, 27)
-            for j in range(8):
-                c.fp("mul", 2 + j, 2 + j, 16 + j)
-            for j in range(8):
-                c.fp("add", 1, 1, 2 + j)
-            c.add(24, 32)
-            c.add(26, 32)
-        c.fp("mul", 1, 1, 12)
-        c.store(1, 13)
-        c.add(13, 16)
-        c.r("add", 14, 14, 18)
-        c.add(9, -4)
+    if grouped:
+        _group_scores(c)
+    else:
+        c.li(7, 1)
+        with c.countdown(8):
+            c.add(24, 0, 10)
+            c.add(26, 0, 14)
+            # Read the current key directly, independent of peer cache writes.
+            c.words.append(_branch(9, 7, 8))
+            c.add(26, 0, 11)
+            c.fp("bits", 1, 0)
+            with c.loop(6, 32):
+                _eight(c, 24, 2, 20)
+                _eight(c, 26, 16, 27)
+                for j in range(8):
+                    c.fp("mul", 2 + j, 2 + j, 16 + j)
+                for j in range(8):
+                    c.fp("add", 1, 1, 2 + j)
+                c.add(24, 32)
+                c.add(26, 32)
+            c.fp("mul", 1, 1, 12)
+            c.store(1, 13)
+            c.add(13, 16)
+            c.r("add", 14, 14, 18)
+            c.add(9, -4)
     _ge(c, skip, 27, 19)
     _ge(c, guard, 19, 20)
     return parallel(c, "qwen35_gqa_scores")
 
 
 @lru_cache(None)
-def values(cap):
+def values(cap, *, grouped=False):
     c = Kernel(
         [
             tensor("scores", (8, cap)),
@@ -155,34 +261,39 @@ def values(cap):
     c.add(19, 1)
     softmax_row(c, 10, 17, 19)
     c.li(7, 1)
-    with c.loop(8, 4):
-        c.add(23, 0, 17)
-        c.add(24, 0, 14)
-        for i in range(16):
-            c.fp("bits", i, 0)
-        c.add(9, 0, 19)
-        with c.countdown(9):
-            c.words.append(_branch(9, 7, 8))
-            c.add(24, 0, 11)
-            c.load(25, 23)
-            for offset in (0, 8):
-                _eight(c, 24, 16, 26)
-                for j in range(8):
-                    c.fp("mul", 16 + j, 16 + j, 25)
-                for j in range(8):
-                    c.fp("add", offset + j, offset + j, 16 + j)
-                c.add(24, 32)
-            c.add(23, 4)
-            c.add(24, 1984)
-        for i in range(16):
-            c.store(i, 13, 4 * i)
-        for ptr in (11, 13, 14):
-            c.add(ptr, 64)
+    if grouped:
+        # Each hart owns 64 columns. Keep up to 24 accumulators live.
+        _values_block(c, 24, 2)
+        _values_block(c, 16, 1)
+    else:
+        with c.loop(8, 4):
+            c.add(23, 0, 17)
+            c.add(24, 0, 14)
+            for i in range(16):
+                c.fp("bits", i, 0)
+            c.add(9, 0, 19)
+            with c.countdown(9):
+                c.words.append(_branch(9, 7, 8))
+                c.add(24, 0, 11)
+                c.load(25, 23)
+                for offset in (0, 8):
+                    _eight(c, 24, 16, 26)
+                    for j in range(8):
+                        c.fp("mul", 16 + j, 16 + j, 25)
+                    for j in range(8):
+                        c.fp("add", offset + j, offset + j, 16 + j)
+                    c.add(24, 32)
+                c.add(23, 4)
+                c.add(24, 1984)
+            for i in range(16):
+                c.store(i, 13, 4 * i)
+            for ptr in (11, 13, 14):
+                c.add(ptr, 64)
     _ge(c, guard, 19, 20)
     return parallel(c, "qwen35_gqa_values", workspace=32 * 4 * cap)
 
 
-def upgrade(programs, capacity):
+def upgrade(programs, capacity, *, grouped=False):
     p = programs[0]
     steps = []
     original = decode_attention(capacity)
@@ -195,8 +306,8 @@ def upgrade(programs, capacity):
         tmp = y + ".scores"
         steps.extend(
             (
-                Step(scores(capacity), (q, k, pos), (tmp, keys)),
-                Step(values(capacity), (tmp, v, pos), (y, cache)),
+                Step(scores(capacity, grouped=grouped), (q, k, pos), (tmp, keys)),
+                Step(values(capacity, grouped=grouped), (tmp, v, pos), (y, cache)),
             )
         )
     if len(steps) != len(p.steps) + 6:
