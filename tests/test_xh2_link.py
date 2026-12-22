@@ -156,12 +156,58 @@ class LinkTests(unittest.TestCase):
             chunk.run([])
         chunk.linked.run.assert_called_once_with()
 
+    def test_cached_bindings(self):
+        rt = xl.rt
+        mod = rt.Module.__new__(rt.Module)
+        mod.manager = SimpleNamespace(workspace=object())
+        mod.io = object()
+        mod.stream = rt.Stream()
+        other = mod.new_binding()
+        mod.sync = Mock(wraps=mod.sync)
+        plan = xl.Linked.__new__(xl.Linked)
+        plan.device = Mock()
+        plan.workspace = mod.manager.workspace
+        plan.bindings = [(mod, mod.io)]
+        plan.manager = mod.manager
+        plan.cache_checks = True
+        plan._checked = None
+        plan.launch = object()
+        plan.run()
+        plan.run()
+        mod.sync.assert_called_once()
+        with self.subTest("shared stream"):
+            other.set_stream(mod.stream)
+            plan.run()
+            prior = plan.device.submit_prepared.call_count
+            other.stream.submit(int, "invalid")
+            with self.assertRaises(ValueError):
+                plan.run()
+            self.assertEqual(plan.device.submit_prepared.call_count, prior)
+            plan.run()
+            self.assertEqual(mod.sync.call_count, 4)
+            mod.stream.executor.shutdown()
+        mod.manager.workspace = object()
+        with self.assertRaises(ValueError):
+            plan.run()
+        mod.manager.workspace = plan.workspace
+        mod.io = None
+        with self.assertRaises(ValueError):
+            plan.run()
+        mod.io = plan.bindings[0][1]
+        plan.run()
+        mod.manager = SimpleNamespace(workspace=plan.workspace)
+        with self.assertRaises(ValueError):
+            plan.run()
+
     def test_rebinding(self):
         plan = xl.Linked.__new__(xl.Linked)
         plan.device = Mock()
         mod = SimpleNamespace(
             sync=Mock(), io=object(), manager=SimpleNamespace(workspace=None)
         )
+        plan.manager = mod.manager
+        plan.cache_checks = True
+        plan._checked = None
         plan.bindings = [(mod, mod.io)]
         plan.workspace = None
         plan.launch = object()

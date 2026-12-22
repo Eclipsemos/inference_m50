@@ -282,7 +282,10 @@ class Linked:
             raise ValueError("Mismatched linked modules")
         first = modules[0]
         self.device = first.device
+        self.manager = first.manager
         self.workspace = first.manager.workspace
+        self.cache_checks = True
+        self._checked = None
         self.bindings = []
         for mod in modules:
             if mod.manager is not first.manager or mod.weight_count:
@@ -305,8 +308,18 @@ class Linked:
         self.launch = rt.driver.Launch(code, packet, 2, 8_000_000)
 
     def run(self):
-        for mod, io in self.bindings:
-            mod.sync()
-            if mod.io is not io or mod.manager.workspace is not self.workspace:
-                raise ValueError("Linked Qwen bindings changed")
+        if self.manager.workspace is not self.workspace:
+            raise ValueError("Linked Qwen workspace changed")
+        epoch = rt._link_epoch
+        if not self.cache_checks or self._checked is not epoch:
+            # Capture the epoch before sync. Never cache a failed check or
+            # assume that a third-party stream publishes its submissions.
+            cacheable = self.cache_checks
+            for mod, io in self.bindings:
+                mod.sync()
+                if mod.io is not io or mod.manager is not self.manager:
+                    raise ValueError("Linked Qwen bindings changed")
+                if type(mod) is not rt.Module or type(mod.stream) is not rt.Stream:
+                    cacheable = False
+            self._checked = epoch if cacheable else None
         self.device.submit_prepared([self.launch])

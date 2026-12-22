@@ -240,6 +240,17 @@ def _weights(reader, manager):
     return result, regions
 
 
+# Linked graphs cache the result of the last synchronous binding check.
+# A new identity invalidates every cached check, including users of a shared
+# stream. Unrelated graphs may have to recheck once after a binding change.
+_link_epoch = object()
+
+
+def _invalidate_links():
+    global _link_epoch
+    _link_epoch = object()
+
+
 class Stream:
     def __init__(self, auto_yield=True):
         self.executor = ThreadPoolExecutor(1)
@@ -247,6 +258,7 @@ class Stream:
 
     def submit(self, fn, *args):
         self.jobs.append(self.executor.submit(fn, *args))
+        _invalidate_links()
 
     def sync(self):
         jobs, self.jobs = self.jobs, []
@@ -263,6 +275,33 @@ class RunOption:
 
 
 class Module:
+    @property
+    def manager(self):
+        return self._manager
+
+    @manager.setter
+    def manager(self, manager):
+        self._manager = manager
+        _invalidate_links()
+
+    @property
+    def io(self):
+        return self._io_table
+
+    @io.setter
+    def io(self, table):
+        self._io_table = table
+        _invalidate_links()
+
+    @property
+    def stream(self):
+        return self._stream
+
+    @stream.setter
+    def stream(self, stream):
+        self._stream = stream
+        _invalidate_links()
+
     def new_binding(self):
         """Share read-only code and weights with a fresh stream and tensor table."""
         from copy import copy
