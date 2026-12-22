@@ -28,7 +28,81 @@ def _sum4(c, a):
     c.fp("add", a, a, a + 2)
 
 
-def history(capacity):
+def _two_rows(c):
+    """Process the two newest remaining rows without spilling partial sums."""
+    c.add(20, -1056)
+    c.add(22, -1056)
+    c.add(23, 0, 20)
+    c.add(24, 0, 11)
+    c.add(25, 0, 10)
+    c.add(8, -1056, 20)
+    # Free f0..3 for products. x9 holds the running decay. Restore the
+    # other three constants after the loop over pairs.
+    c.word(112 << 25 | 1 << 15 | 9 << 7 | 83, "fp_raw")
+    for j in range(4, 20):
+        c.fp("bits", j, 0)
+    with c.loop(7, 32):
+        _pairs(c, 23, 20, 26)
+        _pairs(c, 8, 24, 28)
+        for j in range(2):
+            _pairs(c, 24 + j, 28, 30)
+            for i in range(4):
+                c.fp("mul", i, 20 + i, 28 + i)
+            for i in range(4):
+                c.fp("mul", 28 + i, 24 + i, 28 + i)
+            for a, b in ((4 + 4 * j, 0), (12 + 4 * j, 28)):
+                for i in range(4):
+                    c.fp("add", a + i, a + i, b + i)
+        for ptr in (23, 8, 24, 25):
+            c.add(ptr, 16)
+    c.fp("bits", 1, 9)
+    for k in (4, 12):
+        if k == 12:
+            c.add(20, -1056)
+        for a in (k, k + 4):
+            _sum4(c, a)
+            c.fp("mul", a, a, 1)
+        c.load(5, 20, 1024)
+        c.fp("mul", 1, 1, 5)
+    # f4/f8 and f12/f16 hold the coefficients for the two rows. Each
+    # output is read once and updated twice, newest first.
+    c.add(23, 0, 19)
+    c.add(24, 0, 16)
+    c.add(25, 0, 22)
+    c.add(22, -1056)
+    c.add(8, 0, 22)
+    with c.loop(7, 16):
+        _pairs(c, 23, 20, 26)
+        _pairs(c, 24, 24, 28)
+        for ptr, coeff in ((25, 4), (8, 12)):
+            _pairs(c, ptr, 28, 30)
+            for i in range(4):
+                c.fp("mul", (5, 6, 7, 9)[i], 28 + i, coeff)
+                c.fp("mul", 28 + i, 28 + i, coeff + 4)
+            for i in range(4):
+                c.fp("add", 20 + i, 20 + i, (5, 6, 7, 9)[i])
+                c.fp("add", 24 + i, 24 + i, 28 + i)
+        for i in range(4):
+            c.store(20 + i, 23, 4 * i)
+            c.store(24 + i, 24, 4 * i)
+        for ptr in (23, 24, 25, 8):
+            c.add(ptr, 16)
+
+
+def _paired_prefix(c):
+    c.i("srli", 21, 15, 1)
+    skip = len(c.words)
+    c.words.append(0)
+    with c.countdown(21):
+        _two_rows(c)
+    c.const(0, 0)
+    c.load(2, 14)
+    c.const(3, 128**-0.5)
+    c.words[skip] = _branch(21, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
+    c.i("andi", 21, 15, 1)
+
+
+def history(capacity, *, paired=True):
     if type(capacity) is not int or not 1 <= capacity <= 256:
         raise ValueError("Expected 1..256 history rows")
     shape = (16, 128)
@@ -86,8 +160,11 @@ def history(capacity):
                 (off >> 5) << 25 | base << 15 | 3 << 12 | (off & 31) << 7 | 0x23, "sd"
             )
     c.add(20, 0, 17)
-    c.add(21, 0, 15)
     c.add(22, 0, 19)
+    if paired:
+        _paired_prefix(c)
+    else:
+        c.add(21, 0, 15)
     # x20 and x22 walk K and delta in lockstep. f1 carries the cumulative
     # decay. f2 and f3 retain beta and the query scale until the last loop.
     skip = len(c.words)
@@ -133,7 +210,7 @@ def history(capacity):
                 c.store(16 + j, 24, 4 * j)
             for ptr in (23, 24, 25):
                 c.add(ptr, 16)
-    c.words[skip] = _branch(15, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
+    c.words[skip] = _branch(21, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
     # Add the current rank-one update, then scale the output.
     c.const(4, 0)
     with c.loop(7, 32):
@@ -168,10 +245,10 @@ def history(capacity):
     return parallel(c, "qwen35_history")
 
 
-def upgrade(programs, capacity):
+def upgrade(programs, capacity, *, paired=True):
     p = programs[0]
     old = recurrent(unroll=8, block=4)
-    new = history(capacity)
+    new = history(capacity, paired=paired)
     if sum(s.data == old for s in p.steps) != 18:
         raise ValueError("History requires all 18 scheduled delta kernels")
     steps = [

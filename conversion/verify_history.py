@@ -6,6 +6,7 @@ import json
 from inference import xh2_runtime as rt
 import numpy as np
 from .qwen35_history import history
+from .graph import _layout
 from .qwen35 import load, parallel_attention, TextModel
 from .compare_schedule import sample
 from .compare_m50 import PROMPTS
@@ -89,26 +90,93 @@ def validate(device):
     )
 
 
-def run(path, device, refs):
+def compare_rows(device):
+    from statistics import median
+    from .xh2_link import Linked
+
+    cap = 64
+    data = [history(cap, paired=i) for i in (False, True)]
+    mods = [rt.load_bytes(d, rt.Option(device)) for d in data]
+    guards = [g for m in mods for g in guarded(m)]
+    seq = [Linked([d] * 6, [m] * 6) for d, m in zip(data, mods)]
+    for m in mods:
+        m.get_dev_output("delta_state").set_zero()
+    rng = np.random.default_rng(125)
+    rows = []
+    for i in range(cap):
+        for name, t in mods[0].inputs.items():
+            x = rng.normal(size=t.shape).astype("f")
+            if name in ("q", "k"):
+                x /= np.linalg.norm(x, axis=1, keepdims=True)
+            if name == "decay":
+                x[:] = rng.uniform(0.9, 1, x.shape)
+                x[0] = 1
+                if i == 17:
+                    x[1] = 0
+            if name == "beta":
+                x[:] = rng.uniform(0, 1, x.shape)
+            if name == "position":
+                x = np.array([i], np.int32)
+            for m in mods:
+                m.set_input(name, x)
+        times = [[], []]
+        for r in range(6 if i in (0, 1, 2, 3, 4, 6, 8, 16, 32, 63) else 1):
+            for j in ((r % 2), 1 - r % 2):
+                a = now()
+                seq[j].run()
+                times[j].append((now() - a) / 6e6)
+        for name in mods[0].outputs:
+            a, b = [m.get_output(name).numpy() for m in mods]
+            np.testing.assert_equal(np.isfinite(a).all(), True)
+            np.testing.assert_array_equal(
+                a.view("u4"), b.view("u4"), err_msg=f"{i} {name}"
+            )
+        if len(times[0]) > 1:
+            row = dict(pos=i, ms=[median(t[1:]) for t in times])
+            rows.append(row)
+            print(row, flush=True)
+    for i in (-1, cap):
+        m = mods[1]
+        a = m.get_output("delta_state").numpy().copy()
+        m.set_input("position", np.array([i], np.int32))
+        seq[1].run()
+        np.testing.assert_array_equal(a, m.get_output("delta_state").numpy())
+    check_guards(guards)
+    return dict(capacity=cap, device=device, times=rows, bitwise=True, guards=True)
+
+
+def run(path, device, refs, *, paired=False, n=6):
     programs = parallel_attention(load(path))
     models = []
     specs = []
     for enabled in (False, True):
         before = rt.free_bytes(device)
+        # Build the original one-row kernel only in the comparison baseline.
+        variant = programs
+        if paired and not enabled:
+            from .qwen35_history import upgrade
+
+            cap = next(
+                _layout(s.data)[1][-1][1].shape[0]
+                for s in programs[0].steps
+                if s.outputs[-1].endswith(".values")
+            )
+            variant = upgrade(programs, cap, paired=False)
         m = TextModel(
-            programs,
+            variant,
             device,
             chunk_size=4,
             linked=True,
             history=enabled,
-            link_prefill=False,
+            link_prefill=paired,
         )
         m.bind()
         models.append(m)
         specs.append(
             dict(
                 name=path.name,
-                history=enabled,
+                history=enabled or paired,
+                paired_rows=enabled,
                 resident=before - rt.free_bytes(device),
                 cache_bytes=m.session.variants[0].plan["cache_bytes"],
             )
@@ -122,18 +190,22 @@ def run(path, device, refs):
             first = (r + j) % 2
             values = [None, None]
             for i in (first, 1 - first):
-                v = values[i] = sample(models[i], ids, 6)
+                v = values[i] = sample(models[i], ids, n)
                 summary = (v["tokens"], v["logits"], v["state"])
                 if previous.setdefault((i, j), summary) != summary:
                     raise ValueError("Non-deterministic model")
             if values[0]["tokens"] != values[1]["tokens"]:
                 raise ValueError("Greedy output changed")
+            if paired and any(
+                values[0][k] != values[1][k] for k in ("logits", "state")
+            ):
+                raise ValueError("History bytes changed")
             pairs.append(dict(first=first, original=values[0], scheduled=values[1]))
     return dict(
         device=device,
         chunk=4,
         rounds=2,
-        n=6,
+        n=n,
         specs=specs,
         pairs=pairs,
         reference=reference,
@@ -144,14 +216,24 @@ if __name__ == "__main__":
     p = ArgumentParser(description=__doc__)
     p.add_argument("model", type=Path, nargs="?")
     p.add_argument("--device", type=int, default=0)
+    p.add_argument(
+        "--paired",
+        action="store_true",
+        help="Compare one and two history rows at a time",
+    )
+    p.add_argument("--tokens", type=int, default=6)
     p.add_argument("--refs", nargs="+", type=Path)
     p.add_argument("-o", type=Path, required=True)
     args = p.parse_args()
     if bool(args.model) != bool(args.refs):
         p.error("Supply model and CPU references together")
+    if args.tokens < 2:
+        p.error("Expected at least two tokens")
     before = rt.free_bytes(args.device)
     data = (
-        run(args.model, args.device, args.refs) if args.model else validate(args.device)
+        run(args.model, args.device, args.refs, paired=args.paired, n=args.tokens)
+        if args.model
+        else (compare_rows(args.device) if args.paired else validate(args.device))
     )
     after = rt.free_bytes(args.device)
     if before != after:

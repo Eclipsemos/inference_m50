@@ -17,6 +17,9 @@ class HistoryTests(unittest.TestCase):
         inputs, outputs = _layout(recurrent(unroll=8, block=4))
         for cap in (1, 31, 256):
             data = history(cap)
+            old = history(cap, paired=False)
+            self.assertNotEqual(old, data)
+            self.assertEqual(_layout(old), _layout(data))
             args, results = _layout(data)
             self.assertEqual(args[:-1], inputs)
             self.assertEqual(args[-1][0], "position")
