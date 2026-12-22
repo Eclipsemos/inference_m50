@@ -55,6 +55,34 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(np.count_nonzero((words & 127) == 0x43), 16 + 32 + 64 + 16)
             self.assertFalse(np.any((_section(old)[1] & 127) == 0x43))
 
+    def test_half_history(self):
+        from conversion.verify_history import unpack_history
+
+        opts = dict(shared=True, columns=True, fused=True, batched=True)
+        with self.assertRaises(ValueError):
+            history(64, half=True, **opts)
+        for cap in (1, 17, 256):
+            original = _layout(history(cap, wide=True, **opts))
+            data = history(cap, wide=True, half=True, **opts)
+            inputs, outputs = _layout(data)
+            self.assertEqual(inputs, original[0])
+            self.assertEqual(outputs[0], original[1][0])
+            name, info = outputs[1]
+            self.assertEqual(name, "delta_state")
+            self.assertEqual(info.shape, (16, cap, 272))
+            self.assertEqual(info.dtype, np.int16)
+            self.assertEqual(info.size, 16 * cap * 544)
+            self.assertTrue(link([data, data]))
+        bits = np.zeros((16, 3, 272), np.int16)
+        bits[0, 1, 127:129] = np.array([-0.25, 0.125], "f2").view("i2")
+        bits[0, 1, 256:258] = np.array([0.9876543], "f").view("i2")
+        row = unpack_history(bits)[0, 1]
+        np.testing.assert_array_equal(
+            row[[127, 128, 256]], np.array([-0.25, 0.125, 0.9876543], "f")
+        )
+        with self.assertRaises(ValueError):
+            unpack_history(bits.astype("f"))
+
     def test_kernel(self):
         inputs, outputs = _layout(recurrent(unroll=8, block=4))
         for cap in (1, 31, 256):

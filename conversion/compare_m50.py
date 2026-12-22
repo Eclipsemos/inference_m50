@@ -132,6 +132,7 @@ def project(
     te_controls=False,
     paired_conv=False,
     batched_history=False,
+    half_history=False,
 ):
     if independent:
         programs = parallel_attention(load(path))
@@ -147,6 +148,7 @@ def project(
             te_controls=te_controls,
             paired_conv=paired_conv,
             batched_history=batched_history,
+            half_history=half_history,
         )
         model.bind()
         if device_greedy:
@@ -251,7 +253,9 @@ def run(
     te_controls=False,
     paired_conv=False,
     batched_history=False,
+    half_history=False,
 ):
+    batched_history = batched_history or half_history
     history = history or batched_history
     linked = (
         linked or history or device_greedy or split_rms or te_controls or paired_conv
@@ -278,6 +282,7 @@ def run(
                 te_controls=te_controls,
                 paired_conv=paired_conv,
                 batched_history=batched_history,
+                half_history=half_history,
             )
         ) as url:
             resident = [rt.free_bytes(d) for d in (0, 1)]
@@ -315,6 +320,7 @@ def run(
             te_controls=te_controls,
             paired_conv=paired_conv,
             batched_history=batched_history,
+            half_history=half_history,
         ),
         free_before=before,
         rounds=rounds,
@@ -349,6 +355,11 @@ if __name__ == "__main__":
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--tokens", type=int, default=8)
     p.add_argument("-o", type=Path, required=True)
+    p.add_argument(
+        "--half-history",
+        action="store_true",
+        help="Store DeltaNet keys and updates in FP16 (implies batched history, changes results)",
+    )
     args = p.parse_args()
     row = run(
         args.root.resolve(),
@@ -364,6 +375,7 @@ if __name__ == "__main__":
         te_controls=args.te_controls,
         paired_conv=args.paired_conv,
         batched_history=args.batched_history,
+        half_history=args.half_history,
         device_greedy=args.device_greedy,
     )
     with args.o.open("x") as f:

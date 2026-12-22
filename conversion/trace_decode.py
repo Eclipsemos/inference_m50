@@ -69,7 +69,8 @@ def trace(model, token):
     )
 
 
-def run(path, device, *, batched_history=False):
+def run(path, device, *, batched_history=False, half_history=False):
+    batched_history = batched_history or half_history
     m = TextModel(
         parallel_attention(load(path)),
         device,
@@ -77,6 +78,7 @@ def run(path, device, *, batched_history=False):
         linked=True,
         history=True,
         batched_history=batched_history,
+        half_history=half_history,
         split_rms=True,
         te_controls=True,
     )
@@ -110,6 +112,7 @@ def run(path, device, *, batched_history=False):
         device=device,
         runs=[a, b],
         batched_history=batched_history,
+        half_history=half_history,
     )
 
 
@@ -119,9 +122,19 @@ if __name__ == "__main__":
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
     p.add_argument("--batched-history", action="store_true")
+    p.add_argument(
+        "--half-history",
+        action="store_true",
+        help="Store DeltaNet keys and updates in FP16 (implies batched history, changes results)",
+    )
     args = p.parse_args()
     before = rt.free_bytes(args.device)
-    row = run(args.path, args.device, batched_history=args.batched_history)
+    row = run(
+        args.path,
+        args.device,
+        batched_history=args.batched_history,
+        half_history=args.half_history,
+    )
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Device memory changed")

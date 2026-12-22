@@ -3,7 +3,9 @@
 Each stored row holds K, beta * (V - prediction), decay and seven pad
 floats. Walk rows backwards, multiplying intervening decays (including
 the current one). No division, truncation or host-side state update.
-The changed FP32 reduction order makes this path opt-in.
+The changed FP32 reduction order makes this path opt-in. Optional FP16
+storage rounds K and delta only on write, preserving FP32 decay and math.
+Each compact row contains 256 halfwords and 32 bytes for decay and padding.
 """
 
 from dataclasses import replace
@@ -11,6 +13,36 @@ from .graph import plan
 from .qwen35_kernels import recurrent
 from .qwen35_kernels import Kernel, tensor, parallel, partition
 from inference.xh2_vector import _branch
+
+
+def _expand(c, r, f):
+    """Expand a little-endian group of four FP16 values into FP32."""
+    for i in range(4):
+        c.word(122 << 25 | r << 15 | (f + i) << 7 | 83, "fp_raw")
+        if i < 3:
+            c.i("srli", r, r, 16)
+    for i in range(4):
+        c.word(
+            32 << 25 | 2 << 20 | (f + i) << 15 | 7 << 12 | (f + i) << 7 | 83, "fp_raw"
+        )
+
+
+def _compress(c, ptr, f):
+    """Round four values for storage. Keep the original FP32 registers live."""
+    # f0..3 are dead after the first four predictions have been consumed.
+    for i in range(4):
+        c.word(34 << 25 | (f + i) << 15 | 7 << 12 | i << 7 | 83, "fp_raw")
+    for i in range(4):
+        c.word(114 << 25 | i << 15 | (23 + i) << 7 | 83, "fp_raw")
+    for r in range(23, 27):
+        c.word(48 << 20 | r << 15 | 1 << 12 | r << 7 | 19, "slli")
+    for i in range(3):
+        c.i("srli", 23 + i, 23 + i, 48 - 16 * i)
+    c.r("add", 23, 23, 24)
+    c.r("add", 25, 25, 26)
+    c.r("add", 23, 23, 25)
+    c.word(23 << 20 | ptr << 15 | 3 << 12 | 35, "sd")
+    c.add(ptr, 8)
 
 
 def _pairs(c, base, f, x):
@@ -110,7 +142,7 @@ def _paired_prefix(c):
     c.i("andi", 21, 15, 1)
 
 
-def _one_dot(c):
+def _one_dot(c, half=False):
     c.add(23, 0, 20)
     c.add(24, 0, 11)
     c.add(25, 0, 10)
@@ -118,7 +150,10 @@ def _one_dot(c):
     for j in range(8):
         c.fp("add", 4 + j, 0, 0)
     with c.loop(7, 32):
-        for j in range(3):
+        if half:
+            c.i("ld", 26, 23, 0)
+            _expand(c, 26, 12)
+        for j in range(int(half), 3):
             _pairs(c, 23 + j, 12 + 4 * j, 26 + 2 * j)
         for j in range(4):
             c.fp("mul", 16 + j, 12 + j, 16 + j)
@@ -126,7 +161,7 @@ def _one_dot(c):
         for j in range(8):
             c.fp("add", 4 + j, 4 + j, 16 + j)
         for ptr in (23, 24, 25):
-            c.add(ptr, 16)
+            c.add(ptr, 8 if half and ptr == 23 else 16)
 
 
 def _column_row(c, off, decay):
@@ -162,7 +197,7 @@ def _unpack(c, reg, f):
         c.fp("bits", f + 2 * k + 1, reg + k)
 
 
-def _dot_batch(c, pairs):
+def _dot_batch(c, pairs, half=False):
     """Share one K and Q stripe across 2, 4 or 8 history rows.
 
     Sibling harts own alternating pairs. x20 addresses the newest assigned
@@ -170,12 +205,13 @@ def _dot_batch(c, pairs):
     workspace. Keep sixteen FP32 accumulators live, splitting each dot into
     fewer partial sums for larger batches.
     """
+    stride = 544 if half else 1056
     partials = 4 // pairs
     ptrs = (23, 8, 6, 3)[:pairs]
     c.add(23, 0, 20)
     c.add(24, 0, 11)
     c.add(25, 0, 10)
-    c.li(29, 4 * 1056)
+    c.li(29, 4 * stride)
     for prev, ptr in zip(ptrs, ptrs[1:]):
         c.r("sub", ptr, prev, 29)
     for j in range(16):
@@ -186,8 +222,8 @@ def _dot_batch(c, pairs):
         base = 26 if index % 2 else 30
         for r in range(2):
             reg = base if not r else (28 if index % 2 else 4)
-            for k in range(2):
-                c.i("ld", reg + k, ptrs[index], 8 * k - r * 1056)
+            for k in range(1 if half else 2):
+                c.i("ld", reg + k, ptrs[index], 8 * k - r * stride)
 
     with c.loop(7, 32):
         for reg, ptr in ((26, 24), (28, 25)):
@@ -200,13 +236,13 @@ def _dot_batch(c, pairs):
             if j + 1 < pairs:
                 load_pair(j + 1)
             for t, r in enumerate((26, 28) if j % 2 else (30, 4)):
-                _unpack(c, r, 24)
+                (_expand if half else _unpack)(c, r, 24)
                 for i in range(4):
                     for a in range(2):
                         dst = (4 * j + 2 * t + a) * partials + i % partials
                         c.fma(dst, 24 + i, 16 + 4 * a + i)
         for ptr in (*ptrs, 24, 25):
-            c.add(ptr, 16)
+            c.add(ptr, 8 if half and ptr in ptrs else 16)
 
     for j in range(4 * pairs):
         acc = j * partials
@@ -216,11 +252,11 @@ def _dot_batch(c, pairs):
             c.fp("add", acc, acc, acc + 1)
         c.store(acc, 9, (j // 4) * 32 + j % 4 * 4)
     c.add(9, 32 * pairs)
-    c.li(29, 4 * 1056 * pairs)
+    c.li(29, 4 * stride * pairs)
     c.r("sub", 20, 20, 29)
 
 
-def _batch_prefix(c):
+def _batch_prefix(c, half=False):
     # x21 counts pairs for this hart. The shorter tails never access a spare row.
     for shift in (2, 1, 0):
         c.i("srli", 22, 21, shift)
@@ -228,7 +264,7 @@ def _batch_prefix(c):
         skip = len(c.words)
         c.words.append(0)
         with c.countdown(22):
-            _dot_batch(c, 1 << shift)
+            _dot_batch(c, 1 << shift, half)
         c.words[skip] = _branch(22, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
 
 
@@ -255,8 +291,9 @@ def _fma_row(c):
             c.fma(8 + col, 16 + a, 25)
 
 
-def _scale_dots(c):
+def _scale_dots(c, half=False):
     """The even hart scales the shared dot pairs once, newest first."""
+    stride = 544 if half else 1056
     from inference.xh2_te_codegen import _issue
     from inference.xh2_te import _barrier
 
@@ -269,8 +306,8 @@ def _scale_dots(c):
     c.words.extend([0, 0])
     c.load(26, 13)
     with c.countdown(21):
-        c.add(20, -1056)
-        c.i("ld", 27, 20, 1024)
+        c.add(20, -stride)
+        c.i("ld", 27, 20, 512 if half else 1024)
         c.i("ld", 26, 9, 0)
         c.fp("bits", 23, 27)
         c.fp("bits", 24, 26)
@@ -287,11 +324,12 @@ def _scale_dots(c):
     c.words.extend(_issue(_barrier(), {}))
 
 
-def _wide_update(c):
+def _wide_update(c, half=False):
+    stride = 544 if half else 1056
     from .qwen35_wide import out4
 
     c.word(112 << 25 | 30 << 15 | 8 << 7 | 83, "fp_raw")
-    _scale_dots(c)
+    _scale_dots(c, half)
     # Keep the Q.K bits in x8 across the stripes. Each 12-column pass
     # leaves f24..27 for deltas and f28..29 for the scaled coefficients.
     for n, count in [(12, 4), (8, 2)]:
@@ -304,22 +342,27 @@ def _wide_update(c):
             skip = len(c.words)
             c.words.append(0)
             with c.countdown(21):
-                c.add(22, -1056)
+                c.add(22, -stride)
                 c.i("ld", 26, 9, 0)
-                regs = (23, 24, 25, 29, 30, 31)[: n // 2]
+                group = 4 if half else 2
+                regs = (23, 24, 25, 29, 30, 31)[: n // group]
                 for j, r in enumerate(regs):
                     c.i("ld", r, 22, 8 * j)
                 c.fp("bits", 28, 26)
                 c.i("srli", 26, 26, 32)
                 c.fp("bits", 29, 26)
                 for j, r in enumerate(regs):
-                    f = 24 + 2 * (j % 2)
-                    c.fp("bits", f, r)
-                    c.i("srli", r, r, 32)
-                    c.fp("bits", f + 1, r)
-                    for i in range(2):
-                        c.fma(2 * j + i, f + i, 28)
-                        c.fma(n + 2 * j + i, f + i, 29)
+                    if half:
+                        f = 24
+                        _expand(c, r, f)
+                    else:
+                        f = 24 + 2 * (j % 2)
+                        c.fp("bits", f, r)
+                        c.i("srli", r, r, 32)
+                        c.fp("bits", f + 1, r)
+                    for i in range(group):
+                        c.fma(group * j + i, f + i, 28)
+                        c.fma(n + group * j + i, f + i, 29)
                 c.add(9, 8)
             c.words[skip] = _branch(21, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
             c.load(31, 14)
@@ -332,7 +375,10 @@ def _wide_update(c):
                     c.fp("sub", 24 + j, 24 + j, i + j)
                 for j in range(4):
                     c.fp("mul", 24 + j, 24 + j, 31)
-                out4(c, 19, (24, 25, 26, 27))
+                if half:
+                    _compress(c, 19, 24)
+                else:
+                    out4(c, 19, (24, 25, 26, 27))
                 for j in range(4):
                     c.fp("mul", 24 + j, 24 + j, 30)
                 for j in range(4):
@@ -342,7 +388,7 @@ def _wide_update(c):
                 out4(c, 16, (24, 25, 26, 27))
 
 
-def _update_columns(c, batched, wide=False):
+def _update_columns(c, batched, wide=False, half=False):
     """Fuse the rank-one update into the loop over stripes of eight columns."""
     from .qwen35_wide import out4
 
@@ -357,7 +403,7 @@ def _update_columns(c, batched, wide=False):
         c.add(10, 16)
         c.add(11, 16)
     if wide:
-        _wide_update(c)
+        _wide_update(c, half)
         return
     c.load(29, 13)
     c.const(28, 1)
@@ -425,7 +471,8 @@ def _columns(c):
     c.fp("mul", 1, 26, 28)
 
 
-def _last_dot(c):
+def _last_dot(c, half=False):
+    stride = 544 if half else 1056
     # The last unpaired row is shared as well. Only one hart writes it.
     c.i("csrrs", 28, 0, 0xCF2)
     c.i("andi", 28, 28, 1)
@@ -433,7 +480,7 @@ def _last_dot(c):
     solo = len(c.words)
     c.words.append(0)
     c.words.append(0)
-    c.li(29, 1056)
+    c.li(29, stride)
     c.r("mul", 29, 15, 29)
     c.r("sub", 20, 17, 29)
     c.add(9, -1, 15)
@@ -441,7 +488,7 @@ def _last_dot(c):
     c.r("mul", 9, 9, 29)
     c.r("add", 9, 9, 18)
     c.const(0, 0)
-    _one_dot(c)
+    _one_dot(c, half)
     for a in (4, 8):
         _sum4(c, a)
         c.store(a, 9, a - 4)
@@ -449,8 +496,9 @@ def _last_dot(c):
     c.words[solo + 1] = _branch(29, 0, 4 * (len(c.words) - solo - 1)) & ~(1 << 12)
 
 
-def _shared_prefix(c, capacity, columns, fused, batched=False, wide=False):
+def _shared_prefix(c, capacity, columns, fused, batched=False, wide=False, half=False):
     """Each hart computes alternating pairs of inner products for its head."""
+    stride = 544 if half else 1056
     from inference.xh2_te_codegen import WORKSPACE_OFFSET
 
     # x18 starts at the newest pair. Each record contains K.K and Q.K
@@ -466,19 +514,19 @@ def _shared_prefix(c, capacity, columns, fused, batched=False, wide=False):
     c.li(29, 16)
     c.r("mul", 9, 27, 29)
     c.r("add", 9, 9, 18)
-    c.li(29, 2112)
+    c.li(29, 2 * stride)
     c.r("mul", 29, 27, 29)
     c.r("sub", 20, 17, 29)
-    c.add(20, -1056)
+    c.add(20, -stride)
     c.i("srli", 21, 15, 1)
     c.add(21, 1)
     c.r("sub", 21, 21, 27)
     c.i("srli", 21, 21, 1)
     if batched:
-        _batch_prefix(c)
+        _batch_prefix(c, half)
     else:
         _pair_prefix(c)
-    _finish_prefix(c, columns, fused, batched, wide)
+    _finish_prefix(c, columns, fused, batched, wide, half)
 
 
 def _pair_prefix(c):
@@ -495,19 +543,19 @@ def _pair_prefix(c):
     c.words[skip] = _branch(21, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
 
 
-def _finish_prefix(c, columns, fused, batched, wide):
+def _finish_prefix(c, columns, fused, batched, wide, half=False):
     from inference.xh2_te import _barrier
     from inference.xh2_te_codegen import _issue
 
     # Both harts of each head share a tile. Finish all writes, including
     # the final unpaired producer, before either hart consumes its record.
     if fused:
-        _last_dot(c)
+        _last_dot(c, half)
     # Only siblings in this tile exchange data. Keep the full inter-tile
     # completion sequence for the kernel exit, once per invocation.
     c.words.extend(_issue(_barrier(), {}))
     if fused:
-        _update_columns(c, batched, wide)
+        _update_columns(c, batched, wide, half)
         return
     c.load(1, 13)
     c.add(20, 0, 17)
@@ -545,7 +593,11 @@ def history(
     fused=False,
     batched=False,
     wide=False,
+    half=False,
 ):
+    stride = 544 if half else 1056
+    if half and not wide:
+        raise ValueError("FP16 storage requires wide history")
     if wide and not batched:
         raise ValueError("Wide update requires batched history")
     if type(capacity) is not int or not 1 <= capacity <= 256:
@@ -568,7 +620,12 @@ def history(
             tensor("beta", (1, 16)),
             tensor("position", (1,), "int32"),
         ],
-        [tensor("y", shape), tensor("delta_state", (16, capacity, 264))],
+        [
+            tensor("y", shape),
+            tensor("delta_state", (16, capacity, 272), "int16")
+            if half
+            else tensor("delta_state", (16, capacity, 264)),
+        ],
     )
     # Two harts per head, each responsible for 64 output values.
     for ptr in (12, 16):
@@ -581,13 +638,13 @@ def history(
     c.words.append(0)
     c.i("andi", 27, 28, 1)
     c.i("srli", 28, 28, 1)
-    for ptr, width in [(10, 512), (11, 512), (13, 4), (14, 4), (17, capacity * 1056)]:
+    for ptr, width in [(10, 512), (11, 512), (13, 4), (14, 4), (17, capacity * stride)]:
         c.li(29, width)
         c.r("mul", 29, 29, 28)
         c.r("add", ptr, ptr, 29)
     c.li(29, 256)
     c.r("mul", 27, 27, 29)
-    c.li(6, 1056)
+    c.li(6, stride)
     c.r("mul", 6, 15, 6)
     c.r("add", 17, 17, 6)
     c.load(1, 13)
@@ -596,19 +653,33 @@ def history(
     c.const(0, 0)
     # Write K and d; only hart 0 in each pair writes the decay.
     c.words.append(_branch(27, 0, 8))
-    c.store(1, 17, 1024)
-    c.r("add", 19, 17, 27)
+    c.store(1, 17, 512 if half else 1024)
     c.r("add", 18, 11, 27)
-    for i in range(32):
-        c.i("ld", 20, 18, 8 * i)
-        off = 8 * i
-        c.word(
-            (off >> 5) << 25 | 20 << 20 | 19 << 15 | 3 << 12 | (off & 31) << 7 | 0x23,
-            "sd",
-        )
-    c.add(19, 512)
+    if half:
+        c.i("srli", 27, 27, 1)
+    c.r("add", 19, 17, 27)
+    if half:
+        with c.loop(7, 16):
+            _pairs(c, 18, 8, 23)
+            _compress(c, 19, 8)
+            c.add(18, 16)
+        c.add(19, 128)
+    else:
+        for i in range(32):
+            c.i("ld", 20, 18, 8 * i)
+            off = 8 * i
+            c.word(
+                (off >> 5) << 25
+                | 20 << 20
+                | 19 << 15
+                | 3 << 12
+                | (off & 31) << 7
+                | 0x23,
+                "sd",
+            )
+        c.add(19, 512)
     if fused:
-        _shared_prefix(c, capacity, columns, True, batched, wide)
+        _shared_prefix(c, capacity, columns, True, batched, wide, half)
     else:
         _unfused(c, capacity, paired, shared, columns)
     offset = 4 * (len(c.words) - guard)
@@ -708,6 +779,7 @@ def upgrade(
     fused=False,
     batched=False,
     wide=False,
+    half=False,
 ):
     p = programs[0]
     old = recurrent(unroll=8, block=4)
@@ -719,6 +791,7 @@ def upgrade(
         fused=fused,
         batched=batched,
         wide=wide,
+        half=half,
     )
     if sum(s.data == old for s in p.steps) != 18:
         raise ValueError("History requires all 18 scheduled delta kernels")

@@ -64,10 +64,14 @@ def run(
     split_rms=False,
     compact=False,
     batched_history=False,
+    half_history=False,
     refs=(),
 ):
     from tokenizers import Tokenizer
 
+    if half_history and batched_history:
+        raise ValueError("Compare one history change at a time")
+    batched_history = batched_history or half_history
     if batched_history and (
         compact or split_rms or not refs or paths[0].resolve() != paths[1].resolve()
     ):
@@ -83,7 +87,8 @@ def run(
         raise ValueError("Use the same package twice to compare RMSNorm")
     for path in paths:
         split = compact or batched_history or (split_rms and bool(models))
-        batched = batched_history and bool(models)
+        half = half_history and bool(models)
+        batched = half_history or (batched_history and bool(models))
         free = rt.free_bytes(device)
         m = TextModel(
             parallel_attention(load(path)),
@@ -94,6 +99,7 @@ def run(
             split_rms=split,
             te_controls=compact or batched_history,
             batched_history=batched,
+            half_history=half,
         )
         m.bind()
         m.bind_greedy()
@@ -102,6 +108,7 @@ def run(
             dict(
                 name=path.name,
                 batched_history=batched,
+                half_history=half,
                 split_rms=split,
                 bytes=path.stat().st_size,
                 resident=free - rt.free_bytes(device),
@@ -168,6 +175,11 @@ if __name__ == "__main__":
     p.add_argument("--refs", nargs="+", type=Path, default=[])
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
+    p.add_argument(
+        "--half-history",
+        action="store_true",
+        help="Store DeltaNet keys and updates in FP16 (implies batched history, changes results)",
+    )
     a = p.parse_args()
     before = rt.free_bytes(a.device)
     row = run(
@@ -177,6 +189,7 @@ if __name__ == "__main__":
         split_rms=a.split_rms,
         compact=a.compact,
         batched_history=a.batched_history,
+        half_history=a.half_history,
         refs=a.refs,
     )
     after = rt.free_bytes(a.device)

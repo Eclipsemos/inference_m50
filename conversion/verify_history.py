@@ -90,6 +90,15 @@ def validate(device):
     )
 
 
+def unpack_history(bits):
+    """Read 128 half keys, 128 half deltas and eight FP32 words per head and row."""
+    if bits.dtype != np.int16 or bits.ndim != 3 or bits.shape[-1] != 272:
+        raise ValueError("Expected a packed history")
+    values = bits[..., :256].view("f2").astype("f")
+    decay = bits[..., 256:].copy().view("f")
+    return np.concatenate([values, decay], axis=-1)
+
+
 def compare_rows(
     device,
     *,
@@ -98,11 +107,13 @@ def compare_rows(
     fused=False,
     batched=False,
     wide=False,
+    half=False,
     cap=64,
 ):
     from statistics import median
     from .xh2_link import Linked
 
+    wide = wide or half
     batched = batched or wide
     fused = fused or batched
     data = [
@@ -113,7 +124,8 @@ def compare_rows(
             columns=fused or (columns and i),
             fused=batched or (fused and i),
             batched=wide or (batched and i),
-            wide=wide and i,
+            wide=half or (wide and i),
+            half=half and i,
         )
         for i in (False, True)
     ]
@@ -133,9 +145,15 @@ def compare_rows(
 
     def check(name, step):
         a, b = [m.get_output(name).numpy() for m in mods]
+        if half and name == "delta_state":
+            b = unpack_history(b)
+            np.testing.assert_array_equal(
+                a[..., :128].astype("f2").astype("f"), b[..., :128]
+            )
+            np.testing.assert_array_equal(a[..., 256:], b[..., 256:])
         if not (np.isfinite(a).all() and np.isfinite(b).all()):
             raise ValueError(f"Nonfinite output at {step} {name}")
-        if not batched or wide:
+        if not half and (not batched or wide):
             np.testing.assert_array_equal(
                 a.view("u4"), b.view("u4"), err_msg=f"{step} {name}"
             )
@@ -143,9 +161,11 @@ def compare_rows(
         peak = float(np.max(np.abs(a - b)))
         peaks[name] = max(peaks.get(name, 0.0), peak)
         limit = 1e-6 if name == "y" else 3e-6
+        if half:
+            limit = 1e-4 if name == "y" else 3e-3
         if peak > limit:
             raise ValueError(f"Excess error {peak} at {step} {name}")
-        if name == "delta_state":
+        if not half and name == "delta_state":
             for region in (slice(0, 128), slice(256, None)):
                 np.testing.assert_array_equal(
                     a[..., region].view("u4"), b[..., region].view("u4")
@@ -217,7 +237,8 @@ def compare_rows(
         fused_update=fused,
         batched=batched,
         peaks=peaks,
-        bitwise=not batched or wide,
+        bitwise=not half and (not batched or wide),
+        half=half,
         wide=wide,
         guards=True,
     )
@@ -302,6 +323,7 @@ if __name__ == "__main__":
     )
     p.add_argument("--shared-dots", action="store_true")
     p.add_argument("--capacity", type=int, choices=(64, 256), default=64)
+    p.add_argument("--half-history", action="store_true")
     p.add_argument("--wide-history", action="store_true")
     p.add_argument("--batched-history", action="store_true")
     p.add_argument("--fused-update", action="store_true")
@@ -318,6 +340,7 @@ if __name__ == "__main__":
                 args.fused_update,
                 args.batched_history,
                 args.wide_history,
+                args.half_history,
                 bool(args.model or args.paired),
             )
         )
@@ -325,10 +348,13 @@ if __name__ == "__main__":
     ):
         p.error("Choose one standalone kernel comparison")
     if args.capacity != 64 and not (
-        args.fused_update or args.batched_history or args.wide_history
+        args.fused_update
+        or args.batched_history
+        or args.wide_history
+        or args.half_history
     ):
         p.error(
-            "Use --fused-update, --wide-history or --batched-history for the 256-position kernel test"
+            "Use --half-history, --fused-update, --wide-history or --batched-history for the 256-position kernel test"
         )
     if bool(args.model) != bool(args.refs):
         p.error("Supply model and CPU references together")
@@ -346,6 +372,7 @@ if __name__ == "__main__":
                 fused=args.fused_update,
                 batched=args.batched_history,
                 wide=args.wide_history,
+                half=args.half_history,
                 cap=args.capacity,
             )
             if args.paired
@@ -354,6 +381,7 @@ if __name__ == "__main__":
             or args.fused_update
             or args.batched_history
             or args.wide_history
+            or args.half_history
             else validate(args.device)
         )
     )

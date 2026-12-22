@@ -78,6 +78,7 @@ class Worker:
         split_rms=False,
         te_controls=False,
         batched_history=False,
+        half_history=False,
     ):
         self.device = device
         self.model = TextModel(
@@ -89,6 +90,7 @@ class Worker:
             split_rms=split_rms,
             te_controls=te_controls,
             batched_history=batched_history,
+            half_history=half_history,
         )
         self.model.bind()
         self.device_greedy = device_greedy
@@ -259,6 +261,7 @@ def build(
     split_rms=False,
     te_controls=False,
     batched_history=False,
+    half_history=False,
 ):
     from tokenizers import Tokenizer
 
@@ -271,6 +274,7 @@ def build(
     ):
         raise ValueError("Check Qwen3.5 tokenizer")
     programs = load(model)
+    batched_history = batched_history or half_history
     history = history or batched_history
     linked = linked or history or device_greedy or split_rms or te_controls
     if parallel or linked:
@@ -286,6 +290,7 @@ def build(
             split_rms,
             te_controls,
             batched_history,
+            half_history,
         )
         for d in devices
     ]
@@ -331,6 +336,11 @@ if __name__ == "__main__":
         help="Use linked short-context delta history (changes FP32 rounding)",
     )
     parser.add_argument("--parallel-attention", action="store_true")
+    parser.add_argument(
+        "--half-history",
+        action="store_true",
+        help="Store DeltaNet keys and updates in FP16 (implies batched history, changes results)",
+    )
     args = parser.parse_args()
     with build(
         args.model,
@@ -345,6 +355,7 @@ if __name__ == "__main__":
         args.split_rms,
         args.te_controls,
         args.batched_history,
+        args.half_history,
     ) as service:
         print(
             f"Serving {service.model_id} on http://127.0.0.1:{service.server_port}",

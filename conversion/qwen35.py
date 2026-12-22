@@ -431,6 +431,7 @@ class TextModel:
         wide_io=True,
         staged=True,
         batched_history=False,
+        half_history=False,
         wide_history=True,
         interleaved=True,
         grouped_attention=True,
@@ -481,6 +482,8 @@ class TextModel:
             or (chunk_size > 1 and not self.fused)
         ):
             raise ValueError("Invalid prefill chunk size or program")
+        if half_history and not (batched_history and wide_history):
+            raise ValueError("Half history requires wide batched updates")
         if batched_history and not history:
             raise ValueError("Batched history requires history")
         self.batched_history = batched_history
@@ -496,6 +499,7 @@ class TextModel:
                 fused=shared_dots and history_columns and fused_update,
                 batched=batched_history,
                 wide=batched_history and wide_history,
+                half=half_history,
             )
         self.paired = linked if paired is None else paired
         if self.paired:
@@ -776,7 +780,14 @@ if __name__ == "__main__":
         help="Use linked short-context delta history (changes FP32 rounding)",
     )
     run.add_argument("--parallel-attention", action="store_true")
+    run.add_argument(
+        "--half-history",
+        action="store_true",
+        help="Store DeltaNet keys and updates in FP16 (implies batched history, changes results)",
+    )
     args = parser.parse_args()
+    if args.action == "run" and args.half_history and args.second_device is not None:
+        parser.error("--half-history requires a single device")
     if args.action == "compile":
         packed = {}
         if args.compact and args.narrow:
@@ -808,6 +819,7 @@ if __name__ == "__main__":
 
         tok = Tokenizer.from_file(str(args.tokenizer))
         programs = load(args.path)
+        args.batched_history |= args.half_history
         args.history |= args.batched_history
         args.linked |= (
             args.history or args.device_greedy or args.split_rms or args.te_controls
@@ -822,6 +834,7 @@ if __name__ == "__main__":
                 linked=args.linked,
                 history=args.history,
                 batched_history=args.batched_history,
+                half_history=args.half_history,
                 split_rms=args.split_rms,
                 te_controls=args.te_controls,
             )
