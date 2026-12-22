@@ -70,7 +70,7 @@ def _layout(mask, half, block, i, large):
     )
 
 
-def _prepare(core, tile, half, block, parity, large=False):
+def _prepare(core, tile, half, block, parity, large=False, *, formatted=False):
     # Tiles 0/1 and 2/3 alternate issuing the layout and distribution packets.
     # Both sides observe the same sequence of twelve completion events.
     mask = (0x100 + (1 << (tile * 2 + core))) << 48
@@ -98,12 +98,12 @@ def _prepare(core, tile, half, block, parity, large=False):
         )
         yield (60, event)
     producer = tile // 2 == parity
-    if producer:
+    if producer and not formatted:
         yield _layout(mask, half, block, 0, large)
         yield _layout(mask, half, block, 1, large)
     shared = (0x100 + (0x11 << (core + 2 * (tile % 2)))) << 48
     for row in range(3):
-        if producer:
+        if producer and not formatted:
             yield (60, 0x39)
             yield (60, 0x3A)
             if row < 2:
@@ -113,15 +113,22 @@ def _prepare(core, tile, half, block, parity, large=False):
             event = 0x3B + parity * 48 + (tile % 2) * 12 + col * 3 + (0, 2, 1)[row]
             if producer:
                 lane = (0, 2, 1, 3)[col] + 4 * (row % 2)
+                addr = base + lane * 0x600000
+                if formatted:
+                    # Six K slices per 1024 rows (5 x 192, 1 x 64).
+                    # Read each half-slice directly from the B load destination.
+                    index = 2 * row + col % 2
+                    offset = 65536 * (half * 4 + block) + 12288 * index
+                    offset += (lane % 2) * (2048 if index == 5 else 6144)
+                    addr = 0xC0000000 + (offset << 10)
                 yield (
                     44,
                     0x400000004201F003 if row == 2 and col % 2 else 0x400000004205F003,
-                    base + lane * 0x600000,
+                    addr,
                     shared + (0x40 << col) + 1 + parity * 32,
                     (0, 0xC00000000000, 0x600000000000)[row]
                     + 0x2000000400
-                    + (base >> 2)
-                    + lane * 0x180000
+                    + (addr >> 2)
                     + event,
                 )
             yield (60, event)
@@ -150,6 +157,7 @@ def _active(
     prepacked=False,
     trim_rows=False,
     direct_cols=None,
+    formatted=False,
 ):
     route = (core << 25) + (tile << 23)
     signal = 0x8000000 + route
@@ -250,7 +258,7 @@ def _active(
         groups = 2 * ((width + 255) // 256)
     for half in range(2):
         for j in range(groups):
-            yield from _prepare(core, tile, half, j // 2, j % 2)
+            yield from _prepare(core, tile, half, j // 2, j % 2, formatted=formatted)
             if j:
                 yield (60, 7)
             yield _compute(half, j, rows)
@@ -292,6 +300,7 @@ def program(
     prepacked=False,
     trim_rows=False,
     direct_cols=None,
+    formatted=False,
 ):
     """Emit packets, SYSTEM immediates and shared slab calls in hart order."""
     if type(hart) is not int or not 0 <= hart < 32:
@@ -302,6 +311,8 @@ def program(
         n != N or type(rows) is not int or rows not in (1, 4, 8, 16, 32, 64)
     ):
         raise ValueError("Unsupported small-row tensor schedule")
+    if formatted and direct_cols is None:
+        raise ValueError("Formatted weights require direct columns")
     if direct_cols is not None and (
         not prepacked
         or not trim_rows
@@ -334,6 +345,7 @@ def program(
             prepacked=prepacked,
             trim_rows=trim_rows,
             direct_cols=direct_cols,
+            formatted=formatted,
         )
     yield (0xF00,)
     yield (0xFF0,)

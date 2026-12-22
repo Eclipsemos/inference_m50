@@ -144,6 +144,7 @@ def assemble(
     prepacked=False,
     trim_rows=False,
     direct_cols=None,
+    formatted=False,
 ):
     """Include function offsets so the ELF inspector can resolve calls."""
     plans = [
@@ -156,6 +157,7 @@ def assemble(
                 prepacked=prepacked,
                 trim_rows=trim_rows,
                 direct_cols=direct_cols,
+                formatted=formatted,
             )
         )
         for h in range(32)

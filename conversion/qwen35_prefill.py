@@ -10,6 +10,7 @@ from .graph import _layout
 from .qwen35_prepack import product as prepacked_product
 from .qwen35_tiles import product as direct_product
 from .qwen35_swiglu import swiglu
+from .qwen35_layout import product as formatted_product
 from .qwen35_te import CHUNK, CHUNKS, ROWS, N, pack, matmul, reduce_join, reduce_tile
 
 
@@ -40,6 +41,8 @@ def expand(steps, chunk=CHUNK):
                 data = _product(n, chunk)
             elif s.data == prepacked_product(n):
                 data = prepacked_product(n, chunk)
+            elif s.data == formatted_product(n):
+                data = formatted_product(n, chunk)
             elif s.data == direct_product(n):
                 data = direct_product(n, chunk)
             else:

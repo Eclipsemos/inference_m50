@@ -53,6 +53,7 @@ def run(
     cold_baseline=False,
     linked=False,
     pairs_only=False,
+    layout=False,
 ):
     if n < 2 or rounds < 2:
         raise ValueError("Expected at least two tokens and rounds")
@@ -70,8 +71,8 @@ def run(
             programs,
             device,
             chunk_size=chunk,
-            linked=pairs_only or (bool(models) and linked),
-            paired=bool(models) and pairs_only,
+            linked=layout or pairs_only or (bool(models) and linked),
+            paired=layout or (bool(models) and pairs_only),
         )
         model.bind()
         prepared = bool(models) or not cold_baseline
@@ -142,6 +143,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare linked decoder with and without paired memory accesses",
     )
+    p.add_argument(
+        "--layout",
+        action="store_true",
+        help="Run both packages with linked decode and paired loads",
+    )
     p.add_argument("--linked", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
@@ -163,6 +169,7 @@ if __name__ == "__main__":
         cold_baseline=args.cold_baseline,
         linked=args.linked,
         pairs_only=args.pairs_only,
+        layout=args.layout,
     )
     after = rt.free_bytes(args.device)
     if before != after:
