@@ -13,6 +13,7 @@ from .qwen35_swiglu import swiglu
 from .qwen35_controls import controls
 from .qwen35_rms import scale_pack
 from .qwen35_conv import projected_conv
+from .qwen35_gate import gate_pack
 from .qwen35_layout import product as formatted_product
 from . import qwen35_wide as wide
 from .qwen35_te import (
@@ -90,6 +91,12 @@ def expand(steps, chunk=CHUNK):
             options["residual"] = residual
         elif outs[0][0] == "te_padded" and s.data == scale_pack():
             builder, args = scale_pack, ()
+            options["chunk"] = 1
+        elif outs[0][0] == "te_padded" and len(outs) == 2:
+            projected = ins[0][0] == "y0"
+            if (s.inputs[0] in products) != projected or s.inputs[1] in products:
+                raise ValueError("Unexpected attention gate inputs")
+            builder, args = gate_pack, ("swiglu" if projected else "sigmoid_mul",)
             options["chunk"] = 1
         elif outs[0][0] == "te_padded" and len(outs) > 1:
             builder, args = pack_down, ()

@@ -471,6 +471,17 @@ def _segments(count, pairs, width=240):
         start = end
 
 
+def _stream_segments(count, pairs, streams):
+    """Finish the current pair or stream before the next launch."""
+    start = 0
+    end = 0
+    while end < count:
+        end += streams.get(end, 2 if end in pairs else 1)
+        if end - start >= 120 or end == count:
+            yield slice(start, end)
+            start = end
+
+
 class Segmented:
     """One ordered driver group of shorter kernels for batched greedy decode."""
 
@@ -490,7 +501,15 @@ class Segmented:
         if any(m.manager is not modules[0].manager for m in modules):
             raise ValueError("Expected shared device and workspace")
         pairs = find_pairs(blobs, modules, staged=staged) if dual else {}
-        segments = list(_segments(len(blobs), pairs))
+        if staged and stream_projections:
+            # Shorten long device-greedy launches without breaking a stream
+            # of products sharing one activation. The whole group still
+            # executes synchronously with the same total timeout budget.
+            layouts = _stream_layouts(blobs, modules) if stream_mlp else blobs
+            streams = find_streams(layouts, modules)
+            segments = list(_stream_segments(len(blobs), pairs, streams))
+        else:
+            segments = list(_segments(len(blobs), pairs))
         self.parts = [
             Linked(
                 blobs[s],

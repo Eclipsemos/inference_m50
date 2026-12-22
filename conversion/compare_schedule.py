@@ -84,9 +84,10 @@ def run(
     stream_mlp=False,
     packed_norm=False,
     projected_conv=False,
+    packed_gate=False,
     device_greedy=False,
 ):
-    half = packed_norm or projected_conv
+    half = packed_norm or projected_conv or packed_gate
     streamed = stream_projections or stream_mlp or half
     packed = grouped_packs or streamed
     if (residual_sums or packed) and not split_rms:
@@ -122,6 +123,7 @@ def run(
         stream_mlp,
         packed_norm,
         projected_conv,
+        packed_gate,
     )
     if device_greedy and not half:
         raise ValueError("Device selection comparison requires packed normalization")
@@ -177,8 +179,9 @@ def run(
             or (stream_projections and bool(models)),
             stream_mlp=half or (stream_mlp and bool(models)),
             half_history=half,
-            packed_norm=projected_conv or (packed_norm and bool(models)),
-            projected_conv=projected_conv and bool(models),
+            packed_norm=packed_gate or projected_conv or (packed_norm and bool(models)),
+            projected_conv=packed_gate or (projected_conv and bool(models)),
+            packed_gate=packed_gate and bool(models),
         )
         model = TextModel(
             programs,
@@ -226,6 +229,8 @@ def run(
             and len(executed.steps) != len(models[0].session.variants[0].steps) - 72
         ):
             raise ValueError("Expected 24 groups of four MLP packing steps")
+        if packed_gate and models and len(executed.steps) != specs[0]["steps"] - 66:
+            raise ValueError("Expected 18 projected and six sigmoid gates")
         if projected_conv and models and len(executed.steps) != specs[0]["steps"] - 18:
             raise ValueError("Expected 18 convolutions consuming QKV projections")
         if packed_norm and models and len(executed.steps) != specs[0]["steps"] - 48:
@@ -523,6 +528,11 @@ if __name__ == "__main__":
         help="Measure decoding with on-device selection and check token IDs and state only",
     )
     p.add_argument(
+        "--packed-gate",
+        action="store_true",
+        help="Compare attention gates with and without fused activation packing",
+    )
+    p.add_argument(
         "--projected-conv",
         action="store_true",
         help="Compare separate QKV reconstruction against direct convolution",
@@ -569,6 +579,7 @@ if __name__ == "__main__":
         stream_mlp=args.stream_mlp,
         packed_norm=args.packed_norm,
         projected_conv=args.projected_conv,
+        packed_gate=args.packed_gate,
         device_greedy=args.device_greedy,
         split_rms=args.split_rms,
     )

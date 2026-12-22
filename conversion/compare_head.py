@@ -102,6 +102,7 @@ def run(
             half_history=half,
             packed_norm=False,
             projected_conv=False,
+            packed_gate=False,
         )
         m.bind()
         m.bind_greedy()

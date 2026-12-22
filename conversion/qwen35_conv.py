@@ -19,30 +19,12 @@ def packed_weights(w):
     return bits.reshape(-1, 4, 4).swapaxes(1, 2).copy()
 
 
-def _projection(c, ptr):
+def _state_pair(c, ptr):
     # f16..25 hold activation constants. Reconstruct the four channels
     # using the same order as reduce4 and pack two pairs for the state shift.
-    c.add(20, 0, ptr)
-    c.li(22, 2 * N)
-    for j in range(4):
-        c.i("ld", 23 + j, 20, 0)
-        if j < 3:
-            c.r("add", 20, 20, 22)
-    c.add(ptr, 8)
-    for j, f in enumerate((1, 8, 12, 26)):
-        for i in range(4):
-            c.word(122 << 25 | (23 + i) << 15 | (f + i) << 7 | 83, "fp_raw")
-            if j < 3:
-                c.i("srli", 23 + i, 23 + i, 16)
-    for f in (1, 8, 12, 26):
-        for i in range(4):
-            c.word(
-                32 << 25 | 2 << 20 | (f + i) << 15 | 7 << 12 | (f + i) << 7 | 83,
-                "fp_raw",
-            )
-    for op, b in (("mul", None), ("add", 2), ("add", 1), ("mul", None), ("add", 0)):
-        for f in (1, 8, 12, 26):
-            c.fp(op, f + 3, f + 3, 6 if b is None else f + b)
+    from .qwen35_wide import reconstruct4
+
+    reconstruct4(c, ptr)
     for i, f in enumerate((4, 11, 15, 29)):
         c.word(112 << 25 | f << 15 | (23 + i) << 7 | 83, "fp_raw")
         c.word(32 << 20 | (23 + i) << 15 | 1 << 12 | (23 + i) << 7 | 19, "slli")
@@ -74,7 +56,7 @@ def projected_conv(*, row=0, chunk=1):
         with c.loop(7, 16):
             for j in range(6):
                 c.i("ld", 14 + j, 13, 8 * j)
-            _projection(c, 3)
+            _state_pair(c, 3)
             for j in range(2):
                 _shift_history(c, start=14 + 3 * j, current=20 + j, offset=24 * j)
             for t in range(4):

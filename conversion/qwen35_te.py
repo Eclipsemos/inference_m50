@@ -91,9 +91,9 @@ def _peak(c):
     c.fp("max", 1, 10, 10)
 
 
-def _stripes(c):
+def _stripes(c, count=WIDTH // 32):
     """Split four values at a time and convert each FP16 result only once."""
-    with c.loop(6, WIDTH // 128):
+    with c.loop(6, count // 4):
         for j in range(2):
             c.i("ld", 22 + j, 10, 8 * j)
         for j in range(2):

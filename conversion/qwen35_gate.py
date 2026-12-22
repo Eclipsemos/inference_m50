@@ -1,0 +1,123 @@
+"""Fuse 2048-wide attention gates with both input tiles of the output projection."""
+
+from collections import Counter
+from dataclasses import replace
+from functools import lru_cache
+
+from inference.xh2_te_codegen import WORKSPACE_OFFSET
+from inference.xh2_vector import _branch
+from .block import Step
+from .graph import plan
+from .pointwise import activation4, exp_setup, gate4
+from .qwen35_history import _pairs
+from .qwen35_kernels import Kernel, parallel, partition, tensor
+from .qwen35_te import N, WIDTH, GROUP, _rows, _offset, _split_scale, _stripes, pack
+from .qwen35_wide import out4, reconstruct4, tile
+
+
+@lru_cache(None, typed=True)
+def gate_pack(op, *, row=0, chunk=1):
+    """Each hart owns one complete 64-channel group, including its scale."""
+    if op not in ("swiglu", "sigmoid_mul"):
+        raise ValueError("Unknown attention gate")
+    projected = op == "swiglu"
+    x = _rows("y0", N, row, chunk) if projected else tensor("x", (1, N))
+    c = Kernel(
+        [x, tensor("b", (1, N))],
+        [_rows(k, N, row, chunk) for k in ("te_padded", "te_padded_1")],
+    )
+    c.i("ld", 19, 5, WORKSPACE_OFFSET)
+    if projected:
+        _offset(c, 10, row)
+    for ptr, size in [(10, 2 if projected else 4), (11, 4), (19, 4)]:
+        partition(c, ptr, GROUP * size)
+    # Harts 0..15 fill tile 0. Harts 16..31 fill tile 1.
+    c.i("srli", 29, 28, 4)
+    c.words.append(_branch(29, 0, 8) & ~(1 << 12))
+    c.add(12, 0, 13)
+    _offset(c, 12, row)
+    c.i("andi", 28, 28, 15)
+    c.li(29, GROUP * 2)
+    c.r("mul", 29, 28, 29)
+    c.r("add", 12, 12, 29)
+    c.const(0, 0)
+    c.const(6, 1 / 64)
+    exp_setup(c)
+    c.li(21, 0x37800000)  # FP32 2**-16, the packer's peak floor.
+    with c.loop(7, GROUP // 4):
+        if projected:
+            reconstruct4(c, 10)
+            for i, f in enumerate((4, 11, 15, 29)):
+                c.fp("add", 12 + i, 0, f)
+        else:
+            _pairs(c, 10, 12, 16)
+            c.add(10, 16)
+        _pairs(c, 11, 26, 14)
+        c.add(11, 16)
+        activation4(c, op)
+        c.fp("bits", 1, 21)
+        for j in range(4):
+            c.fp("sub", 8 + j, 0, 12 + j)
+        for j in range(4):
+            c.fp("max", 8 + j, 8 + j, 12 + j)
+        c.fp("max", 8, 8, 9)
+        c.fp("max", 10, 10, 11)
+        c.fp("max", 1, 1, 8)
+        c.fp("max", 1, 1, 10)
+        c.word(112 << 25 | 1 << 15 | 21 << 7 | 83, "fp_raw")
+        out4(c, 19, (12, 13, 14, 15))
+    c.add(10, -4 * GROUP, 19)
+    c.add(11, 0, 12)
+    for j in (2, 5, 7):
+        c.li(6, j * WIDTH * 2)
+        c.r("add", 11 + j, 11, 6)
+    _split_scale(c, True)
+    c.const(9, 1)
+    _stripes(c, GROUP)
+    return parallel(c, "qwen35_te_pack", workspace=4 * N)
+
+
+def fuse(programs):
+    p = programs[0]
+    uses = Counter(x for s in p.steps for x in s.inputs)
+    uses.update(p.outputs)
+    source = {}
+    gates = {gate4(op): op for op in ("swiglu", "sigmoid_mul")}
+    packs = tuple(pack(N, k, chunk=1, sparse_write=True, wide=True) for k in (0, WIDTH))
+    target = tile(N, 1)
+    changes = {}
+    skip = set()
+    for i, s in enumerate(p.steps):
+        if s.data == target and ".te" in s.inputs[0]:
+            source[s.outputs[0]] = i
+        op = gates.get(s.data)
+        if not op or uses[s.outputs[0]] != 2:
+            continue
+        group = p.steps[i + 1 : i + 3]
+        if tuple(t.data for t in group) != packs or any(
+            t.inputs != s.outputs for t in group
+        ):
+            continue
+        x, b = s.inputs
+        if op == "swiglu":
+            if x not in source or uses[x] != 1:
+                continue
+            skip.add(source[x])
+            (x,) = p.steps[source[x]].inputs
+        changes[i] = Step(gate_pack(op), (x, b), tuple(t.outputs[0] for t in group))
+        skip.update((i + 1, i + 2))
+    if not skip:
+        return programs
+    steps = [changes.get(i, s) for i, s in enumerate(p.steps) if i not in skip]
+    layout = plan(
+        steps,
+        p.constants,
+        p.outputs,
+        separate_tiles=p.plan.get("separate_tiles", False),
+    )
+    if any(
+        layout[k] != p.plan[k]
+        for k in ("feeds", "cache", "cache_bytes", "constant_bytes")
+    ):
+        raise ValueError("Gate packing changed the graph interface")
+    return {0: replace(p, steps=steps, plan=layout)}

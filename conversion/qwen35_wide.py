@@ -9,32 +9,36 @@ from .xh2_scalar import Kernel, tensor
 from .graph import _layout
 
 
-def reduce4(c, ptr):
-    """Read four FP16 columns from each of the four rows, then reconstruct in FP32."""
+def reconstruct4(c, ptr, bases=(1, 8, 12, 26), *, stride=True):
+    """Four FP32 results in bases + 3. Default layout preserves exp constants."""
     c.add(20, 0, ptr)
-    for i in range(4):
-        c.i("ld", 23 + i, 20, 0)
-        if i < 3:
-            c.r("add", 20, 20, 22)
+    if stride:
+        c.li(22, 2 * N)
     for j in range(4):
+        c.i("ld", 23 + j, 20, 0)
+        if j < 3:
+            c.r("add", 20, 20, 22)
+    if stride:
+        c.add(ptr, 8)
+    for j, f in enumerate(bases):
         for i in range(4):
-            f = 8 + j * 4 + i
-            c.word(122 << 25 | (23 + i) << 15 | f << 7 | 83, "fp_raw")
+            c.word(122 << 25 | (23 + i) << 15 | (f + i) << 7 | 83, "fp_raw")
             if j < 3:
                 c.i("srli", 23 + i, 23 + i, 16)
-    for i in range(16):
-        f = 8 + i
-        c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
-    for op, a, b in [
-        ("mul", 3, None),
-        ("add", 3, 2),
-        ("add", 3, 1),
-        ("mul", 3, None),
-        ("add", 3, 0),
-    ]:
-        for j in range(4):
-            f = 8 + j * 4
-            c.fp(op, f + a, f + a, 6 if b is None else f + b)
+    for f in bases:
+        for i in range(4):
+            c.word(
+                32 << 25 | 2 << 20 | (f + i) << 15 | 7 << 12 | (f + i) << 7 | 83,
+                "fp_raw",
+            )
+    for op, b in (("mul", None), ("add", 2), ("add", 1), ("mul", None), ("add", 0)):
+        for f in bases:
+            c.fp(op, f + 3, f + 3, 6 if b is None else f + b)
+
+
+def reduce4(c, ptr):
+    """Read four columns of four FP16 rows, with x22 preloaded."""
+    reconstruct4(c, ptr, (8, 12, 16, 20), stride=False)
     c.add(ptr, 8)
 
 

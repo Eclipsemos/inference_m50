@@ -50,6 +50,16 @@ class LinkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             xl.Segmented([], [])
 
+    def test_stream_segments(self):
+        self.assertEqual(
+            list(xl._stream_segments(251, {242}, {116: 8, 236: 4})),
+            [slice(0, 124), slice(124, 244), slice(244, 251)],
+        )
+        self.assertEqual(
+            list(xl._stream_segments(240, {119}, {})),
+            [slice(0, 121), slice(121, 240)],
+        )
+
     def test_relocation(self):
         single = lookup(128, 1024)
         te = product(512)
