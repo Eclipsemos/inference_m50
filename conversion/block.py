@@ -177,6 +177,7 @@ class Pipeline:
     def __init__(self, steps, option, constants, state, *, slots=None):
         self.modules = []
         self.prepared = True
+        self.linked = None
         self.feeds = {}
         self.values = {}
         cleared = set()
@@ -224,6 +225,9 @@ class Pipeline:
             raise ValueError("Missing or extra graph inputs")
         for name, (mod, arg) in self.feeds.items():
             mod.set_input(arg, feeds[name])
+        if self.linked is not None and not skip_tail:
+            self.linked.run()
+            return
         active = self.modules[: len(self.modules) - skip_tail]
         if group_size == 1:
             for mod in active:

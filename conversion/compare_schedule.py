@@ -42,7 +42,7 @@ def sample(model, ids, n):
     )
 
 
-def run(paths, device, chunk, rounds, n, refs=(), *, cold_baseline=False):
+def run(paths, device, chunk, rounds, n, refs=(), *, cold_baseline=False, linked=False):
     if n < 2 or rounds < 2:
         raise ValueError("Expected at least two tokens and rounds")
     models = []
@@ -55,7 +55,9 @@ def run(paths, device, chunk, rounds, n, refs=(), *, cold_baseline=False):
             else parallel_attention(load(path))
         )
         p = programs[0]
-        model = TextModel(programs, device, chunk_size=chunk)
+        model = TextModel(
+            programs, device, chunk_size=chunk, linked=bool(models) and linked
+        )
         model.bind()
         prepared = bool(models) or not cold_baseline
         model.session.pipelines[0].prepared = prepared
@@ -68,7 +70,8 @@ def run(paths, device, chunk, rounds, n, refs=(), *, cold_baseline=False):
         specs.append(
             dict(
                 name=path.name if path else "scheduled-in-memory",
-                groups=len(groups),
+                groups=1 if model.linked else len(groups),
+                linked=model.linked,
                 prepared=prepared,
                 steps=p.plan["steps"],
                 width=p.constants[TABLE].shape[1],
@@ -118,6 +121,7 @@ if __name__ == "__main__":
     p.add_argument("--device", type=int, default=0)
     p.add_argument("--chunk", type=int, default=4)
     p.add_argument("--rounds", type=int, default=2)
+    p.add_argument("--linked", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
         "--cold-baseline",
@@ -136,6 +140,7 @@ if __name__ == "__main__":
         args.tokens,
         args.refs,
         cold_baseline=args.cold_baseline,
+        linked=args.linked,
     )
     after = rt.free_bytes(args.device)
     if before != after:

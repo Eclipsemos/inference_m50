@@ -1,0 +1,71 @@
+"""Offline checks for the linked XH2 decode image."""
+
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
+from conversion import xh2_link as xl
+from conversion.qwen35_kernels import lookup
+from conversion.qwen35_tiles import product
+from conversion.pointwise import build_pointwise
+from inference.xh2_isa import decode
+
+
+class LinkTests(unittest.TestCase):
+    def test_relocation(self):
+        single = lookup(128, 1024)
+        te = product(512)
+        image = xl.link([single, te, single])
+        a = len(xl.link([single]))
+        b = len(xl.link([te]))
+        self.assertEqual(len(image), 2 * a + b)
+        self.assertEqual(image[a + 28 : a + 92], xl._section(te)[1].tobytes()[12:76])
+        for begin, end, data in [(0, a, single), (a, a + b, te)]:
+            self.assertEqual(begin % 8, 0)
+            original = np.frombuffer(xl.link([data]), "<u4")
+            exits = np.flatnonzero(original == xl._EXIT)
+            self.assertEqual(len(exits), 32)
+            actual = np.frombuffer(image[begin:end], "<u4")
+            for pos in exits:
+                ins = decode(int(actual[pos]))
+                self.assertEqual((ins.op, ins.rd), ("jal", 0))
+                self.assertEqual(begin + 4 * pos + ins.imm, end)
+        self.assertEqual(np.count_nonzero(np.frombuffer(image, "<u4") == xl._EXIT), 32)
+
+    def test_large_table(self):
+        op = lookup(128, 1024)
+        stride = len(xl.link([op]))
+        image = xl.link([op] * 514)
+        for i in (0, 255, 256, 511, 512, 513):
+            w = np.frombuffer(image, "<u4", 7, offset=i * stride)
+            self.assertEqual(decode(int(w[3])).imm + decode(int(w[5])).imm, 8 * i)
+
+    def test_invalid(self):
+        for blobs in [
+            [],
+            [b""] * 4097,
+            [build_pointwise("add", (1, 32), threaded=True)],
+        ]:
+            with self.assertRaises(ValueError):
+                xl.link(blobs)
+
+    def test_rebinding(self):
+        plan = xl.Linked.__new__(xl.Linked)
+        plan.device = Mock()
+        mod = SimpleNamespace(
+            sync=Mock(), io=object(), manager=SimpleNamespace(workspace=None)
+        )
+        plan.bindings = [(mod, mod.io)]
+        plan.workspace = None
+        plan.launch = object()
+        plan.run()
+        plan.device.submit_prepared.assert_called_once_with([plan.launch])
+        mod.manager.workspace = object()
+        with self.assertRaises(ValueError):
+            plan.run()
+        mod.manager.workspace = None
+        mod.io = None
+        with self.assertRaises(ValueError):
+            plan.run()
+        plan.device.submit_prepared.assert_called_once()

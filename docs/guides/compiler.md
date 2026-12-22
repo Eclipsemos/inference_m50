@@ -16,6 +16,8 @@ python3 -m conversion.qwen35 run "$PACKAGE" "$MODEL/tokenizer.json" \
   'The capital of France is' --device 0 --count 3 --parallel-attention
 ```
 
+对于 M10 的 0.8B 包，在 `run` 或独立服务命令后增加 `--linked` 可试用[一次提交的解码图](../reports/qwen35/m11.md)。该选项包含并行注意力，单卡使用。与官方 GGUF 共卡时请注意报告中的加载顺序限制。
+
 `run` 使用给定文本直接续写，不套用聊天模板。受控样例的前三个输出解码为 ` Paris.\n`。这里使用逐位置预填充，下面的配对基准会使用分块预填充。只加载可信产物，包内含设备可执行代码。
 
 ## 从原始权重构建

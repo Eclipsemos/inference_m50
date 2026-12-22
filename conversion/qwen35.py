@@ -400,7 +400,9 @@ def parallel_attention(programs):
 
 
 class TextModel:
-    def __init__(self, programs, device=0, *, group_size=None, chunk_size=1):
+    def __init__(
+        self, programs, device=0, *, group_size=None, chunk_size=1, linked=False
+    ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
         keys = [
@@ -427,6 +429,7 @@ class TextModel:
             or (chunk_size > 1 and not self.fused)
         ):
             raise ValueError("Invalid prefill chunk size or program")
+        self.linked = linked
         self.chunk_size = chunk_size
         self.chunk = None
         default_group = MAX_GROUP_SIZE if self.fused else 1
@@ -451,6 +454,14 @@ class TextModel:
 
             self.chunk = Prefill(
                 self.session, self.tail, self.group_size, self.chunk_size
+            )
+
+        pipe = self.session.pipelines[0]
+        if self.linked and pipe.linked is None:
+            from .xh2_link import Linked
+
+            pipe.linked = Linked(
+                [s.data for s in self.session.variants[0].steps], pipe.modules
             )
 
     @staticmethod
@@ -560,6 +571,7 @@ if __name__ == "__main__":
     run.add_argument("--split-after", type=int, default=12)
     run.add_argument("--count", type=int, default=4)
     run.add_argument("--group-size", type=int)
+    run.add_argument("--linked", action="store_true")
     run.add_argument("--parallel-attention", action="store_true")
     args = parser.parse_args()
     if args.action == "compile":
@@ -593,13 +605,17 @@ if __name__ == "__main__":
 
         tok = Tokenizer.from_file(str(args.tokenizer))
         programs = load(args.path)
-        if args.parallel_attention:
+        if args.parallel_attention or args.linked:
             programs = parallel_attention(programs)
         if args.second_device is None:
-            model = TextModel(programs, args.device, group_size=args.group_size)
+            model = TextModel(
+                programs, args.device, group_size=args.group_size, linked=args.linked
+            )
         else:
             from .qwen35_split import SplitModel
 
+            if args.linked:
+                parser.error("Linked decoding requires a single device")
             if args.group_size is not None:
                 parser.error("Layer split uses the default group size")
             model = SplitModel(
