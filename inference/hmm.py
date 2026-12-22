@@ -1,7 +1,8 @@
 """Read XH2 HMM0 / HMMS metadata from a standalone file or Houmo GGUF.
 
-Only the layouts described in conversion/m4.md are supported. No SDK or device
-access. Offsets are relative to the current graph, including inside a GGUF.
+Only the layouts described in docs/reports/runtime/formats.md are supported.
+No SDK or device access. Offsets are relative to the current graph, including
+inside a GGUF.
 """
 
 import argparse

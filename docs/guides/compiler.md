@@ -1,0 +1,96 @@
+# 独立编译与运行 Qwen3.5
+
+[文档首页](../README.md) / [编译入口](../../conversion/README.md) / 独立编译器
+
+这条路径从 Qwen3.5 原始 BF16 权重生成项目的 `.xh2` 文本程序包。编译使用 Python 和 NumPy，推理使用项目运行时和 M50 驱动。要用 `inference/run.sh` 部署 GGUF，请改看[后摩工具链](vendor-build.md)。
+
+## 运行已有程序包
+
+在已安装 XH2A 驱动的 Linux ARM64 主机上，从仓库根目录执行。使用与模型匹配的原始 `tokenizer.json`。如果只在 `inference/deps` 安装过分词器，先运行 `export PYTHONPATH="$PWD/inference/deps${PYTHONPATH:+:$PYTHONPATH}"`。也可以使用[首页的虚拟环境](../../README.md#在-m50-上生成第一条回答)。
+
+```bash
+export MODEL=/path/to/Qwen3.5-0.8B
+export PACKAGE=/path/to/m9-08.xh2
+export OPENBLAS_NUM_THREADS=1
+python3 -m conversion.qwen35 run "$PACKAGE" "$MODEL/tokenizer.json" \
+  'The capital of France is' --device 0 --count 3 --parallel-attention
+```
+
+`run` 使用给定文本直接续写，不套用聊天模板。受控样例的前三个输出解码为 ` Paris.\n`。这里使用逐位置预填充，下面的配对基准会使用分块预填充。只加载可信产物，包内含设备可执行代码。
+
+## 从原始权重构建
+
+准备 Python 3.10 或更高版本和 NumPy。输入目录需要 `config.json`、对应 `tokenizer.json` 和**恰好一份**未分片的 `*.safetensors`。编译器读取 `model.language_model.` 下的文本权重。输入版本和校验值见 [0.8B](../reports/qwen35/text-compiler.md#编译和执行) 与 [2B](../reports/qwen35/m7.md#m78-扩展至-qwen35-2b)。
+
+以下示例复现 M9 的高精度路径。每步写入新文件，保留中间包便于比较。编译主机需有足够空间同时存放原始权重、中间包和最终产物。仅 2B 的两个中间包就约 17.1 GB。分开编译和推理时，只需将最终包及匹配的分词器送到板端。
+
+### 0.8B
+
+```bash
+export MODEL=/path/to/Qwen3.5-0.8B
+export PACKAGE=build/08/m9-08.xh2
+mkdir -p build/08
+python3 -m conversion.qwen35 compile "$MODEL" --narrow --capacity 256 -o build/08/narrow.xh2
+python3 -m conversion.qwen35 optimize build/08/narrow.xh2 -o build/08/fast.xh2
+python3 -m conversion.qwen35 schedule build/08/fast.xh2 -o build/08/m83.xh2
+python3 -m conversion.qwen35_prepack build/08/m83.xh2 -o "$PACKAGE"
+```
+
+### 2B
+
+已发布的 2B 基线在 `compile --narrow` 后直接执行 `schedule`。保留这条顺序可与留档的 2,036 步图对照。
+
+```bash
+export MODEL=/path/to/Qwen3.5-2B
+export PACKAGE=build/2b/m9-2b.xh2
+mkdir -p build/2b
+python3 -m conversion.qwen35 compile "$MODEL" --narrow --capacity 256 -o build/2b/narrow.xh2
+python3 -m conversion.qwen35 schedule build/2b/narrow.xh2 -o build/2b/m83.xh2
+python3 -m conversion.qwen35_prepack build/2b/m83.xh2 -o "$PACKAGE"
+```
+
+| 步骤 | 改变了什么 |
+|---|---|
+| [compile --narrow](../../conversion/qwen35.py) | 将文本塔编译为带四行投影的融合图，同时启用张量引擎 |
+| [optimize](../reports/qwen35/m7.md#m75-融合残差与门控) | 合并残差和门控，0.8B 的执行步骤从 1,152 降到 1,098 |
+| [schedule](../../conversion/qwen35_schedule.py) | 对独立投影排序，提前合并词表分片，重新规划临时显存 |
+| [prepack](../../conversion/qwen35_prepack.py) | 把已识别的窄行投影权重离线转换为 G32E8，运行时直接读取 |
+
+`--compact` 是另一组低位宽实验。它与 `--narrow` 互斥，不能沿用上面的预布局流程。请先看[量化误差](../reports/qwen35/m8.md#m82-整模编译与精度筛选)。
+
+## 独立 HTTP 服务
+
+环境变量沿用上面选定的一组 `MODEL`、`PACKAGE`。使用融合窄行图，每卡一个实例。双卡改用 `--devices 0 1`。
+
+```bash
+python3 -m conversion.serve_qwen35 "$PACKAGE" "$MODEL/tokenizer.json" --devices 0 --port 18068
+```
+
+在另一终端先查模型 ID。示例使用 0.8B，2B 换成 `qwen3.5-2b-xh2`。
+
+```bash
+curl -fsS http://127.0.0.1:18068/v1/models
+curl -fsS http://127.0.0.1:18068/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3.5-0.8b-xh2","messages":[{"role":"user","content":"中国的首都是哪里？只回答城市名。"}],"max_tokens":3}'
+```
+
+服务绑定回环地址，`/v1/chat/completions` 只接受单条 user 消息，`/v1/completions` 可用 `prompt` 续写。仅支持 `temperature=0`、`n=1`、`stream=false`。总长度受编译时容量限制。早期独立服务的验证范围见[服务报告](../reports/qwen35/serving.md)，M9 整模基准使用进程内调用。
+
+## 核对输出与耗时
+
+对 0.8B 的两个已编译包交替测试。测试会同时绑定两个实例，运行前请确认所选设备的可用显存。2B 对应换成 `build/2b` 目录里的两个包并使用 `--tokens 4`。
+
+```bash
+OPENBLAS_NUM_THREADS=1 python3 -m conversion.compare_schedule \
+  build/08/m83.xh2 build/08/m9-08.xh2 --device 0 --tokens 6 -o build/08/paired.json
+```
+
+要独立检查精度，先在具备 PyTorch、Transformers、safetensors 和 tokenizers 的 CPU 环境生成参考，再将 NPZ 放到板端。版本与其他样例见 [CPU 对照步骤](../reports/qwen35/text-compiler.md#复测)。
+
+```bash
+python3 -m conversion.qwen35_reference "$MODEL" english.npz --prompt 'The capital of France is' --count 3
+python3 -m conversion.verify_qwen35 "$PACKAGE" english.npz --device 0 --chunk-size 4 -o checked.json
+```
+
+常规检查要求每步贪心 token 相同、全词表余弦相似度 ≥ 0.9999、RMSE ≤ 0.03。`--teacher-forcing` 用于分析偏差。完整配对流程、样本及局限见 [M9 报告](../reports/qwen35/m9.md#m94-整模推理)。

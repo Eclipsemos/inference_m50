@@ -1,5 +1,7 @@
 # SatHex 双 M50 的 K3s 部署
 
+[文档首页](../../docs/README.md) / [GGUF 服务](../../docs/guides/http.md) / K3s 部署
+
 这套配置面向 SatHex RK3588 上已有的 K3s、Docker 和 `sathex.io/m50` 设备插件。节点为 Ubuntu 22.04 arm64，已安装 XH2A 驱动 1.5.0、系统 Python 3.10 和 NumPy 1.21.5。设备插件分配物理卡 0、1，在各自容器内均映射为本地卡 0。请确认模型路径、节点名和用户组与 [m50.yaml](m50.yaml) 一致。镜像只提供 0.8B 文本服务，模型由主机只读挂载。
 
 ## 离线构建

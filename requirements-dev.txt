@@ -1,0 +1,5 @@
+# CPU tests and repository checks. Vendor conversion uses its own environment.
+-r inference/requirements.txt
+requests>=2.31,<3
+onnx==1.19.1
+ruff==0.15.22
