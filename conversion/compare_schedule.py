@@ -76,8 +76,9 @@ def run(
     staged=False,
     wide_io=False,
     wide_history=False,
+    interleaved=False,
 ):
-    batched = wide_io or wide_history
+    batched = wide_io or wide_history or interleaved
     if batched and not history:
         raise ValueError("Batched comparison requires --history")
     if (shared_dots or history_columns or fused_update) and not history:
@@ -98,6 +99,7 @@ def run(
         staged,
         wide_io,
         wide_history,
+        interleaved,
     )
     if sum(comparisons) > 1:
         raise ValueError("Compare one change at a time")
@@ -138,8 +140,9 @@ def run(
             paired_conv=paired_conv and bool(models),
             staged=batched or (staged and bool(models)),
             batched_history=batched,
-            wide_io=wide_history or (wide_io and bool(models)),
-            wide_history=wide_history and bool(models),
+            wide_io=interleaved or wide_history or (wide_io and bool(models)),
+            wide_history=interleaved or (wide_history and bool(models)),
+            interleaved=interleaved and bool(models),
         )
         model = TextModel(
             programs,
@@ -392,6 +395,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare wider history updates with shared decay coefficients",
     )
+    p.add_argument(
+        "--interleaved",
+        action="store_true",
+        help="Compare four-channel gated activations and convolution",
+    )
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
         "--cold-baseline",
@@ -434,6 +442,7 @@ if __name__ == "__main__":
         staged=args.staged,
         wide_io=args.wide_io,
         wide_history=args.wide_history,
+        interleaved=args.interleaved,
         split_rms=args.split_rms,
     )
     after = rt.free_bytes(args.device)

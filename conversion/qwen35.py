@@ -432,6 +432,7 @@ class TextModel:
         staged=True,
         batched_history=False,
         wide_history=True,
+        interleaved=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -498,7 +499,12 @@ class TextModel:
         if self.wide:
             from .qwen35_wide import upgrade as widen
 
-            programs = widen(programs, wide_pack=wide_pack, wide_swiglu=wide_swiglu)
+            programs = widen(
+                programs,
+                wide_pack=wide_pack,
+                wide_swiglu=wide_swiglu,
+                interleaved=interleaved,
+            )
         self.resident = linked if resident is None else resident
         if self.resident:
             from .qwen35_layout import pin_operands
@@ -509,7 +515,10 @@ class TextModel:
             from .qwen35_wide import upgrade_linear
 
             programs = upgrade_linear(
-                programs, paired_conv=paired_conv, wide_io=wide_io
+                programs,
+                paired_conv=paired_conv,
+                wide_io=wide_io,
+                interleaved=interleaved,
             )
         if te_controls:
             from .qwen35_controls import upgrade as project_controls

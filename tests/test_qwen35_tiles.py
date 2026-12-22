@@ -55,17 +55,21 @@ class TileTests(unittest.TestCase):
             Step(product(n), ("p.a0", f"b{i}"), (f"p.te{i}",))
             for i, n in enumerate((2048, 1536) * 2)
         ]
-        gate = Step(
-            swiglu(3584, wide=True), tuple(s.outputs[0] for s in prods), ("p.ff",)
-        )
-        for chunk in CHUNKS:
-            stream = expand([*prods, gate], chunk)
-            for _ in prods:
-                next(stream)
-            for i in range(chunk):
-                self.assertEqual(
-                    next(stream)[2], swiglu(3584, chunk=chunk, row=i, wide=True)
-                )
+        with self.assertRaises(ValueError):
+            swiglu(3584, interleaved=True)
+        for interleaved in (False, True):
+            options = dict(wide=True, interleaved=interleaved)
+            gate = Step(
+                swiglu(3584, **options), tuple(s.outputs[0] for s in prods), ("p.ff",)
+            )
+            for chunk in CHUNKS:
+                stream = expand([*prods, gate], chunk)
+                for _ in prods:
+                    next(stream)
+                for i in range(chunk):
+                    self.assertEqual(
+                        next(stream)[2], swiglu(3584, chunk=chunk, row=i, **options)
+                    )
 
     def test_prefill_extents(self):
         p = Step(pack(1024, 0, sparse_write=True, chunk=1), ("x",), ("p.a0",))

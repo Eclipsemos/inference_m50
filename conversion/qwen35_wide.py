@@ -4,7 +4,7 @@ from dataclasses import replace
 from functools import lru_cache
 from .qwen35_te import pack, _rows, _offset, N, reduce_join, reduce_tile
 from .qwen35_kernels import partition, parallel, projection, causal_conv
-from .pointwise import activation_value, exp_setup
+from .pointwise import activation_value, exp_setup, activation4
 from .xh2_scalar import Kernel, tensor
 from .graph import _layout
 
@@ -179,13 +179,17 @@ def narrow_ab(k):
     return parallel(c, "qwen35_bf16_projection")
 
 
-def _shift_history(c):
-    # Packed input registers x14..17 hold [a,b], [c,d], [e,f], [g,h].
+def _shift_history(c, *, start=14, current=17, offset=0):
+    from .qwen35_kernels import _sd
+
+    # Three state registers hold [a,b], [c,d], [e,f]. Current holds [g,h].
     # Shift the two length-three windows to [b,c,g] and [e,f,h].
     def left(dst, src):
         c.word(32 << 20 | src << 15 | 1 << 12 | dst << 7 | 19, "slli")
 
-    for j, (lo, hi) in enumerate(((14, 15), (17, 16), (16, 17))):
+    for j, (lo, hi) in enumerate(
+        ((start, start + 1), (current, start + 2), (start + 2, current))
+    ):
         if j == 1:
             left(22, lo)
             lo = 22
@@ -195,7 +199,52 @@ def _shift_history(c):
             hi = 23
         left(23, hi)
         c.r("add", 22, 22, 23)
-        c.word(22 << 20 | 13 << 15 | 3 << 12 | (8 * j) << 7 | 35, "sd")
+        _sd(c, 22, 13, offset + 8 * j)
+
+
+def conv4():
+    """Process four independent depthwise windows and retain the FP32 sum order."""
+    c = Kernel(
+        [tensor("x", (1, 6144)), tensor("w", (6144, 4))],
+        [tensor("y", (1, 6144)), tensor("conv_state", (6144, 3))],
+    )
+    for ptr, width in enumerate((4, 16, 4, 12), 10):
+        partition(c, ptr, width * 192)
+    c.const(0, 0)
+    exp_setup(c)
+    with c.loop(7, 48):
+        for j in range(6):
+            c.i("ld", 14 + j, 13, 8 * j)
+        for j in range(2):
+            c.i("ld", 20 + j, 10, 8 * j)
+        for j in range(2):
+            _shift_history(c, start=14 + 3 * j, current=20 + j, offset=24 * j)
+        for i in range(8):
+            c.i("ld", 22 + i, 11, 8 * i)
+        for t in range(4):
+            for i in range(4):
+                # The two halves of a packed word can be consumed in either order.
+                for index, base, dst in (
+                    (3 * i + t if t < 3 else 12 + i, 14, 1 + i),
+                    (4 * i + t, 22, 8 + i),
+                ):
+                    r = base + index // 2
+                    if index % 2:
+                        c.i("srli", 30, r, 32)
+                        r = 30
+                    c.fp("bits", dst, r)
+            for i in range(4):
+                c.fp("mul", 1 + i if t else 12 + i, 1 + i, 8 + i)
+            if t:
+                for i in range(4):
+                    c.fp("add", 12 + i, 12 + i, 1 + i)
+        for i in range(4):
+            c.fp("add", 12 + i, 12 + i, 0)
+        activation4(c, "silu")
+        out4(c, 12, (12, 13, 14, 15))
+        for ptr, step in ((10, 16), (11, 64), (13, 48)):
+            c.add(ptr, step)
+    return parallel(c, "qwen35_conv_silu")
 
 
 def wide_conv(*, paired=False):
@@ -250,10 +299,17 @@ def wide_conv(*, paired=False):
     return parallel(c, "qwen35_conv_silu")
 
 
-def upgrade_linear(programs, *, paired_conv=False, wide_io=True):
+def upgrade_linear(programs, *, paired_conv=False, wide_io=True, interleaved=False):
     p = programs[0]
     replacements = {projection(k, 32): narrow_ab(k) for k in (1024, 2048)}
     replacements[causal_conv(silu=True)] = wide_conv(paired=paired_conv)
+    if interleaved:
+        from .pointwise import gate4, build_pointwise
+
+        if not paired_conv:
+            replacements[causal_conv(silu=True)] = conv4()
+        for op in ("swiglu", "sigmoid_mul"):
+            replacements[build_pointwise(op, (1, 2048), threaded=True)] = gate4(op)
     if wide_io:
         from .qwen35 import VOCAB
         from .qwen35_kernels import lookup, partial_rope, split_gate
@@ -278,14 +334,14 @@ def upgrade_linear(programs, *, paired_conv=False, wide_io=True):
     }
 
 
-def upgrade(programs, *, wide_pack=True, wide_swiglu=False):
+def upgrade(programs, *, wide_pack=True, wide_swiglu=False, interleaved=False):
     from .qwen35_swiglu import swiglu
 
     p = programs[0]
     steps = []
     for s in p.steps:
         if wide_swiglu and s.outputs[0].endswith(".ff") and s.data == swiglu(3584):
-            s = replace(s, data=swiglu(3584, wide=True))
+            s = replace(s, data=swiglu(3584, wide=True, interleaved=interleaved))
         elif any(".te" in name for name in s.inputs):
             s = replace(s, data=_rewrite(s.data))
         elif wide_pack and s.outputs and ".a" in s.outputs[0]:

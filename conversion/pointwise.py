@@ -70,6 +70,95 @@ def activation_value(c, op, *, register=False):
         c.fp("mul", 3, 3, 2)
 
 
+def activation4(c, op):
+    """Four independent activations, f12..15 gates, f26..29 multipliers.
+    f16..25 retain exp_setup constants. Preserves f0, f6 and x22.
+    """
+    if op not in ("silu", "swiglu", "sigmoid_mul"):
+        raise ValueError("Unsupported interleaved activation")
+    for i in range(4):
+        c.fp("sub", 8 + i, 0, 12 + i)
+    for i in range(4):
+        c.fp("min", 8 + i, 8 + i, 12 + i)
+    for i in range(4):
+        c.fp("max", 8 + i, 8 + i, 16)
+    for i in range(4):
+        c.fp("mul", 1 + i, 8 + i, 17)
+    for i in range(4):
+        c.fp("int", 23 + i, 1 + i)
+    for i in range(4):
+        c.fp("float", 1 + i, 23 + i)
+    for constant in (18, 19):
+        for i, t in enumerate((5, 7, 30, 31)):
+            c.fp("mul", t, 1 + i, constant)
+        for i, t in enumerate((5, 7, 30, 31)):
+            c.fp("sub", 8 + i, 8 + i, t)
+    for i in range(4):
+        c.add(23 + i, 127)
+        c.word(23 << 20 | (23 + i) << 15 | 1 << 12 | (23 + i) << 7 | 19, "slli")
+    for i in range(4):
+        c.fp("mul", 1 + i, 8 + i, 20)
+    for reg in (21, 22, 23, 24, 25):
+        for i in range(4):
+            c.fp("add", 1 + i, 1 + i, reg)
+        for i in range(4):
+            c.fp("mul", 1 + i, 1 + i, 8 + i)
+    for i in range(4):
+        c.fp("bits", 8 + i, 23 + i)
+        c.fp("add", 1 + i, 1 + i, 25)
+    for i in range(4):
+        c.fp("mul", 8 + i, 1 + i, 8 + i)
+    for i in range(4):
+        c.fp("add", 1 + i, 25, 8 + i)
+    for i in range(4):
+        c.fp("div", 1 + i, 25, 1 + i)
+        c.word(112 << 25 | (12 + i) << 15 | (23 + i) << 7 | 83, "fp_raw")
+    # For finite gates, exp(-abs(x)) is in [0,1]. Select the same
+    # numerator on every hart without data-dependent control flow.
+    tmp = (5, 7, 30, 31)
+    for i in range(4):
+        c.shift_right(23 + i, 23 + i, 63)
+        c.add(23 + i, 1)
+    for i, t in enumerate(tmp):
+        c.fp("float", t, 23 + i)
+    for i, t in enumerate(tmp):
+        c.fp("max", 8 + i, 8 + i, t)
+    for i in range(4):
+        c.fp("mul", 1 + i, 1 + i, 8 + i)
+    if op != "sigmoid_mul":
+        for i in range(4):
+            c.fp("mul", 1 + i, 12 + i, 1 + i)
+    for i in range(4):
+        if op == "silu":
+            c.fp("max", 12 + i, 1 + i, 1 + i)
+        else:
+            c.fp("mul", 12 + i, 1 + i, 26 + i)
+
+
+def gate4(op):
+    """Four FP32 gates and multipliers per hart per iteration."""
+    from .qwen35_history import _pairs
+    from .qwen35_wide import out4
+    from .qwen35_kernels import parallel, partition
+
+    if op not in ("swiglu", "sigmoid_mul"):
+        raise ValueError("Expected a gated product")
+    shape = (1, 2048)
+    c = Kernel([tensor("x", shape), tensor("b", shape)], [tensor("y", shape)])
+    for ptr in (10, 11, 12):
+        partition(c, ptr, 256)
+    c.const(0, 0)
+    exp_setup(c)
+    with c.loop(6, 16):
+        _pairs(c, 10, 12, 14)
+        _pairs(c, 11, 26, 16)
+        activation4(c, op)
+        out4(c, 12, (12, 13, 14, 15))
+        c.add(10, 16)
+        c.add(11, 16)
+    return parallel(c, "parallel_" + op)
+
+
 def build_pointwise(op, shape, *, threaded=False):
     size = shape_size(shape)
     inputs = [tensor("x", shape)]

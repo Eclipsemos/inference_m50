@@ -48,15 +48,15 @@ def measure(name, build, device):
     )
 
 
-def compare_conv(device):
+def compare_conv(device, *, interleaved=False):
     from time import perf_counter_ns
     from .verify_history import guarded
     from .verify_te import check_guards
-    from .qwen35_wide import wide_conv
+    from .qwen35_wide import wide_conv, conv4
     from .xh2_link import Linked
 
     rng = np.random.default_rng(140)
-    data = [wide_conv(paired=i) for i in (False, True)]
+    data = [wide_conv(), conv4() if interleaved else wide_conv(paired=True)]
     mods = [rt.load_bytes(d, rt.Option(device)) for d in data]
     guards = [g for m in mods for g in guarded(m)]
     seq = [Linked([d] * 16, [m] * 16) for d, m in zip(data, mods, strict=True)]
@@ -88,7 +88,7 @@ def compare_conv(device):
             np.testing.assert_array_equal(current[:, 2], inputs["x"][0])
     check_guards(guards)
     return dict(
-        name="paired_conv",
+        name="interleaved_conv" if interleaved else "paired_conv",
         median_ns=[median(t[3:]) for t in times],
         bitwise=True,
         guards=True,

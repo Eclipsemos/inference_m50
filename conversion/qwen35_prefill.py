@@ -90,7 +90,9 @@ def expand(steps, chunk=CHUNK):
             if not products.issuperset(s.inputs):
                 raise ValueError("Mixed fused gate inputs")
             builder, args = swiglu, (outs[0][1].shape[-1],)
-            if args == (3584,) and s.data == swiglu(3584, wide=True):
+            if args == (3584,) and s.data == swiglu(3584, wide=True, interleaved=True):
+                options.update(wide=True, interleaved=True)
+            elif args == (3584,) and s.data == swiglu(3584, wide=True):
                 options["wide"] = True
             options["chunk"] = 1
         elif dst.endswith(".decay") and products.intersection(s.inputs):

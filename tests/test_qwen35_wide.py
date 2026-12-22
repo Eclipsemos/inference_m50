@@ -87,6 +87,29 @@ class WideTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             narrow_ab(2049)
 
+    def test_interleaved_activations(self):
+        from conversion.pointwise import gate4, build_pointwise
+        from conversion.qwen35_kernels import causal_conv
+        from conversion.qwen35_wide import upgrade_linear, conv4
+        from conversion.block import Step
+        from conversion.graph import Program
+
+        ops = ("swiglu", "sigmoid_mul")
+        src = [
+            causal_conv(silu=True),
+            *(build_pointwise(op, (1, 2048), threaded=True) for op in ops),
+        ]
+        expected = [conv4(), *(gate4(op) for op in ops)]
+        keep = build_pointwise("swiglu", (1, 1024), threaded=True)
+        p = Program([Step(b, (), ()) for b in src + [keep]], {}, (), {}, {})
+        new = upgrade_linear({0: p}, interleaved=True)[0]
+        self.assertEqual([s.data for s in new.steps], expected + [keep])
+        self.assertEqual(new.steps, upgrade_linear({0: new}, interleaved=True)[0].steps)
+        self.assertTrue(link(expected))
+        self.assertEqual([_layout(b) for b in src], [_layout(b) for b in expected])
+        with self.assertRaises(ValueError):
+            gate4("add")
+
     def test_projection_variants(self):
         for n, count, residual in [(128, 1, False), (1024, 2, True), (2048, 6, True)]:
             old = reduce_tile(n, count, chunk=1, residual=residual)
