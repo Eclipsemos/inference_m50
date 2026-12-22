@@ -133,6 +133,7 @@ def project(
     paired_conv=False,
     batched_history=False,
     half_history=False,
+    vp_history=False,
 ):
     if independent:
         programs = parallel_attention(load(path))
@@ -149,6 +150,7 @@ def project(
             paired_conv=paired_conv,
             batched_history=batched_history,
             half_history=half_history,
+            vp_history=vp_history,
         )
         model.bind()
         if device_greedy:
@@ -254,7 +256,11 @@ def run(
     paired_conv=False,
     batched_history=False,
     half_history=False,
+    vp_history=False,
 ):
+    if vp_history and gguf_only:
+        raise ValueError("VP history requires a compiled package")
+    half_history = half_history or vp_history
     batched_history = batched_history or half_history
     history = history or batched_history
     linked = (
@@ -283,6 +289,7 @@ def run(
                 paired_conv=paired_conv,
                 batched_history=batched_history,
                 half_history=half_history,
+                vp_history=vp_history,
             )
         ) as url:
             resident = [rt.free_bytes(d) for d in (0, 1)]
@@ -321,6 +328,7 @@ def run(
             paired_conv=paired_conv,
             batched_history=batched_history,
             half_history=half_history,
+            vp_history=vp_history,
         ),
         free_before=before,
         rounds=rounds,
@@ -349,6 +357,11 @@ if __name__ == "__main__":
     )
     p.add_argument("--split-rms", action="store_true")
     p.add_argument("--batched-history", action="store_true")
+    p.add_argument(
+        "--vp-history",
+        action="store_true",
+        help="Experimental FP16 VP dots, implies half history",
+    )
     p.add_argument("--history", action="store_true")
     p.add_argument("--device-greedy", action="store_true")
     p.add_argument("--port", type=int, default=18079)
@@ -376,6 +389,7 @@ if __name__ == "__main__":
         paired_conv=args.paired_conv,
         batched_history=args.batched_history,
         half_history=args.half_history,
+        vp_history=args.vp_history,
         device_greedy=args.device_greedy,
     )
     with args.o.open("x") as f:

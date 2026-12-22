@@ -22,7 +22,7 @@ GROUPS = {
     "pack": ("qwen35_te_pack",),
     "reduce": ("qwen35_te_reduce", "qwen35_te_reduce_join"),
     "norm": ("qwen35_sum", "qwen35_scale", "qwen35_rms_pairs", "qwen35_qkv_norm"),
-    "history": ("qwen35_history",),
+    "history": ("qwen35_history", "qwen35_vp_history"),
     "attention": ("qwen35_gqa_scores", "qwen35_gqa_values"),
     "activation": ("qwen35_te_swiglu", "parallel_swiglu", "parallel_sigmoid_mul"),
     "selection": ("qwen35_top",),

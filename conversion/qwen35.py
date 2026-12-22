@@ -432,6 +432,7 @@ class TextModel:
         staged=True,
         batched_history=False,
         half_history=False,
+        vp_history=False,
         wide_history=True,
         interleaved=True,
         grouped_attention=True,
@@ -486,6 +487,8 @@ class TextModel:
             or (chunk_size > 1 and not self.fused)
         ):
             raise ValueError("Invalid prefill chunk size or program")
+        if vp_history and not half_history:
+            raise ValueError("VP history requires FP16 history")
         if half_history and not (batched_history and wide_history):
             raise ValueError("Half history requires wide batched updates")
         if batched_history and not history:
@@ -504,6 +507,7 @@ class TextModel:
                 batched=batched_history,
                 wide=batched_history and wide_history,
                 half=half_history,
+                vp=vp_history,
             )
         self.paired = linked if paired is None else paired
         if self.paired:

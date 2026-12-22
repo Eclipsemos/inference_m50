@@ -5,29 +5,82 @@ import unittest
 from types import SimpleNamespace
 
 from conversion.qwen35_history import history
-from conversion.qwen35_vp import _dispatch, workspace
-from conversion.trace_matmul import trace, RELOCATED
+from conversion.qwen35_vp import workspace
+from conversion.trace_matmul import walk, BASE, PARAM, IO, SCHED, RELOCATED
 from conversion.xh2_link import link
-from conversion.xh2_scalar import Kernel, tensor
+from conversion.graph import _layout
 from inference.xh2_runtime import Module
-from inference.xh2_te_codegen import WORKSPACE_OFFSET
+from inference.xh2_packet import parameters
 
 
-def commands(cap, pos, hart):
-    # Set up exactly the inputs to the VP dispatch. FP instructions in the
-    # scalar update are outside the scope of the command interpreter.
-    c = Kernel([tensor("state", (1,)), tensor("x", (1,))], [tensor("y", (1,))])
-    c.i("ld", 18, 5, WORKSPACE_OFFSET)
-    c.i("csrrs", 28, 0, 0xCF2)
-    c.li(15, pos)
-    c.li(17, (hart // 2 * cap + pos) * 544)
-    c.r("add", 17, 17, 10)
-    c.li(29, (hart // 2) * (512 + 136 * cap))
-    c.r("add", 18, 18, 29)
-    _dispatch(c, cap)
-    c.words.append(0xFC000073)
-    image = struct.pack(f"<{len(c.words)}I", *c.words)
-    return [(k, a, b) for _, k, a, b in trace(image, hart, RELOCATED)]
+def check_linked(test, cap, pos, hart, image, ports, repeat):
+    # Trace the linked table indirection and the entire kernel, including
+    # scalar FP memory addresses, the literal pool, and the jump to the next step.
+    work = RELOCATED[3]
+    table = IO + 4096
+    pointers = tuple(0x1100000000 + i * 0x1000000 for i in range(7)) + (RELOCATED[0],)
+    segments = [
+        (PARAM, parameters(SCHED, work, IO, repeat)),
+        (IO, struct.pack("<Q", table) * repeat),
+        (table, struct.pack("<8Q", *pointers)),
+        (BASE, image),
+    ]
+    valid = 0 <= pos < cap
+    head = hart // 2
+    half = hart % 2
+    row = pointers[7] + 544 * (head * cap + pos)
+    scratch = work + head * (512 + 136 * cap)
+    # Exact scalar writes by this hart in a single invocation.
+    writes = {}
+
+    def reserve(start, length):
+        for byte in range(start, start + length):
+            writes[byte] = repeat
+
+    if valid:
+        reserve(pointers[6] + 256 * hart, 256)
+        reserve(row + 128 * half, 128)
+        reserve(row + 256 + 128 * half, 128)
+        reserve(scratch + 128 * half, 128)
+        reserve(scratch + 256 + 128 * half, 128)
+        if not half:
+            reserve(row + 512, 4)
+            reserve(scratch + 512 + 128 * cap, 8 * pos)
+    sizes = dict(zip(pointers, ports, strict=True))
+    sizes[work] = workspace(cap)
+
+    def access(addr, n, write):
+        if addr % n:
+            raise AssertionError("Unaligned access")
+        if write:
+            for i in range(addr, addr + n):
+                if writes.get(i, 0) <= 0:
+                    raise AssertionError(f"Unexpected write at {i:#x}")
+                writes[i] -= 1
+        elif addr == pointers[5]:
+            test.assertEqual(n, 4)
+            return pos & 0xFFFFFFFF
+        elif not any(
+            start <= addr <= start + size - n for start, size in sizes.items()
+        ):
+            raise AssertionError(f"Unmapped read at {addr:#x}")
+        return 0
+
+    events = [(k, a, b) for _, k, a, b in walk(image, hart, segments, access=access)]
+    test.assertFalse(any(writes.values()))
+    test.assertEqual(events[-1], (0xFC0, 0, 0))
+    # Exclude the scalar epilogue's cross-tile barriers. All VP and DMA waits
+    # are issued before the first completion event of each invocation.
+    actual = []
+    in_body = True
+    for k, a, b in events:
+        if k == 0xF00:
+            in_body = False
+        elif k == 0xFD0:
+            in_body = True
+        elif in_body and k not in (57, 58, 0xF20, 0xFC0, 0xFF0):
+            actual.append((k, a, b))
+    test.assertEqual(actual, list(expected(cap, pos if valid else 0, hart)) * repeat)
 
 
 def expected(cap, pos, hart):
@@ -69,15 +122,29 @@ def expected(cap, pos, hart):
                 yield (1, 0x400000000300007F, work + 8 + row * 2)
                 yield (0, 0x1F80, 0x5560008E5)
                 yield (60, 0xE5, 0)
-    yield (0xFC0, 0, 0)
 
 
 class VectorHistoryTests(unittest.TestCase):
     def test_packets(self):
-        for cap, pos in [(16, 0), (16, 1), (64, 16), (64, 17), (256, 255)]:
-            for h in range(32):
-                with self.subTest(cap=cap, pos=pos, hart=h):
-                    self.assertEqual(commands(cap, pos, h), list(expected(cap, pos, h)))
+        for cap, positions in [(16, [-1, 0, 1, 15, 16]), (64, [16, 17]), (256, [255])]:
+            blob = history(
+                cap,
+                shared=True,
+                columns=True,
+                fused=True,
+                batched=True,
+                wide=True,
+                half=True,
+                vp=True,
+            )
+            ins, outs = _layout(blob)
+            sizes = [info.size for _, info in ins + outs]
+            repeat = 2 if cap == 16 else 1
+            image = link([blob] * repeat)
+            for pos in positions:
+                for h in range(32):
+                    with self.subTest(cap=cap, pos=pos, hart=h):
+                        check_linked(self, cap, pos, h, image, sizes, repeat)
 
     def test_contract(self):
         opts = dict(
@@ -111,6 +178,37 @@ class VectorHistoryTests(unittest.TestCase):
         dots[15, 16, 1, 0] += 0.01
         with self.assertRaises(AssertionError):
             check_vp_scores(raw, keys, q, k, 17)
+
+    def test_precision_experiment(self):
+        import json
+        from pathlib import Path
+        from conversion.verify_vp_reference import stress_tokens
+
+        root = Path(__file__).resolve().parents[1] / "conversion/baselines"
+        run = json.loads((root / "m158/cpu.jsonl").read_text())
+        self.assertEqual(run["device"], "cpu")
+        self.assertTrue(run["teacher_forcing"])
+        self.assertEqual(sum(s["golden"]["vp"]["steps"] for s in run["samples"]), 8)
+        stress = run["stress"]
+        self.assertEqual(len(stress_tokens(root / "m156" / stress["source"])), 256)
+        self.assertEqual(stress["positions"][-1], 255)
+        self.assertEqual(len(stress["positions"]), stress["vs_original"]["vp"]["steps"])
+        rows = [s["golden"] for s in run["samples"]] + [stress["vs_original"]]
+        for variants in rows:
+            for variant in ("half", "vp", "residual"):
+                row = variants[variant]
+                self.assertEqual(row["matches"], row["steps"])
+                self.assertLess(row["rmse_max"], 0.001)
+                self.assertGreater(row["cosine_min"], 0.9999)
+
+    def test_comparison_requires_reference(self):
+        from conversion.compare_schedule import run
+        from conversion.compare_m50 import run as compare
+
+        with self.assertRaisesRegex(ValueError, "CPU references"):
+            run([], 0, 4, 2, 32, vp_history=True)
+        with self.assertRaisesRegex(ValueError, "compiled package"):
+            compare(None, None, None, 0, 3, 32, vp_history=True, gguf_only=True)
 
     def test_alignment(self):
         m = Module.__new__(Module)

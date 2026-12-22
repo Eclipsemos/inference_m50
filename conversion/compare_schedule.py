@@ -1,4 +1,4 @@
-"""Alternating, same-device, byte-exact comparison of two compiled Qwen schedules."""
+"""Compare two Qwen schedules on one card. VP mode also checks CPU references."""
 
 from argparse import ArgumentParser
 from hashlib import sha256
@@ -86,9 +86,12 @@ def run(
     projected_conv=False,
     packed_gate=False,
     packed_mlp=False,
+    vp_history=False,
     device_greedy=False,
 ):
-    half = packed_norm or projected_conv or packed_gate or packed_mlp
+    if vp_history and not refs:
+        raise ValueError("VP history comparison requires CPU references")
+    half = packed_norm or projected_conv or packed_gate or packed_mlp or vp_history
     streamed = stream_projections or stream_mlp or half
     packed = grouped_packs or streamed
     if (residual_sums or packed) and not split_rms:
@@ -126,6 +129,7 @@ def run(
         projected_conv,
         packed_gate,
         packed_mlp,
+        vp_history,
     )
     if device_greedy and not half:
         raise ValueError("Device selection comparison requires packed normalization")
@@ -181,15 +185,18 @@ def run(
             or (stream_projections and bool(models)),
             stream_mlp=half or (stream_mlp and bool(models)),
             half_history=half,
-            packed_norm=packed_mlp
+            vp_history=vp_history and bool(models),
+            packed_norm=vp_history
+            or packed_mlp
             or packed_gate
             or projected_conv
             or (packed_norm and bool(models)),
-            projected_conv=packed_mlp
+            projected_conv=vp_history
+            or packed_mlp
             or packed_gate
             or (projected_conv and bool(models)),
-            packed_gate=packed_mlp or (packed_gate and bool(models)),
-            packed_mlp=packed_mlp and bool(models),
+            packed_gate=vp_history or packed_mlp or (packed_gate and bool(models)),
+            packed_mlp=vp_history or (packed_mlp and bool(models)),
         )
         model = TextModel(
             programs,
@@ -225,6 +232,12 @@ def run(
                         or (cache_checks and bool(models))
                     )
         executed = model.session.variants[0]
+        if vp_history:
+            count = sum(m.vp_history for m in pipe.modules)
+            if count != (18 if models else 0):
+                raise ValueError(
+                    "Expected exactly 18 vector history kernels in candidate"
+                )
         if (
             residual_sums
             and models
@@ -341,6 +354,10 @@ def run(
 
         measure = partial(greedy_sample, greedy=True)
         keys = ("tokens", "state")
+    # Rounding current Q and K changes the scores and persistent state.
+    # Require identical token sequences across paths, exact repeats within each
+    # path, and the existing full-vocabulary tolerances against CPU references.
+    repeats = {}
     for model in models:
         if device_greedy:
             model.bind_greedy()
@@ -352,7 +369,14 @@ def run(
             values = [None, None]
             for i in (first, 1 - first):
                 values[i] = measure(models[i], ids, n)
-            for key in keys:
+            if vp_history:
+                for variant, value in enumerate(values):
+                    signature = [value[k] for k in keys]
+                    if signature != repeats.setdefault((variant, j), signature):
+                        raise ValueError(
+                            f"Non-repeatable VP comparison at round {r}, prompt {j}"
+                        )
+            for key in ("tokens",) if vp_history else keys:
                 if values[0][key] != values[1][key]:
                     raise ValueError(f"Different {key} at round {r}, prompt {j}")
             pairs.append(dict(first=first, original=values[0], scheduled=values[1]))
@@ -365,6 +389,11 @@ def run(
         device_greedy=device_greedy,
         pairs=pairs,
         reference=[compare(models[1], ref) for ref in refs],
+        **(
+            {"baseline_reference": [compare(models[0], ref) for ref in refs]}
+            if vp_history
+            else {}
+        ),
     )
 
 
@@ -538,6 +567,11 @@ if __name__ == "__main__":
         help="Measure decoding with on-device selection and check token IDs and state only",
     )
     p.add_argument(
+        "--vp-history",
+        action="store_true",
+        help="Compare scalar and experimental VP history with FP16 storage. Requires --history --split-rms --refs",
+    )
+    p.add_argument(
         "--packed-mlp",
         action="store_true",
         help="Compare MLP activation and packing with and without fusion",
@@ -596,6 +630,7 @@ if __name__ == "__main__":
         projected_conv=args.projected_conv,
         packed_gate=args.packed_gate,
         packed_mlp=args.packed_mlp,
+        vp_history=args.vp_history,
         device_greedy=args.device_greedy,
         split_rms=args.split_rms,
     )

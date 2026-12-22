@@ -7,9 +7,8 @@ from pathlib import Path
 import numpy as np
 
 
-def reference(root, output, prompt, count):
+def load_model(root):
     import torch
-    from tokenizers import Tokenizer
     from safetensors import safe_open
     from transformers import Qwen3_5TextConfig, Qwen3_5ForCausalLM
 
@@ -17,7 +16,6 @@ def reference(root, output, prompt, count):
         **json.loads((root / "config.json").read_text())["text_config"]
     )
     config._attn_implementation = "eager"
-    tok = Tokenizer.from_file(str(root / "tokenizer.json"))
     with torch.device("meta"):
         model = Qwen3_5ForCausalLM(config)
     with safe_open(
@@ -34,7 +32,15 @@ def reference(root, output, prompt, count):
     from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5TextRotaryEmbedding
 
     model.model.rotary_emb = Qwen3_5TextRotaryEmbedding(config)
-    model.eval()
+    return model.eval()
+
+
+def reference(root, output, prompt, count):
+    import torch
+    from tokenizers import Tokenizer
+
+    model = load_model(root)
+    tok = Tokenizer.from_file(str(root / "tokenizer.json"))
     ids = tok.encode(prompt, add_special_tokens=False).ids
     generated = []
     logits = []

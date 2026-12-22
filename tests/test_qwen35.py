@@ -171,6 +171,90 @@ class TensorEngine(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(expand(steps, 32))
 
+    def test_vp_linked_model(self):
+        """Run the real binding and linking paths with shape-only weight tiles."""
+        from types import SimpleNamespace
+        from conversion import qwen35_prepack, qwen35_tiles, qwen35_layout, qwen35_head
+        from conversion.qwen35 import optimize, parallel_attention
+        from conversion.qwen35_schedule import schedule
+        from inference import xh2_runtime as rt
+
+        class Memory:
+            def __init__(self, device, size, ipu):
+                self.size = size
+                self.device = device
+                self.ipu = ipu
+
+            def slice(self, offset, size):
+                if not 0 <= offset or not 0 < size <= self.size - offset:
+                    raise ValueError("Out of bounds device slice")
+                return Memory(self.device, size, self.ipu + offset)
+
+            def zero(self):
+                pass
+
+            def copy_from_host(self, a, offset=0):
+                if offset < 0 or offset + a.nbytes > self.size:
+                    raise ValueError("Out of bounds upload")
+
+        class Device:
+            base = 0x1100000000
+
+            def allocate(self, size):
+                region = Memory(self, size, self.base)
+                self.base += (size + 4095) & ~4095
+                return region
+
+        def weights(n):
+            return np.broadcast_to(np.int8(0), ((n + 1023) // 1024, 4, 2048, 4, 64))
+
+        with (
+            patch.object(
+                qwen35_prepack,
+                "pack_weight",
+                lambda x: np.broadcast_to(np.int8(0), (2, 4, 8, 1024, 64)),
+            ),
+            patch.object(qwen35_tiles, "direct_weight", lambda x, n: weights(n)),
+            patch.object(qwen35_layout, "format_weight", lambda x, n: x),
+            patch.object(qwen35_head, "paired_weight", lambda x: weights(2048)),
+        ):
+            p = schedule(optimize(specialize(self.fused)))
+            p = qwen35_prepack.prepack(p)
+            p = qwen35_layout.upgrade(qwen35_tiles.upgrade(p))
+            programs = parallel_attention(qwen35_head.upgrade(p, compact=True))
+        with self.assertRaisesRegex(ValueError, "VP history requires FP16"):
+            TextModel(programs, vp_history=True)
+        plans = []
+        for vp in (False, True):
+            m = TextModel(
+                programs,
+                rt.WeightManager(SimpleNamespace(device=Device())),
+                chunk_size=4,
+                linked=True,
+                history=True,
+                batched_history=True,
+                half_history=True,
+                vp_history=vp,
+                split_rms=True,
+                te_controls=True,
+            )
+            m.bind()
+            m.bind_greedy()
+            pipe = m.session.pipelines[0]
+            plans.append(m.session.variants[0].plan)
+            self.assertEqual(len(pipe.modules), 749)
+            self.assertEqual(len(m.greedy.linked.launches), 7)
+
+            def count(graph):
+                graph.check()
+                return sum(a.vp_history for a, _ in graph.bindings)
+
+            self.assertEqual(count(pipe.linked), 18 * vp)
+            self.assertEqual(count(pipe.prefixes[m.tail]), 18 * vp)
+            self.assertEqual(count(m.chunk.linked), 72 * vp)
+            self.assertEqual(sum(count(g) for g in m.greedy.linked.parts), 18 * vp)
+        self.assertEqual(*plans)
+
     def test_layer_split(self):
         from conversion.qwen35_split import split, SplitModel
 

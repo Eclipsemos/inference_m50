@@ -39,7 +39,6 @@ def trace(image, hart, buffers=DEFAULT, chip=1):
     if not 0 <= hart < 32 or len(buffers) != 4 or any(x % 64 for x in buffers):
         raise ValueError("Expected a valid hart and four aligned buffers")
     a, b, y, workspace = buffers
-    stack = {}
     packet = parameters(SCHED, workspace, IO, 3)
     segments = [
         (PARAM, packet),
@@ -47,6 +46,15 @@ def trace(image, hart, buffers=DEFAULT, chip=1):
         (SCHED, schedule()),
         (BASE, image),
     ]
+    yield from walk(image, hart, segments, chip)
+
+
+def walk(image, hart, segments, chip=1, *, access=None):
+    """Trace a scalar entry. In address-only mode, access(addr, size, write)
+    checks tensor reads and writes. Only integer control flow is simulated.
+    Floating-point values are placeholders and must not control addresses.
+    """
+    stack = {}
     regs = [0] * 32
     pc = BASE
 
@@ -59,6 +67,8 @@ def trace(image, hart, buffers=DEFAULT, chip=1):
             off = addr - start
             if 0 <= off <= len(data) - n:
                 return int.from_bytes(data[off : off + n], "little")
+        if access is not None:
+            return access(addr, n, False)
         raise ValueError(f"Unmapped read {addr:#x} at {pc:#x}")
 
     for _ in range(500000):
@@ -86,10 +96,23 @@ def trace(image, hart, buffers=DEFAULT, chip=1):
                 out = signed(out, width * 8)
         elif op in _STORE:
             addr = (x + v) & MASK
-            if not 0x1000000 <= addr <= 0x1008000 - _STORE[op]:
+            if 0x1000000 <= addr <= 0x1008000 - _STORE[op]:
+                for i in range(_STORE[op]):
+                    stack[addr + i] = z >> (8 * i) & 255
+            elif access is not None:
+                access(addr, _STORE[op], True)
+            else:
                 raise ValueError(f"Unexpected store to {addr:#x}")
-            for i in range(_STORE[op]):
-                stack[addr + i] = z >> (8 * i) & 255
+        elif access is not None and op == "fp_memory_raw":
+            store = (v & 127) == 0x27
+            offset = ((v >> 25) << 5 | (v >> 7 & 31)) if store else v >> 20
+            access((regs[v >> 15 & 31] + signed(offset, 12)) & MASK, 4, store)
+        elif access is not None and op == "fp_raw":
+            # Only fmv.x.w and fmv.x.h in the history code write an integer
+            # register. Data moves are never used for control flow here.
+            if v & 127 == 0x53 and v >> 25 in (112, 114):
+                d = (v >> 7) & 31
+                out = 0
         elif op == "jal":
             out = nxt
             nxt = pc + v

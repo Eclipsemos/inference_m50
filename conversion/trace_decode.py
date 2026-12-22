@@ -123,7 +123,8 @@ def replay_gguf(path, device, source):
     )
 
 
-def run(path, device, *, batched_history=False, half_history=False):
+def run(path, device, *, batched_history=False, half_history=False, vp_history=False):
+    half_history = half_history or vp_history
     batched_history = batched_history or half_history
     m = TextModel(
         parallel_attention(load(path)),
@@ -133,6 +134,7 @@ def run(path, device, *, batched_history=False, half_history=False):
         history=True,
         batched_history=batched_history,
         half_history=half_history,
+        vp_history=vp_history,
         split_rms=True,
         te_controls=True,
     )
@@ -167,6 +169,7 @@ def run(path, device, *, batched_history=False, half_history=False):
         runs=[a, b],
         batched_history=batched_history,
         half_history=half_history,
+        vp_history=vp_history,
     )
 
 
@@ -176,6 +179,11 @@ if __name__ == "__main__":
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
     p.add_argument("--batched-history", action="store_true")
+    p.add_argument(
+        "--vp-history",
+        action="store_true",
+        help="Experimental FP16 VP dots, implies half history",
+    )
     p.add_argument(
         "--half-history",
         action="store_true",
@@ -187,7 +195,9 @@ if __name__ == "__main__":
         help="Measure a GGUF with the token history from an independent .xh2 trace",
     )
     args = p.parse_args()
-    if args.replay_trace and (args.half_history or args.batched_history):
+    if args.replay_trace and (
+        args.vp_history or args.half_history or args.batched_history
+    ):
         p.error("History options only apply to independent packages")
     before = rt.free_bytes(args.device)
     row = (
@@ -198,6 +208,7 @@ if __name__ == "__main__":
             args.device,
             batched_history=args.batched_history,
             half_history=args.half_history,
+            vp_history=args.vp_history,
         )
     )
     after = rt.free_bytes(args.device)
