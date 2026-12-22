@@ -44,17 +44,21 @@ def tensor(name, shape, dtype="float32"):
 class Kernel:
     """Registers x10 onward contain the tensor pointers in descriptor order."""
 
-    def __init__(self, inputs, outputs):
+    def __init__(self, inputs, outputs, *, pointers=tuple(range(10, 22))):
         self.inputs, self.outputs = inputs, outputs
         self.words = []
         count = len(inputs) + len(outputs)
-        if count > 12:
-            raise ValueError("Too many pointer registers")
+        if (
+            len(pointers) < count
+            or len(set(pointers)) != len(pointers)
+            or any(type(r) is not int or not 10 <= r <= 27 for r in pointers)
+        ):
+            raise ValueError("Invalid tensor pointer registers")
         self.i("csrrs", 5, 0, 0xCF3)
         self.i("srli", 5, 5, 24)
         self.i("ld", 6, 5, IO_OFFSET)
         for i in range(count):
-            self.i("ld", 10 + i, 6, 8 * i)
+            self.i("ld", pointers[i], 6, 8 * i)
 
     def i(self, op, d, a, value):
         self.words.append(_emit(Instruction(op, d, a, None, value)))
