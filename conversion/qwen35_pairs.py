@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from . import qwen35_kernels as kernels
-from .qwen35_fused import rms
+from .qwen35_fused import rms, qkv_norm
 from .qwen35_kernels import parallel
 from .graph import _layout
 
@@ -112,15 +112,17 @@ def delta(c):
     return parallel(c, "qwen35_delta_pairs")
 
 
-def upgrade(programs):
+def upgrade(programs, *, wide_norm=False):
     p = programs[0]
     replacements = {
         kernels.recurrent(unroll=8, block=4): kernels.recurrent(
             unroll=8, block=4, paired=True
         )
     }
+    if wide_norm:
+        replacements[qkv_norm()] = qkv_norm(wide=True)
     for shape in [(1, 1024), (1, 2048), (16, 128), (1, 8, 256), (1, 2, 256)]:
-        replacements[rms(shape)] = rms(shape, paired=True)
+        replacements[rms(shape)] = rms(shape, paired=True, wide=wide_norm)
     for old, new in replacements.items():
         if _layout(old) != _layout(new):
             raise ValueError("Paired kernel changed its ports")

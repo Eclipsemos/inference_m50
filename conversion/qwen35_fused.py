@@ -4,7 +4,7 @@ from .qwen35_kernels import parallel, partition
 from .xh2_scalar import Kernel, tensor
 
 
-def _normalize(c, x, w, y, width, take, eps, *, paired=False):
+def _normalize(c, x, w, y, width, take, eps, *, paired=False, wide=False):
     # Duplicate the reduction for harts sharing a row. The order of the FP32
     # sum stays identical to the single-writer kernel, with no shared scratch.
     c.const(0, 0)
@@ -35,6 +35,23 @@ def _normalize(c, x, w, y, width, take, eps, *, paired=False):
         c.r("mul", 29, 29, 28)
         for ptr in (x, w, y):
             c.r("add", ptr, ptr, 29)
+    if wide:
+        from .qwen35_history import _pairs
+        from .qwen35_wide import out4
+
+        if not paired or take % 4:
+            raise ValueError("Wide normalization requires paired four-column groups")
+        with c.loop(7, take // 4):
+            _pairs(c, x, 8, 15)
+            _pairs(c, w, 12, 17)
+            for j in range(4):
+                c.fp("mul", 8 + j, 8 + j, 1)
+            for j in range(4):
+                c.fp("mul", 8 + j, 8 + j, 12 + j)
+            out4(c, y, (8, 9, 10, 11))
+            c.add(x, 16)
+            c.add(w, 16)
+        return
     with c.loop(7, take):
         c.load(2, x)
         c.load(3, w)
@@ -45,7 +62,7 @@ def _normalize(c, x, w, y, width, take, eps, *, paired=False):
             c.add(ptr, 4)
 
 
-def rms(shape, *, paired=False):
+def rms(shape, *, paired=False, wide=False):
     if shape not in ((1, 1024), (1, 2048), (16, 128), (1, 8, 256), (1, 2, 256)):
         raise ValueError("Unsupported parallel normalization shape")
     n = shape[-1]
@@ -58,11 +75,11 @@ def rms(shape, *, paired=False):
     c.r("mul", 29, 29, 28)
     for ptr in (10, 12):
         c.r("add", ptr, ptr, 29)
-    _normalize(c, 10, 11, 12, n, n * rows // 32, 1e-6, paired=paired)
+    _normalize(c, 10, 11, 12, n, n * rows // 32, 1e-6, paired=paired, wide=wide)
     return parallel(c, "qwen35_rms_pairs" if paired else "qwen35_parallel_rms")
 
 
-def qkv_norm():
+def qkv_norm(*, wide=False):
     """Harts 0..15 process Q and 16..31 process K. All copy a stripe of V."""
     c = Kernel(
         [tensor("qkv", (1, 6144)), tensor("weight", (128,))],
@@ -72,11 +89,27 @@ def qkv_norm():
     c.r("add", 15, 15, 10)
     partition(c, 15, 256)
     partition(c, 14, 256)
-    with c.loop(6, 64):
-        c.load(2, 15)
-        c.store(2, 14)
-        c.add(15, 4)
-        c.add(14, 4)
+    if wide:
+        # Copy V with aligned integer transfers. x13 is still the K output
+        # pointer, so select this hart's destination before squared_sum.
+        for i in range(32):
+            c.i("ld", 16, 15, 8 * i)
+            off = 8 * i
+            c.word(
+                (off >> 5) << 25
+                | 16 << 20
+                | 14 << 15
+                | 3 << 12
+                | (off & 31) << 7
+                | 0x23,
+                "sd",
+            )
+    else:
+        with c.loop(6, 64):
+            c.load(2, 15)
+            c.store(2, 14)
+            c.add(15, 4)
+            c.add(14, 4)
     partition(c, 10, 512)
     c.i("srli", 29, 28, 4)
     c.word(0x000E8463, "beq")
@@ -85,5 +118,5 @@ def qkv_norm():
     c.li(29, 512)
     c.r("mul", 29, 29, 28)
     c.r("add", 12, 12, 29)
-    _normalize(c, 10, 11, 12, 128, 128, 1e-6 / 128)
+    _normalize(c, 10, 11, 12, 128, 128, 1e-6 / 128, paired=wide, wide=wide)
     return parallel(c, "qwen35_qkv_norm")
