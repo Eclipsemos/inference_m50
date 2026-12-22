@@ -38,6 +38,50 @@ class PacketTests(unittest.TestCase):
 
 
 class DeviceTests(unittest.TestCase):
+    def test_launch_reuses_only_stable_bindings(self):
+        device = SimpleNamespace(ipu=7, lock=Lock())
+        m = rt.Module.__new__(rt.Module)
+        m.device = device
+        m.manager = SimpleNamespace(workspace=SimpleNamespace(ipu=128, size=128))
+        m.workspace_size = 128
+        m.code = SimpleNamespace(device=device, ipu=4096, size=128)
+        m.sched = SimpleNamespace(ipu=2048)
+        m.generated_te = True
+        m.cores = 2
+        m.weight_count = 0
+        m.weights = m.io = m._launch = None
+        m.inputs = {"a": rt.Info((1,), (1,), np.float32, 4)}
+        m.outputs = {}
+        m.tensors = {}
+        m.stream = rt.Stream()
+
+        def bind(addr):
+            m.set_dev_input(
+                "a",
+                rt.Tensor(
+                    m.inputs["a"], SimpleNamespace(device=device, ipu=addr, size=4)
+                ),
+            )
+
+        with patch.object(rt, "_table", side_effect=lambda dev, refs: refs[0]):
+            bind(64)
+            first = m._bound_launch(100)
+            self.assertIs(first, m._bound_launch(100))
+            self.assertIsNone(m.new_binding()._launch)
+            second = m._bound_launch(200)
+            self.assertIsNot(first, second)
+            self.assertEqual(struct.unpack_from("<I", second.command)[0], 200)
+            m.manager.workspace = SimpleNamespace(ipu=256, size=512)
+            third = m._bound_launch(200)
+            self.assertNotEqual(second.params.raw, third.params.raw)
+            bind(192)
+            self.assertIsNone(m._launch)
+            fourth = m._bound_launch(200)
+            self.assertNotEqual(third.params.raw, fourth.params.raw)
+            bind(193)
+            with self.assertRaisesRegex(ValueError, "alignment"):
+                m._bound_launch(200)
+
     def test_group_launch_order_and_lifetime(self):
         device = SimpleNamespace(ipu=7, lock=Lock())
         launches = [

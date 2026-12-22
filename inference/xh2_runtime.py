@@ -270,6 +270,7 @@ class Module:
         mod = copy(self)
         mod.tensors = {}
         mod.io = None
+        mod._launch = None
         mod.stream = Stream()
         return mod
 
@@ -305,6 +306,7 @@ class Module:
         self.tensors = {}
         self.stream = Stream()
         self.io = None
+        self._launch = None
         start = kernel["file_offset"] + kernel["section_offset"]
         self.code = _upload(
             self.device, r.data[start : start + kernel["section_bytes"]]
@@ -362,6 +364,7 @@ class Module:
         self.sync()
         self.tensors[output, name] = t
         self.io = None
+        self._launch = None
 
     def set_dev_input(self, name, t):
         self._bind(name, t, False)
@@ -427,6 +430,19 @@ class Module:
         )
         return workspace, packet
 
+    def _bound_launch(self, timeout_us):
+        # Input contents change on each token. Only address changes invalidate
+        # the packet. The shared workspace can grow when binding another graph.
+        workspace = self.manager.workspace if self.workspace_size else None
+        if self._launch is not None:
+            io, work, timeout, launch = self._launch
+            if self.io is io and workspace is work and timeout_us == timeout:
+                return launch
+        workspace, packet = self._prepare()
+        launch = driver.Launch(self.code, packet, self.cores, timeout_us)
+        self._launch = self.io, workspace, timeout_us, launch
+        return launch
+
     def run(self, sync=False, run_option=None):
         workspace, packet = self._prepare()
         rounds = run_option.rounds if run_option else 1
@@ -447,7 +463,7 @@ class Module:
 MAX_GROUP_SIZE = 8
 
 
-def run_group(modules):
+def run_group(modules, *, prepared=False):
     """Execute bound modules in order on one device, retaining all resources."""
     if not 1 <= len(modules) <= MAX_GROUP_SIZE:
         raise ValueError("Invalid XH2 group size")
@@ -462,10 +478,16 @@ def run_group(modules):
         ):
             raise ValueError("Incompatible modules in launch group")
         mod.sync()
-        workspace, packet = mod._prepare()
-        workspaces.append(workspace)
-        launches.append((mod.code, packet, mod.cores))
-    device.submit_many(launches)
+        if prepared:
+            launches.append(mod._bound_launch(8_000_000 // len(modules)))
+        else:
+            workspace, packet = mod._prepare()
+            workspaces.append(workspace)
+            launches.append((mod.code, packet, mod.cores))
+    if prepared:
+        device.submit_prepared(launches)
+    else:
+        device.submit_many(launches)
 
 
 def load(path, option):

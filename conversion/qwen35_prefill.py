@@ -191,6 +191,7 @@ class Prefill:
             modules.append(mod)
             lanes_used.append(i)
         self.groups = list(launch_groups(modules, group_size))
+        self.prepared = True
         self.partial = {
             n: list(
                 launch_groups(
@@ -212,4 +213,4 @@ class Prefill:
             if i < len(rows):
                 mod.set_input(arg, rows[i][name])
         for group in self.partial.get(len(rows), self.groups):
-            rt.run_group(group)
+            rt.run_group(group, prepared=self.prepared)

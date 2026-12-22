@@ -96,40 +96,52 @@ class Device:
         # independently of its size. Keep the old budget for repeated rounds.
         if timeout_us is None:
             timeout_us = 8_000_000 // len(launches)
-        params = []
-        commands = []
-        for code, packet, cores in launches:
-            if (
-                code.device is not self
-                or len(packet) not in (368, 416)
-                or cores not in (1, 2)
-                or cores != launches[0][2]
-            ):
-                raise ValueError("Invalid XH2 launch")
-            params.append(ctypes.create_string_buffer(packet))
-            commands.append(
-                struct.pack(
-                    "<IQI4xQ6I8x",
-                    timeout_us,
-                    code.ipu,
-                    code.size,
-                    ctypes.addressof(params[-1]),
-                    len(packet),
-                    2,
-                    cores,
-                    4,
-                    1,
-                    timeout_us,
-                )
-            )
+        Device.submit_prepared(
+            self,
+            [
+                Launch(code, packet, cores, timeout_us)
+                for code, packet, cores in launches
+            ],
+        )
+
+    def submit_prepared(self, launches):
+        if not 1 <= len(launches) <= 255 or any(
+            launch.code.device is not self or launch.cores != launches[0].cores
+            for launch in launches
+        ):
+            raise ValueError("Invalid XH2 launch")
         with self.lock:
             group = _io(self.ipu, _CREATE, bytes(4))
             try:
-                for command in commands:
-                    _io(self.ipu, _LAUNCH, group + command)
-                _io(self.ipu, _EXECUTE, group + commands[-1])
+                for launch in launches:
+                    _io(self.ipu, _LAUNCH, group + launch.command)
+                _io(self.ipu, _EXECUTE, group + launches[-1].command)
             finally:
                 _io(self.ipu, _DESTROY, group)
+
+
+class Launch:
+    """Own the user pointer in a driver command across synchronous submissions."""
+
+    def __init__(self, code, packet, cores, timeout_us):
+        if len(packet) not in (368, 416) or cores not in (1, 2):
+            raise ValueError("Invalid XH2 launch")
+        self.code = code
+        self.cores = cores
+        self.params = ctypes.create_string_buffer(packet)
+        self.command = struct.pack(
+            "<IQI4xQ6I8x",
+            timeout_us,
+            code.ipu,
+            code.size,
+            ctypes.addressof(self.params),
+            len(packet),
+            2,
+            cores,
+            4,
+            1,
+            timeout_us,
+        )
 
 
 class Region:

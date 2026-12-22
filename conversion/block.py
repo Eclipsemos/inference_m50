@@ -176,6 +176,7 @@ class Pipeline:
 
     def __init__(self, steps, option, constants, state, *, slots=None):
         self.modules = []
+        self.prepared = True
         self.feeds = {}
         self.values = {}
         cleared = set()
@@ -229,7 +230,7 @@ class Pipeline:
                 mod.run(sync=True)
         else:
             for group in launch_groups(active, group_size):
-                rt.run_group(group)
+                rt.run_group(group, prepared=self.prepared)
 
     def read(self, name):
         value = self.values[name]
