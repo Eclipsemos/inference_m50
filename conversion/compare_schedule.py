@@ -56,8 +56,9 @@ def run(
     layout=False,
     wide=False,
     pin=False,
+    linear_wide=False,
 ):
-    layout = layout or wide or pin
+    layout = layout or wide or pin or linear_wide
     if n < 2 or rounds < 2:
         raise ValueError("Expected at least two tokens and rounds")
     models = []
@@ -76,8 +77,9 @@ def run(
             chunk_size=chunk,
             linked=layout or pairs_only or (bool(models) and linked),
             paired=layout or (bool(models) and pairs_only),
-            wide=pin or (bool(models) and wide),
-            resident=pin and bool(models),
+            wide=linear_wide or pin or (bool(models) and wide),
+            resident=linear_wide or (pin and bool(models)),
+            linear_wide=linear_wide and bool(models),
         )
         model.bind()
         prepared = bool(models) or not cold_baseline
@@ -96,6 +98,7 @@ def run(
                 paired=model.paired,
                 wide=model.wide,
                 pinned_operands=model.resident,
+                linear_wide=model.linear_wide,
                 prepared=prepared,
                 steps=p.plan["steps"],
                 width=p.constants[TABLE].shape[1],
@@ -165,6 +168,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare register reuse in linked formatted products",
     )
+    p.add_argument(
+        "--linear-wide",
+        action="store_true",
+        help="Compare wide convolution and BF16 control projections",
+    )
     p.add_argument("--linked", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
@@ -189,6 +197,7 @@ if __name__ == "__main__":
         layout=args.layout,
         wide=args.wide,
         pin=args.pin,
+        linear_wide=args.linear_wide,
     )
     after = rt.free_bytes(args.device)
     if before != after:

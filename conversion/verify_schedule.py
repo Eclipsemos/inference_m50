@@ -20,6 +20,8 @@ def measure(name, build, device):
         k: rng.standard_normal(v.shape, dtype=np.float32)
         for k, v in mods[0].inputs.items()
     }
+    if name.startswith("bf16_"):
+        inputs["w"] = (inputs["w"].view("i4") >> 16).astype("i2")
     if name == "delta":
         inputs["decay"].fill(0.97)
         inputs["beta"].fill(0.6)
@@ -50,6 +52,7 @@ if __name__ == "__main__":
     p = ArgumentParser(description=__doc__)
     p.add_argument("--device", type=int, required=True)
     p.add_argument("-o", type=Path, required=True)
+    p.add_argument("--linear-wide", action="store_true")
     a = p.parse_args()
     before = rt.free_bytes(a.device)
     cases = {
@@ -60,6 +63,17 @@ if __name__ == "__main__":
         "pack": lambda p: pack(1024, 0, sparse_write=p),
         "tail": lambda p: pack(3584, 3072, sparse_write=p),
     }
+    if a.linear_wide:
+        from .qwen35_wide import narrow_ab, wide_conv
+        from .qwen35_kernels import projection, causal_conv
+
+        cases = {
+            "conv": lambda new: wide_conv() if new else causal_conv(silu=True),
+            **{
+                f"bf16_{k}": lambda new, k=k: narrow_ab(k) if new else projection(k, 32)
+                for k in (1024, 2048)
+            },
+        }
     rows = [measure(name, build, a.device) for name, build in cases.items()]
     after = rt.free_bytes(a.device)
     if before != after:

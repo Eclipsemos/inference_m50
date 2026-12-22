@@ -3,7 +3,8 @@
 from dataclasses import replace
 from functools import lru_cache
 from .qwen35_te import _rows, _offset, N, reduce_join, reduce_tile
-from .qwen35_kernels import partition, parallel
+from .qwen35_kernels import partition, parallel, projection, causal_conv
+from .pointwise import activation_value, exp_setup
 from .xh2_scalar import Kernel, tensor
 from .graph import _layout
 
@@ -136,6 +137,105 @@ def _rewrite(data):
     if _layout(new) != [ins, outs]:
         raise ValueError("Changed projection layout")
     return new
+
+
+def narrow_ab(k):
+    """Load four BF16 weights per word, keeping the original four partial sums."""
+    if k not in (1024, 2048):
+        raise ValueError("Expected a Qwen hidden width")
+    c = Kernel(
+        [tensor("x", (1, k)), tensor("w", (32, k), "int16")], [tensor("y", (1, 32))]
+    )
+    partition(c, 11, k * 2)
+    partition(c, 12, 4)
+    for j in range(4):
+        c.const(j, 0)
+    with c.loop(6, k // 16):
+        for j in range(4):
+            c.i("ld", 13 + j, 11, 8 * j)
+        for j in range(8):
+            c.i("ld", 17 + j, 10, 8 * j)
+        for j in range(16):
+            r = 13 + j // 4
+            if j % 4:
+                c.i("srli", r, r, 16)
+            c.word(16 << 20 | r << 15 | 1 << 12 | 25 << 7 | 19, "slli")
+            c.fp("bits", 4 + j % 4, 25)
+            a = 17 + j // 2
+            c.fp("bits", 8 + j % 4, a)
+            if j % 2 == 0:
+                c.i("srli", a, a, 32)
+            if j % 4 == 3:
+                for i in range(4):
+                    c.fp("mul", 12 + i, 4 + i, 8 + i)
+                for i in range(4):
+                    c.fp("add", i, i, 12 + i)
+        c.add(10, 64)
+        c.add(11, 32)
+    c.fp("add", 0, 0, 1)
+    c.fp("add", 2, 2, 3)
+    c.fp("add", 0, 0, 2)
+    c.store(0, 12)
+    return parallel(c, "qwen35_bf16_projection")
+
+
+def wide_conv():
+    """Read both channels' three previous samples before updating their history."""
+    c = Kernel(
+        [tensor("x", (1, 6144)), tensor("w", (6144, 4))],
+        [tensor("y", (1, 6144)), tensor("conv_state", (6144, 3))],
+    )
+    for ptr, width in enumerate((4, 16, 4, 12), 10):
+        partition(c, ptr, width * 192)
+    c.const(0, 0)
+    exp_setup(c)
+    with c.loop(7, 96):
+        for j in range(3):
+            c.i("ld", 14 + j, 13, 8 * j)
+        c.i("ld", 17, 10, 0)
+        for j in range(4):
+            c.i("ld", 18 + j, 11, 8 * j)
+        for i in range(2):
+            for j in range(4):
+                index = 3 * i + j if j < 3 else 6 + i
+                r = 14 + index // 2
+                c.fp("bits", 12 + j, r)
+                if not index % 2:
+                    c.i("srli", r, r, 32)
+                if j > 0:
+                    c.store(12 + j, 13, (3 * i + j - 1) * 4)
+                r = 18 + 2 * i + j // 2
+                c.fp("bits", 26 + j, r)
+                if not j % 2:
+                    c.i("srli", r, r, 32)
+            for j in range(4):
+                c.fp("mul", 12 + j, 12 + j, 26 + j)
+            for j in range(1, 4):
+                c.fp("add", 12, 12, 12 + j)
+            c.fp("add", 1, 12, 0)
+            activation_value(c, "silu", register=True)
+            c.store(3, 12, 4 * i)
+        for ptr, width in enumerate((4, 16, 4, 12), 10):
+            c.add(ptr, width * 2)
+    return parallel(c, "qwen35_conv_silu")
+
+
+def upgrade_linear(programs):
+    p = programs[0]
+    replacements = {projection(k, 32): narrow_ab(k) for k in (1024, 2048)}
+    replacements[causal_conv(silu=True)] = wide_conv()
+    for src, dst in replacements.items():
+        if _layout(src) != _layout(dst):
+            raise ValueError("Changed linear attention layout")
+    return {
+        0: replace(
+            p,
+            steps=[
+                replace(s, data=replacements[s.data]) if s.data in replacements else s
+                for s in p.steps
+            ],
+        )
+    }
 
 
 def upgrade(programs):

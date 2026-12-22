@@ -9,6 +9,26 @@ from inference.xh2_isa import decode
 
 
 class WideTests(unittest.TestCase):
+    def test_linear_attention(self):
+        from conversion.qwen35_kernels import causal_conv, projection
+        from conversion.qwen35_wide import upgrade_linear, narrow_ab, wide_conv
+        from conversion.block import Step
+        from conversion.graph import Program
+
+        src = [projection(1024, 32), projection(2048, 32), causal_conv(silu=True)]
+        untouched = [projection(1024, 64), causal_conv()]
+        p = Program([Step(b, (), ()) for b in src + untouched], {}, (), {}, {})
+        dst = upgrade_linear({0: p})[0]
+        expected = [narrow_ab(1024), narrow_ab(2048), wide_conv(), *untouched]
+        self.assertEqual([s.data for s in dst.steps], expected)
+        self.assertEqual(
+            [_layout(s.data) for s in dst.steps], [_layout(s.data) for s in p.steps]
+        )
+        self.assertEqual(dst.steps, upgrade_linear({0: dst})[0].steps)
+        self.assertTrue(link(expected[:3]))
+        with self.assertRaises(ValueError):
+            narrow_ab(2049)
+
     def test_projection_variants(self):
         for n, count, residual in [(128, 1, False), (1024, 2, True), (2048, 6, True)]:
             old = reduce_tile(n, count, chunk=1, residual=residual)

@@ -411,6 +411,7 @@ class TextModel:
         paired=None,
         wide=None,
         resident=None,
+        linear_wide=None,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -453,6 +454,11 @@ class TextModel:
             from .qwen35_layout import pin_operands
 
             programs = pin_operands(programs)
+        self.linear_wide = linked if linear_wide is None else linear_wide
+        if self.linear_wide:
+            from .qwen35_wide import upgrade_linear
+
+            programs = upgrade_linear(programs)
         self.linked = linked
         self.chunk_size = chunk_size
         self.chunk = None
