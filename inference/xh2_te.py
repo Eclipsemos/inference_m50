@@ -134,6 +134,27 @@ def _prepare(core, tile, half, block, parity, large=False, *, formatted=False):
             yield (60, event)
 
 
+def _burst(rows):
+    """Issue the twelve independent preformatted B transfers before their waits."""
+    rows = list(rows)
+    # Producer packets use distinct event IDs. Non-producers only wait.
+    if len(rows) < 24:
+        yield from rows
+        return
+    sends, waits = rows[-24::2], rows[-23::2]
+    if (
+        any(
+            send[0] != 44 or wait != (60, send[-1] & 255)
+            for send, wait in zip(sends, waits, strict=True)
+        )
+        or len(set(waits)) != 12
+    ):
+        raise ValueError("Unexpected B distribution events")
+    yield from rows[:-24]
+    yield from sends
+    yield from waits
+
+
 def _compute(half, j, rows=None):
     # Six operand words for funct7 = 10, 9, 8. Fixed mode fields apply only
     # to the observed G32E8 layout. Do not extrapolate these to other sizes.
@@ -158,6 +179,7 @@ def _active(
     trim_rows=False,
     direct_cols=None,
     formatted=False,
+    burst=False,
 ):
     route = (core << 25) + (tile << 23)
     signal = 0x8000000 + route
@@ -258,7 +280,8 @@ def _active(
         groups = 2 * ((width + 255) // 256)
     for half in range(2):
         for j in range(groups):
-            yield from _prepare(core, tile, half, j // 2, j % 2, formatted=formatted)
+            transfers = _prepare(core, tile, half, j // 2, j % 2, formatted=formatted)
+            yield from (_burst(transfers) if burst else transfers)
             if j:
                 yield (60, 7)
             yield _compute(half, j, rows)
@@ -301,6 +324,7 @@ def program(
     trim_rows=False,
     direct_cols=None,
     formatted=False,
+    burst=False,
 ):
     """Emit packets, SYSTEM immediates and shared slab calls in hart order."""
     if type(hart) is not int or not 0 <= hart < 32:
@@ -311,6 +335,8 @@ def program(
         n != N or type(rows) is not int or rows not in (1, 4, 8, 16, 32, 64)
     ):
         raise ValueError("Unsupported small-row tensor schedule")
+    if burst and not formatted:
+        raise ValueError("Burst distribution requires preformatted B")
     if formatted and direct_cols is None:
         raise ValueError("Formatted weights require direct columns")
     if direct_cols is not None and (
@@ -346,6 +372,7 @@ def program(
             trim_rows=trim_rows,
             direct_cols=direct_cols,
             formatted=formatted,
+            burst=burst,
         )
     yield (0xF00,)
     yield (0xFF0,)

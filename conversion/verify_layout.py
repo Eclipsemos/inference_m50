@@ -14,7 +14,7 @@ from .verify_te import guarded, check_guards, digest
 from .xh2_link import Linked
 
 
-def measure(device, n, chunk, pin=False, strided=False):
+def measure(device, n, chunk, pin=False, strided=False, burst=False):
     rng = np.random.default_rng(n + chunk)
     a = rng.normal(size=(1, 4 * chunk, 2048)).astype("f2")
     b = direct_weight(pack_weight(rng.normal(size=(1, 2048, n)).astype("f2")), n)
@@ -22,11 +22,17 @@ def measure(device, n, chunk, pin=False, strided=False):
     guards = []
     formatted = format_weight(b, n)
     base = (product(n, chunk), formatted) if pin else (original(n, chunk), b)
-    if strided:
+    if burst:
+        strided = True
+        base = (product(n, chunk, resident=True, strided=True), formatted)
+    elif strided:
         base = (product(n, chunk, resident=True), formatted)
     for data, weight in [
         base,
-        (product(n, chunk, resident=pin or strided, strided=strided), formatted),
+        (
+            product(n, chunk, resident=pin or strided, strided=strided, burst=burst),
+            formatted,
+        ),
     ]:
         mod = rt.load_bytes(data, rt.Option(device))
         guards.extend(guarded(mod))
@@ -56,6 +62,7 @@ def measure(device, n, chunk, pin=False, strided=False):
 
 if __name__ == "__main__":
     p = ArgumentParser(description=__doc__)
+    p.add_argument("--burst", action="store_true")
     p.add_argument("--pin", action="store_true")
     p.add_argument("--strided", action="store_true")
     p.add_argument("--device", type=int, default=0)
@@ -65,7 +72,9 @@ if __name__ == "__main__":
     cases = [(n, 1) for n in (1, 256, 257, 512, 1024, 1025, 1536, 2048)] + [
         (2048, c) for c in (4, 8, 16)
     ]
-    rows = [measure(args.device, n, c, args.pin, args.strided) for n, c in cases]
+    rows = [
+        measure(args.device, n, c, args.pin, args.strided, args.burst) for n, c in cases
+    ]
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Device memory changed")
@@ -75,7 +84,8 @@ if __name__ == "__main__":
                 dict(
                     device=args.device,
                     pin=args.pin,
-                    strided=args.strided,
+                    strided=args.strided or args.burst,
+                    burst=args.burst,
                     free_before=before,
                     free_after=after,
                     results=rows,

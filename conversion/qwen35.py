@@ -418,6 +418,7 @@ class TextModel:
         split_rms=False,
         wide_pack=True,
         shared_scores=True,
+        burst=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -478,7 +479,7 @@ class TextModel:
         if self.resident:
             from .qwen35_layout import pin_operands
 
-            programs = pin_operands(programs, strided=strided)
+            programs = pin_operands(programs, strided=strided, burst=burst and strided)
         self.linear_wide = linked if linear_wide is None else linear_wide
         if self.linear_wide:
             from .qwen35_wide import upgrade_linear

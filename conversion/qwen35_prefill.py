@@ -42,6 +42,12 @@ def expand(steps, chunk=CHUNK):
                 data = _product(n, chunk)
             elif s.data == prepacked_product(n):
                 data = prepacked_product(n, chunk)
+            elif s.data == formatted_product(
+                n, resident=True, strided=True, burst=True
+            ):
+                data = formatted_product(
+                    n, chunk, resident=True, strided=True, burst=True
+                )
             elif s.data == formatted_product(n, resident=True, strided=True):
                 data = formatted_product(n, chunk, resident=True, strided=True)
             elif s.data == formatted_product(n, resident=True):

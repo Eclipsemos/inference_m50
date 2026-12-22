@@ -83,6 +83,35 @@ class OperandTests(unittest.TestCase):
 
                     self.assertLess(loads(after), loads(before) // 2)
 
+    def test_distribution_batches(self):
+        from inference.xh2_te import _prepare, _burst
+
+        for core in (0, 1):
+            for tile in range(4):
+                for half in (0, 1):
+                    for block in range(4):
+                        for parity in (0, 1):
+                            src = list(
+                                _prepare(
+                                    core, tile, half, block, parity, formatted=True
+                                )
+                            )
+                            dst = list(_burst(src))
+                            if tile // 2 != parity:
+                                self.assertEqual(src, dst)
+                                continue
+                            self.assertEqual(src[:-24], dst[:-24])
+                            for i in range(12):
+                                self.assertEqual(dst[-24 + i], src[-24 + 2 * i])
+                                self.assertEqual(dst[-12 + i], src[-23 + 2 * i])
+                                self.assertEqual(
+                                    dst[-12 + i], (60, dst[-24 + i][-1] & 255)
+                                )
+        with self.assertRaises(ValueError):
+            list(_burst([(44, 1), (60, 1)] * 12))
+        with self.assertRaises(ValueError):
+            list(cg.program(0, burst=True))
+
     def test_options(self):
         with self.assertRaises(ValueError):
             product(2048, strided=True)
