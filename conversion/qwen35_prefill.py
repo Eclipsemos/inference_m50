@@ -73,7 +73,11 @@ def expand(steps, chunk=CHUNK):
             builder, args = pack, (ins[0][1].shape[-1], int(dst.rsplit(".a", 1)[1]))
             if outs[0][1].size == ROWS * N * 2:
                 options["chunk"] = 1
-            if s.data == pack(*args, sparse_write=True, **options):
+            if "chunk" in options and s.data == pack(
+                *args, sparse_write=True, wide=True, **options
+            ):
+                options.update(sparse_write=True, wide=True)
+            elif s.data == pack(*args, sparse_write=True, **options):
                 options["sparse_write"] = True
         elif dst.endswith(".ff") and products.intersection(s.inputs):
             if not products.issuperset(s.inputs):

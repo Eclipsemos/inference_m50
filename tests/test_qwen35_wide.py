@@ -9,6 +9,31 @@ from inference.xh2_isa import decode
 
 
 class WideTests(unittest.TestCase):
+    def test_activation_stripes(self):
+        from conversion.qwen35_te import pack
+        from conversion.qwen35_wide import upgrade
+        from conversion.block import Step
+        from conversion.graph import Program
+
+        for k, start in ((1024, 0), (2048, 1024), (3584, 3072)):
+            for chunk in (1, 4, 8, 16):
+                opts = dict(chunk=chunk, row=chunk - 1, sparse_write=True)
+                new = pack(k, start, wide=True, **opts)
+                old = pack(k, start, **opts)
+                self.assertEqual(_layout(old), _layout(new))
+                ops = list(map(decode, map(int, _section(new)[1])))
+                self.assertEqual(sum(s.op == "sd" for s in ops), 4)
+                self.assertTrue(link([new, new]))
+                if chunk == 1:
+                    p = Program([Step(old, ("x",), (f"out.a{start}",))], {}, (), {}, {})
+                    self.assertEqual(upgrade({0: p})[0].steps[0].data, new)
+                    self.assertEqual(
+                        upgrade({0: p}, wide_pack=False)[0].steps[0].data, old
+                    )
+        for opts in (dict(sparse_write=True), dict(chunk=1)):
+            with self.assertRaises(ValueError):
+                pack(1024, 0, wide=True, **opts)
+
     def test_linear_attention(self):
         from conversion.qwen35_kernels import causal_conv, projection
         from conversion.qwen35_wide import upgrade_linear, narrow_ab, wide_conv

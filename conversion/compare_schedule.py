@@ -60,8 +60,12 @@ def run(
     link_prefill=False,
     strided=False,
     history=False,
+    wide_pack=False,
+    split_rms=False,
 ):
-    link_prefill = link_prefill or strided
+    if wide_pack and (paths[1] is None or paths[0].resolve() != paths[1].resolve()):
+        raise ValueError("Packing comparison requires the same package twice")
+    link_prefill = link_prefill or strided or wide_pack
     if history and not link_prefill:
         raise ValueError("History comparison requires linked prefill")
     layout = layout or wide or pin or linear_wide or link_prefill
@@ -86,11 +90,25 @@ def run(
             wide=link_prefill or linear_wide or pin or (bool(models) and wide),
             resident=link_prefill or linear_wide or (pin and bool(models)),
             linear_wide=link_prefill or (linear_wide and bool(models)),
-            link_prefill=strided or (link_prefill and bool(models)),
-            strided=strided and bool(models),
+            link_prefill=wide_pack or strided or (link_prefill and bool(models)),
+            strided=wide_pack or (strided and bool(models)),
+            wide_pack=not wide_pack or bool(models),
+            split_rms=split_rms,
             history=history,
         )
         model.bind()
+        executed = model.session.variants[0]
+        if (
+            wide_pack
+            and bool(models)
+            and not any(
+                a.data != b.data
+                for a, b in zip(
+                    models[0].session.variants[0].steps, executed.steps, strict=True
+                )
+            )
+        ):
+            raise ValueError("No activation packers changed")
         prepared = bool(models) or not cold_baseline
         model.session.pipelines[0].prepared = prepared
         if model.chunk is not None:
@@ -110,12 +128,14 @@ def run(
                 linear_wide=model.linear_wide,
                 history=model.history,
                 link_prefill=model.link_prefill,
-                strided=strided and bool(len(models) > 1),
+                strided=wide_pack or (strided and bool(len(models) > 1)),
+                wide_pack=model.wide and (not wide_pack or len(models) > 1),
+                split_rms=split_rms,
                 prepared=prepared,
-                steps=p.plan["steps"],
+                steps=executed.plan["steps"],
                 width=p.constants[TABLE].shape[1],
                 constant_bytes=p.plan["constant_bytes"],
-                arena_bytes=p.plan["arena_bytes"],
+                arena_bytes=executed.plan["arena_bytes"],
                 resident=before - rt.free_bytes(device),
             )
         )
@@ -191,6 +211,12 @@ if __name__ == "__main__":
         help="Compare grouped vs linked prefill on linked decoders",
     )
     p.add_argument("--history", action="store_true")
+    p.add_argument(
+        "--wide-pack",
+        action="store_true",
+        help="Compare scalar and four-column packers with strided TE products",
+    )
+    p.add_argument("--split-rms", action="store_true")
     p.add_argument("--strided", action="store_true")
     p.add_argument("--linked", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
@@ -220,6 +246,8 @@ if __name__ == "__main__":
         link_prefill=args.link_prefill,
         strided=args.strided,
         history=args.history,
+        wide_pack=args.wide_pack,
+        split_rms=args.split_rms,
     )
     after = rt.free_bytes(args.device)
     if before != after:

@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from functools import lru_cache
-from .qwen35_te import _rows, _offset, N, reduce_join, reduce_tile
+from .qwen35_te import pack, _rows, _offset, N, reduce_join, reduce_tile
 from .qwen35_kernels import partition, parallel, projection, causal_conv
 from .pointwise import activation_value, exp_setup
 from .xh2_scalar import Kernel, tensor
@@ -238,12 +238,20 @@ def upgrade_linear(programs):
     }
 
 
-def upgrade(programs):
+def upgrade(programs, *, wide_pack=True):
     p = programs[0]
-    steps = [
-        replace(s, data=_rewrite(s.data))
-        if any(".te" in name for name in s.inputs)
-        else s
-        for s in p.steps
-    ]
+    steps = []
+    for s in p.steps:
+        if any(".te" in name for name in s.inputs):
+            s = replace(s, data=_rewrite(s.data))
+        elif wide_pack and s.outputs and ".a" in s.outputs[0]:
+            ins, outs = _layout(s.data)
+            if outs[0][0] == "te_padded" and outs[0][1].size == 4 * N * 2:
+                k = ins[0][1].shape[-1]
+                start = int(s.outputs[0].rsplit(".a", 1)[1])
+                if s.data == pack(k, start, sparse_write=True, chunk=1):
+                    s = replace(
+                        s, data=pack(k, start, sparse_write=True, chunk=1, wide=True)
+                    )
+        steps.append(s)
     return {0: replace(p, steps=steps)}

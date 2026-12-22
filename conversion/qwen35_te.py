@@ -67,8 +67,78 @@ def _rows(name, n, row, chunk):
     return _matrix(name, N, (ROWS * chunk, n), trim_rows=True)
 
 
+def _peak(c):
+    """Read eight FP32 values per pass, with independent maxima in f10..17."""
+    for i in range(8):
+        c.fp("max", 10 + i, 1, 1)
+    with c.loop(6, GROUP // 8):
+        for i in range(4):
+            c.i("ld", 22 + i, 10, 8 * i)
+        for i in range(4):
+            c.fp("bits", 18 + 2 * i, 22 + i)
+            c.i("srli", 22 + i, 22 + i, 32)
+            c.fp("bits", 19 + 2 * i, 22 + i)
+        for i in range(8):
+            f = 18 + i
+            c.fp("max", 10 + i, 10 + i, f)
+            c.fp("sub", f, 0, f)
+        for i in range(8):
+            c.fp("max", 10 + i, 10 + i, 18 + i)
+        c.add(10, 32)
+    for n in (4, 2, 1):
+        for i in range(n):
+            c.fp("max", 10 + i, 10 + i, 10 + i + n)
+    c.fp("max", 1, 10, 10)
+
+
+def _stripes(c):
+    """Split four values at a time and convert each FP16 result only once."""
+    with c.loop(6, WIDTH // 128):
+        for j in range(2):
+            c.i("ld", 22 + j, 10, 8 * j)
+        for j in range(2):
+            c.fp("bits", 10 + 2 * j, 22 + j)
+            c.i("srli", 22 + j, 22 + j, 32)
+            c.fp("bits", 11 + 2 * j, 22 + j)
+        for j in range(4):
+            c.fp("mul", 10 + j, 10 + j, 9)
+        for j in range(4):
+            c.fp("mul", 14 + j, 10 + j, 6)
+        for j in range(4):
+            c.fp("int", 22 + j, 14 + j)
+        for j in range(4):
+            c.fp("float", 14 + j, 22 + j)
+        for j in range(4):
+            c.fp("mul", 14 + j, 14 + j, 1)
+        for j in range(4):
+            c.fp("sub", 10 + j, 10 + j, 14 + j)
+        for j in range(4):
+            c.fp("mul", 10 + j, 10 + j, 5)
+        for j in range(8):
+            c.word(34 << 25 | (10 + j) << 15 | 7 << 12 | (10 + j) << 7 | 83, "fp_raw")
+        for j in range(8):
+            c.word(114 << 25 | (10 + j) << 15 | (22 + j) << 7 | 83, "fp_raw")
+        # Clear sign extension of each fmv.x.h before combining four halves.
+        for j in range(8):
+            x = 22 + j
+            c.word(48 << 20 | x << 15 | 1 << 12 | x << 7 | 19, "slli")
+        for j in range(8):
+            if j % 4 != 3:
+                c.i("srli", 22 + j, 22 + j, 48 - 16 * (j % 4))
+        for base in (22, 26):
+            c.r("add", base, base, base + 1)
+            c.r("add", base + 2, base + 2, base + 3)
+            c.r("add", base, base, base + 2)
+        for ptr, base in ((11, 26), (13, 22), (16, 26), (18, 22)):
+            c.word(base << 20 | ptr << 15 | 3 << 12 | 35, "sd")
+            c.add(ptr, 8)
+        c.add(10, 16)
+
+
 @lru_cache(None, typed=True)
-def pack(k, start, *, row=0, rendezvous=True, sparse_write=False, chunk=None):
+def pack(
+    k, start, *, row=0, rendezvous=True, sparse_write=False, chunk=None, wide=False
+):
     """Overwrite four rows in an otherwise zero tile. Two harts share each scale."""
     width = min(WIDTH, k - start)
     if start % WIDTH or start < 0 or width not in (512, 1024):
@@ -99,14 +169,19 @@ def pack(k, start, *, row=0, rendezvous=True, sparse_write=False, chunk=None):
     c.fp("float", 9, 7)
     c.const(0, 0)
     c.const(1, 2**-16)
-    unroll = 8 if sparse_write else 1
-    with c.loop(6, GROUP // unroll):
-        for j in range(unroll):
-            c.load(2, 10, 4 * j)
-            c.fp("max", 1, 1, 2)
-            c.fp("sub", 2, 0, 2)
-            c.fp("max", 1, 1, 2)
-        c.add(10, 4 * unroll)
+    if wide:
+        if not sparse_write or chunk is None:
+            raise ValueError("Wide packing requires a dedicated short slot")
+        _peak(c)
+    else:
+        unroll = 8 if sparse_write else 1
+        with c.loop(6, GROUP // unroll):
+            for j in range(unroll):
+                c.load(2, 10, 4 * j)
+                c.fp("max", 1, 1, 2)
+                c.fp("sub", 2, 0, 2)
+                c.fp("max", 1, 1, 2)
+            c.add(10, 4 * unroll)
     c.add(10, -4 * GROUP)
     c.i("andi", 28, 28, 1)
     c.li(6, 2 * GROUP)
@@ -125,6 +200,9 @@ def pack(k, start, *, row=0, rendezvous=True, sparse_write=False, chunk=None):
     if sparse_write:
         c.const(6, 1)
         c.fp("div", 6, 6, 1)
+    if wide:
+        _stripes(c)
+        return parallel(c, "qwen35_te_pack", rendezvous=rendezvous)
     with c.loop(6, WIDTH // 32):
         c.load(2, 10)
         c.fp("mul", 2, 2, 9)

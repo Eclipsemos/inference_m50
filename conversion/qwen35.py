@@ -416,6 +416,7 @@ class TextModel:
         link_prefill=None,
         strided=True,
         split_rms=False,
+        wide_pack=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -461,7 +462,7 @@ class TextModel:
         if self.wide:
             from .qwen35_wide import upgrade as widen
 
-            programs = widen(programs)
+            programs = widen(programs, wide_pack=wide_pack)
         self.resident = linked if resident is None else resident
         if self.resident:
             from .qwen35_layout import pin_operands
