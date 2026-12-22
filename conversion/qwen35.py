@@ -419,6 +419,7 @@ class TextModel:
         wide_pack=True,
         shared_scores=True,
         burst=True,
+        shared_dots=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -464,7 +465,7 @@ class TextModel:
         if history:
             from .qwen35_history import upgrade as expand_history
 
-            programs = expand_history(programs, self.capacity)
+            programs = expand_history(programs, self.capacity, shared=shared_dots)
         self.paired = linked if paired is None else paired
         if self.paired:
             from .qwen35_pairs import upgrade

@@ -18,6 +18,10 @@ class HistoryTests(unittest.TestCase):
         for cap in (1, 31, 256):
             data = history(cap)
             old = history(cap, paired=False)
+            shared = history(cap, shared=True)
+            self.assertEqual(_layout(shared), _layout(data))
+            self.assertNotEqual(shared, data)
+            self.assertTrue(link([shared, shared]))
             self.assertNotEqual(old, data)
             self.assertEqual(_layout(old), _layout(data))
             args, results = _layout(data)
@@ -28,6 +32,8 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(results[1][0], "delta_state")
             self.assertEqual(results[1][1].shape, (16, cap, 264))
             self.assertTrue(link([data, data]))
+        with self.assertRaises(ValueError):
+            history(32, paired=False, shared=True)
         for cap in (True, 0, -1, 257, 4.0):
             with self.assertRaises(ValueError):
                 history(cap)

@@ -90,14 +90,23 @@ def validate(device):
     )
 
 
-def compare_rows(device):
+def compare_rows(device, *, shared=False):
     from statistics import median
     from .xh2_link import Linked
 
     cap = 64
-    data = [history(cap, paired=i) for i in (False, True)]
+    data = [
+        history(cap, shared=i) if shared else history(cap, paired=i)
+        for i in (False, True)
+    ]
     mods = [rt.load_bytes(d, rt.Option(device)) for d in data]
     guards = [g for m in mods for g in guarded(m)]
+    if shared:
+        m = mods[1]
+        b = m.device.allocate(m.workspace_size + 2 * PAD)
+        b.copy_from_host(np.full(b.size, FILL, np.uint8))
+        m.manager.workspace = b.slice(PAD, m.workspace_size)
+        guards.append(b)
     seq = [Linked([d] * 6, [m] * 6) for d, m in zip(data, mods)]
     for m in mods:
         m.get_dev_output("delta_state").set_zero()
@@ -119,6 +128,15 @@ def compare_rows(device):
                 x = np.array([i], np.int32)
             for m in mods:
                 m.set_input(name, x)
+        if shared:
+            # Check the first invocation with fresh inputs before linked repeats.
+            for m in mods:
+                rt.run_group([m], prepared=True)
+            for name in mods[0].outputs:
+                a, b = [m.get_output(name).numpy() for m in mods]
+                np.testing.assert_array_equal(
+                    a.view("u4"), b.view("u4"), err_msg=f"first {i} {name}"
+                )
         times = [[], []]
         for r in range(6 if i in (0, 1, 2, 3, 4, 6, 8, 16, 32, 63) else 1):
             for j in ((r % 2), 1 - r % 2):
@@ -142,7 +160,14 @@ def compare_rows(device):
         seq[1].run()
         np.testing.assert_array_equal(a, m.get_output("delta_state").numpy())
     check_guards(guards)
-    return dict(capacity=cap, device=device, times=rows, bitwise=True, guards=True)
+    return dict(
+        capacity=cap,
+        device=device,
+        times=rows,
+        shared_dots=shared,
+        bitwise=True,
+        guards=True,
+    )
 
 
 def run(path, device, refs, *, paired=False, n=6):
@@ -168,6 +193,7 @@ def run(path, device, refs, *, paired=False, n=6):
             chunk_size=4,
             linked=True,
             history=enabled,
+            shared_dots=False,
             link_prefill=paired,
         )
         m.bind()
@@ -221,10 +247,13 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare one and two history rows at a time",
     )
+    p.add_argument("--shared-dots", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument("--refs", nargs="+", type=Path)
     p.add_argument("-o", type=Path, required=True)
     args = p.parse_args()
+    if args.shared_dots and (args.model or args.paired):
+        p.error("--shared-dots is a standalone kernel comparison")
     if bool(args.model) != bool(args.refs):
         p.error("Supply model and CPU references together")
     if args.tokens < 2:
@@ -233,7 +262,11 @@ if __name__ == "__main__":
     data = (
         run(args.model, args.device, args.refs, paired=args.paired, n=args.tokens)
         if args.model
-        else (compare_rows(args.device) if args.paired else validate(args.device))
+        else (
+            compare_rows(args.device, shared=args.shared_dots)
+            if args.paired or args.shared_dots
+            else validate(args.device)
+        )
     )
     after = rt.free_bytes(args.device)
     if before != after:
