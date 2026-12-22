@@ -85,10 +85,15 @@ def _relocate(data, more):
         w = _promote(w)
     elif kind[0] not in _PARALLEL or kind[1] != 2:
         raise ValueError(f"Unsupported linked kernel {kind}")
+    if layout["weight_count"]:
+        raise ValueError("Unexpected embedded weights")
+    return _terminate(w, more)
+
+
+def _terminate(w, more):
     exits = np.flatnonzero(w == _EXIT)
     if (
-        layout["weight_count"]
-        or tuple(w[:3]) != _PROLOGUE
+        tuple(w[:3]) != _PROLOGUE
         or len(exits) != 32
         or np.any(w[exits - 1] != 0xFD000073)
     ):
@@ -103,22 +108,103 @@ def _relocate(data, more):
     return w.tobytes()
 
 
-def link(blobs):
+def _independent(left, right):
+    """Allow shared inputs, never overlapping outputs or a cross-kernel dependency."""
+
+    def bounds(mod):
+        def span(t):
+            begin = t.buffer().ipu
+            return begin, begin + t.info.size
+
+        return [span(mod.get_dev_input(key)) for key in mod.inputs] + [
+            span(mod.get_dev_output("y"))
+        ]
+
+    def separate(output, others):
+        start, end = output
+        return all(end <= other or stop <= start for other, stop in others)
+
+    a, b = bounds(left), bounds(right)
+    return separate(a[-1], b) and separate(b[-1], a[:-1])
+
+
+def _split_code(data):
+    from .qwen35_layout import product
+    from .graph import _layout
+    from inference.xh2_te_codegen import assemble
+
+    outputs = _layout(data)[1]
+    if len(outputs) != 1 or outputs[0][0] != "y":
+        return None
+    shape = outputs[0][1].shape
+    if shape not in ((1, 4, 512), (1, 4, 1024), (1, 16, 512), (1, 16, 1024)):
+        return None
+    _, rows, n = shape
+    if data != product(n, rows // 4, resident=True, strided=True, burst=True):
+        return None
+    # This body is only valid inside the linker with one IO table per core.
+    image = assemble(
+        2048,
+        rows=rows,
+        local_rows=True,
+        prepacked=True,
+        trim_rows=True,
+        direct_cols=n,
+        formatted=True,
+        resident=True,
+        strided=True,
+        burst=True,
+        split_cores=True,
+    )[0]
+    return np.frombuffer(image, "<u4")
+
+
+def find_pairs(blobs, modules):
+    candidates = {}
+    pairs = {}
+    for i in range(len(blobs) - 1):
+        data = blobs[i]
+        if i - 1 in pairs or data != blobs[i + 1] or not modules[i].generated_te:
+            continue
+        if data not in candidates:
+            candidates[data] = _split_code(data)
+        if candidates[data] is not None and _independent(modules[i], modules[i + 1]):
+            pairs[i] = candidates[data]
+    return pairs
+
+
+def link(blobs, *, pairs=None):
     """Insert one extra table lookup after each IO load. Preserve 8-byte alignment."""
     if not 1 <= len(blobs) <= 4096:
         raise ValueError("Invalid linked sequence length")
+    pairs = pairs or {}
     parts = []
     cache = {}
     for i, data in enumerate(blobs):
-        key = (data, i + 1 < len(blobs))
+        if i - 1 in pairs:
+            continue
+        dual = i in pairs
+        more = i + 1 + dual < len(blobs)
+        key = data, more, dual
         if key not in cache:
-            cache[key] = _relocate(*key)
+            cache[key] = _terminate(pairs[i], more) if dual else _relocate(data, more)
         body = cache[key]
+        select = b""
+        if dual:
+            # x5 must retain the descriptor base until the workspace load.
+            select = struct.pack(
+                "<4I",
+                _emit(Instruction("csrrs", 31, 0, None, 0xCF2)),
+                _emit(Instruction("andi", 31, 31, None, 16)),
+                _emit(Instruction("srli", 31, 31, None, 1)),
+                _emit(Instruction("add", 6, 6, 31)),
+            )
         offset = 8 * i
         hi = (offset + 2048) & ~4095
         parts.extend(
             [
                 body[:12],
+                select,
                 struct.pack(
                     "<4I",
                     _emit(Instruction("lui", 31, imm=hi)),
@@ -136,7 +222,7 @@ def link(blobs):
 class Linked:
     """Synchronous launch for a fixed graph. Reject stale addresses before execution."""
 
-    def __init__(self, blobs, modules):
+    def __init__(self, blobs, modules, *, dual=False):
         if not modules or len(blobs) != len(modules):
             raise ValueError("Mismatched linked modules")
         first = modules[0]
@@ -149,7 +235,9 @@ class Linked:
             mod.sync()
             mod._prepare()
             self.bindings.append((mod, mod.io))
-        code = rt._upload(self.device, link(blobs))
+        pairs = find_pairs(blobs, modules) if dual else {}
+        self.pairs = len(pairs)
+        code = rt._upload(self.device, link(blobs, pairs=pairs))
         self.io = rt._table(self.device, [io for mod, io in self.bindings])
         packet = rt.parameters(
             first.sched.ipu,

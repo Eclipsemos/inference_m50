@@ -68,6 +68,7 @@ def run(
     history_columns=False,
     wide_swiglu=False,
     wide_norm=False,
+    dual=False,
 ):
     if (shared_dots or history_columns) and not history:
         raise ValueError("Shared dots require --history")
@@ -79,6 +80,7 @@ def run(
         history_columns,
         wide_swiglu,
         wide_norm,
+        dual,
     )
     if sum(comparisons) > 1:
         raise ValueError("Compare one change at a time")
@@ -102,14 +104,16 @@ def run(
         )
         p = programs[0]
         # Reproduce earlier comparisons without silently enabling later changes.
-        latest_history = history and (wide_swiglu or wide_norm)
+        latest_history = history and (wide_swiglu or wide_norm or dual)
         variants = dict(
             shared_dots=latest_history
             or history_columns
             or (shared_dots and bool(models)),
             history_columns=latest_history or (history_columns and bool(models)),
-            wide_swiglu=wide_norm or (wide_swiglu and bool(models)),
-            wide_norm=wide_norm and bool(models),
+            wide_swiglu=dual or wide_norm or (wide_swiglu and bool(models)),
+            wide_norm=dual or (wide_norm and bool(models)),
+            te_controls=dual,
+            dual=dual and bool(models),
         )
         model = TextModel(
             programs,
@@ -136,6 +140,7 @@ def run(
         if (
             paired_run
             and not shared_scores
+            and not dual
             and bool(models)
             and not any(
                 a.data != b.data
@@ -145,6 +150,8 @@ def run(
             )
         ):
             raise ValueError("No scheduled kernels changed")
+        if dual and bool(model.session.pipelines[0].linked.pairs) != bool(models):
+            raise ValueError("Expected paired tensor products only in candidate")
         prepared = bool(models) or not cold_baseline
         model.session.pipelines[0].prepared = prepared
         if model.chunk is not None:
@@ -163,6 +170,9 @@ def run(
                 pinned_operands=model.resident,
                 linear_wide=model.linear_wide,
                 history=model.history,
+                core_pairs=model.session.pipelines[0].linked.pairs
+                if model.linked
+                else 0,
                 **variants,
                 link_prefill=model.link_prefill,
                 strided=paired_run or (strided and bool(len(models) > 1)),
@@ -285,6 +295,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare paired and four-column normalization",
     )
+    p.add_argument(
+        "--dual",
+        action="store_true",
+        help="Compare separate and simultaneous narrow products with TE controls",
+    )
     p.add_argument("--split-rms", action="store_true")
     p.add_argument("--strided", action="store_true")
     p.add_argument("--linked", action="store_true")
@@ -322,6 +337,7 @@ if __name__ == "__main__":
         history_columns=args.history_columns,
         wide_swiglu=args.wide_swiglu,
         wide_norm=args.wide_norm,
+        dual=args.dual,
         split_rms=args.split_rms,
     )
     after = rt.free_bytes(args.device)

@@ -424,6 +424,7 @@ class TextModel:
         wide_swiglu=True,
         wide_norm=True,
         te_controls=False,
+        dual=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -499,6 +500,7 @@ class TextModel:
             from .qwen35_controls import upgrade as project_controls
 
             programs = project_controls(programs)
+        self.dual = dual
         self.greedy = None
         self.linked = linked
         self.link_prefill = linked if link_prefill is None else link_prefill
@@ -532,6 +534,7 @@ class TextModel:
                 self.group_size,
                 self.chunk_size,
                 linked=self.link_prefill,
+                dual=self.dual,
             )
 
         pipe = self.session.pipelines[0]
@@ -539,7 +542,9 @@ class TextModel:
             from .xh2_link import Linked
 
             pipe.linked = Linked(
-                [s.data for s in self.session.variants[0].steps], pipe.modules
+                [s.data for s in self.session.variants[0].steps],
+                pipe.modules,
+                dual=self.dual,
             )
         if self.link_prefill and self.tail not in pipe.prefixes:
             from .xh2_link import Linked
@@ -547,6 +552,7 @@ class TextModel:
             pipe.prefixes[self.tail] = Linked(
                 [s.data for s in self.session.variants[0].steps[: -self.tail]],
                 pipe.modules[: -self.tail],
+                dual=self.dual,
             )
 
     @staticmethod
@@ -600,7 +606,7 @@ class TextModel:
             from .qwen35_greedy import Greedy
 
             self.bind(chunks=False)
-            self.greedy = Greedy(self.session)
+            self.greedy = Greedy(self.session, dual=self.dual)
 
     def next_token(self, token):
         if (

@@ -180,6 +180,7 @@ def _active(
     direct_cols=None,
     formatted=False,
     burst=False,
+    split_cores=False,
 ):
     route = (core << 25) + (tile << 23)
     signal = 0x8000000 + route
@@ -299,7 +300,7 @@ def _active(
         0x3F000000040 + (last << 24),
         0x80000000,
         0x4004000049000703 + (last << 12),
-        Address(2, 0x70000400000000 + 32 * core + tile),
+        Address(2, 0x70000400000000 + (0 if split_cores else 32 * core) + tile),
         0x1F80,
         0x1600008E5,
     )
@@ -325,6 +326,7 @@ def program(
     direct_cols=None,
     formatted=False,
     burst=False,
+    split_cores=False,
 ):
     """Emit packets, SYSTEM immediates and shared slab calls in hart order."""
     if type(hart) is not int or not 0 <= hart < 32:
@@ -335,6 +337,8 @@ def program(
         n != N or type(rows) is not int or rows not in (1, 4, 8, 16, 32, 64)
     ):
         raise ValueError("Unsupported small-row tensor schedule")
+    if split_cores and (not burst or direct_cols not in (512, 1024)):
+        raise ValueError("Split cores require a narrow preformatted product")
     if burst and not formatted:
         raise ValueError("Burst distribution requires preformatted B")
     if formatted and direct_cols is None:
@@ -373,6 +377,7 @@ def program(
             direct_cols=direct_cols,
             formatted=formatted,
             burst=burst,
+            split_cores=split_cores,
         )
     yield (0xF00,)
     yield (0xFF0,)

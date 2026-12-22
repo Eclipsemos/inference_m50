@@ -141,7 +141,9 @@ def expand(steps, chunk=CHUNK):
 
 
 class Prefill:
-    def __init__(self, session, tail, group_size, chunk=CHUNK, *, linked=False):
+    def __init__(
+        self, session, tail, group_size, chunk=CHUNK, *, linked=False, dual=False
+    ):
         if type(chunk) is not int or chunk not in CHUNKS:
             raise ValueError("Invalid chunk size")
         self.chunk = chunk
@@ -236,7 +238,7 @@ class Prefill:
         if linked and chunk == CHUNK and len(modules) <= 4096:
             from .xh2_link import Linked
 
-            self.linked = Linked(blobs, modules)
+            self.linked = Linked(blobs, modules, dual=dual)
         self.groups = list(launch_groups(modules, group_size))
         self.prepared = True
         self.partial = {

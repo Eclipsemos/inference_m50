@@ -60,6 +60,7 @@ def run(path, device):
         history=True,
         split_rms=True,
         te_controls=True,
+        dual=False,
     )
     m.bind()
     m.greedy = Greedy(m.session, linker=Trace)

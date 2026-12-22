@@ -33,6 +33,39 @@ class LinkTests(unittest.TestCase):
                 self.assertEqual(begin + 4 * pos + ins.imm, end)
         self.assertEqual(np.count_nonzero(np.frombuffer(image, "<u4") == xl._EXIT), 32)
 
+    def test_dual_projection(self):
+        from conversion.qwen35_layout import product as formatted
+
+        def mod(a, b, y):
+            m = Mock(inputs=("a", "b"), generated_te=True)
+
+            def t(start):
+                x = Mock()
+                x.buffer.return_value.ipu = start
+                x.info.size = 64
+                return x
+
+            m.get_dev_input.side_effect = {"a": t(a), "b": t(b)}.__getitem__
+            m.get_dev_output.return_value = t(y)
+            return m
+
+        a = mod(0, 64, 128)
+        b = mod(0, 192, 256)
+        d = formatted(1024, resident=True, strided=True, burst=True)
+        self.assertEqual(list(xl.find_pairs([d] * 4, [a, b, a, b])), [0, 2])
+        for m in (a, mod(128, 192, 256), mod(0, 192, 160), mod(0, 192, 32)):
+            self.assertEqual(xl.find_pairs([d, d], [a, m]), {})
+        self.assertIsNone(xl._split_code(formatted(1024)))
+        self.assertIsNone(
+            xl._split_code(formatted(2048, resident=True, strided=True, burst=True))
+        )
+        pairs = xl.find_pairs([d, d], [a, b])
+        image = xl.link([d, d], pairs=pairs)
+        w = np.frombuffer(image, "<u4")
+        self.assertEqual([decode(int(v)).rd for v in w[3:7]], [31, 31, 31, 6])
+        self.assertEqual(np.count_nonzero(w == xl._EXIT), 32)
+        self.assertLess(len(image), len(xl.link([d, d])))
+
     def test_large_table(self):
         op = lookup(128, 1024)
         stride = len(xl.link([op]))
