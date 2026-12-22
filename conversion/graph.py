@@ -7,7 +7,7 @@ import numpy as np
 
 from inference.hmm import _Reader, _graph
 from inference.xh2_runtime import Info
-from .block import CACHE_PORTS, Config, Step, lower_block
+from .block import CACHE_PORTS, PADDED_PORTS, Config, Step, lower_block
 from .build_te import build_shape
 from .norms import build_rms, build_rope, build_softmax
 from .pointwise import build_pointwise, BINARY, UNARY
@@ -65,7 +65,7 @@ def plan(steps, constants, outputs, *, separate_tiles=False):
             if name in infos or name in constants:
                 raise ValueError(f"Redefined output {name}")
             infos[name] = info
-            if port == "te_padded":
+            if port in PADDED_PORTS:
                 padded.add(name)
             if port in CACHE_PORTS:
                 cache.add(name)

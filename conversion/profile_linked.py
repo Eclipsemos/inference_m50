@@ -143,6 +143,7 @@ def run(path, device, *, segmented=False):
         wide_io=segmented,
         grouped_attention=segmented,
         residual_sums=False,
+        grouped_packs=False,
         interleaved=segmented,
     )
     m.bind()

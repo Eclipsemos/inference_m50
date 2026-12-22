@@ -34,6 +34,46 @@ class WideTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pack(1024, 0, wide=True, **opts)
 
+    def test_group_down_packs(self):
+        from dataclasses import replace
+        from conversion.qwen35_te import pack, pack_down
+        from conversion.qwen35_wide import group_down_packs
+        from conversion.qwen35_prefill import expand
+        from conversion.block import Step, PADDED_PORTS
+        from conversion.graph import Program, plan
+
+        steps = [
+            Step(
+                pack(3584, i, chunk=1, sparse_write=True, wide=True),
+                ("ff",),
+                (f"down.a{i}",),
+            )
+            for i in range(0, 3584, 1024)
+        ]
+        dst = tuple(s.outputs[0] for s in steps)
+        p = Program(steps, {}, dst, plan(steps, {}, dst, separate_tiles=True), {})
+        fused = group_down_packs({0: p})[0]
+        self.assertEqual(fused.steps, [Step(pack_down(), ("ff",), dst)])
+        self.assertEqual(fused.plan["slots"], p.plan["slots"])
+        self.assertEqual(len(fused.plan["slots"]), 4)
+        self.assertTrue(fused.plan["separate_tiles"])
+        self.assertEqual({k for k, _ in _layout(pack_down())[1]}, PADDED_PORTS)
+        self.assertTrue(link([pack_down(), pack_down()]))
+        for chunk in (4, 8, 16):
+            seq = expand(fused.steps, chunk)
+            for row in range(chunk):
+                self.assertEqual(next(seq)[2], pack_down(row=row, chunk=chunk))
+        for other in [
+            steps[:-1],
+            steps[::-1],
+            [*steps[:3], replace(steps[3], inputs=("other",))],
+            fused.steps,
+        ]:
+            different = replace(p, steps=other)
+            self.assertIs(group_down_packs({0: different})[0], different)
+        with self.assertRaises(ValueError):
+            pack_down(row=1, chunk=1)
+
     def test_wide_io(self):
         from conversion.qwen35_kernels import lookup, partial_rope, split_gate
         from conversion.qwen35_wide import upgrade_linear

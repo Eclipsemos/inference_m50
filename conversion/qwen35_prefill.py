@@ -3,7 +3,7 @@
 from functools import lru_cache
 
 from inference import xh2_runtime as rt
-from .block import launch_groups, view
+from .block import launch_groups, view, PADDED_PORTS
 from . import compact_te
 from .build_te import build_shape
 from .graph import _layout
@@ -13,7 +13,17 @@ from .qwen35_swiglu import swiglu
 from .qwen35_controls import controls
 from .qwen35_layout import product as formatted_product
 from . import qwen35_wide as wide
-from .qwen35_te import CHUNK, CHUNKS, ROWS, N, pack, matmul, reduce_join, reduce_tile
+from .qwen35_te import (
+    pack_down,
+    CHUNK,
+    CHUNKS,
+    ROWS,
+    N,
+    pack,
+    matmul,
+    reduce_join,
+    reduce_tile,
+)
 
 
 @lru_cache(None)
@@ -76,6 +86,9 @@ def expand(steps, chunk=CHUNK):
                 raise ValueError("Unexpected compact consumers")
             builder, args = compact_te.reduce, (outs[0][1].shape[-1], len(terms))
             options["residual"] = residual
+        elif outs[0][0] == "te_padded" and len(outs) > 1:
+            builder, args = pack_down, ()
+            options["chunk"] = 1
         elif outs[0][0] == "te_padded":
             builder, args = pack, (ins[0][1].shape[-1], int(dst.rsplit(".a", 1)[1]))
             if outs[0][1].size == ROWS * N * 2:
@@ -220,7 +233,7 @@ class Prefill:
             ):
                 if name in session.state:
                     mod.set_dev_output(arg, view(session.state[name], info))
-                elif arg == "te_padded":
+                elif arg in PADDED_PORTS:
                     slot = p.plan["allocation"][name]["slot"]
                     if slot not in slots:
                         slots[slot] = mod.device.allocate(info.size)

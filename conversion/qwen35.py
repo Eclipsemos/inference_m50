@@ -435,6 +435,7 @@ class TextModel:
         interleaved=True,
         grouped_attention=True,
         residual_sums=True,
+        grouped_packs=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -532,6 +533,10 @@ class TextModel:
             from .qwen35_rms import fuse_residuals
 
             programs = fuse_residuals(programs)
+        if grouped_packs and self.wide and wide_pack:
+            from .qwen35_wide import group_down_packs
+
+            programs = group_down_packs(programs)
         self.dual = dual
         self.reuse_code = reuse_code
         self.staged = staged

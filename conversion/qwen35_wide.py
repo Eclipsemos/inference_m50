@@ -351,6 +351,49 @@ def upgrade_linear(programs, *, paired_conv=False, wide_io=True, interleaved=Fal
     }
 
 
+def group_down_packs(programs):
+    """Recognize the four complete, adjacent MLP input stripes in order."""
+    from .qwen35_te import pack_down
+    from .graph import plan
+    from .block import Step
+
+    p = programs[0]
+    original = tuple(
+        pack(3584, j, chunk=1, sparse_write=True, wide=True)
+        for j in range(0, 3584, 1024)
+    )
+    steps = []
+    i = 0
+    while i < len(p.steps):
+        s = p.steps[i]
+        if s.data == original[0]:
+            group = p.steps[i : i + 4]
+            if tuple(t.data for t in group) == original and all(
+                t.inputs == s.inputs and len(t.outputs) == 1 for t in group
+            ):
+                steps.append(
+                    Step(pack_down(), s.inputs, tuple(t.outputs[0] for t in group))
+                )
+                i += 4
+                continue
+        steps.append(s)
+        i += 1
+    if len(steps) == len(p.steps):
+        return programs
+    layout = plan(
+        steps,
+        p.constants,
+        p.outputs,
+        separate_tiles=p.plan.get("separate_tiles", False),
+    )
+    if any(
+        layout[key] != p.plan[key]
+        for key in ("cache", "feeds", "cache_bytes", "constant_bytes")
+    ):
+        raise ValueError("Grouped packing changed state or inputs")
+    return {0: replace(p, steps=steps, plan=layout)}
+
+
 def upgrade(programs, *, wide_pack=True, wide_swiglu=False, interleaved=False):
     from .qwen35_swiglu import swiglu
 

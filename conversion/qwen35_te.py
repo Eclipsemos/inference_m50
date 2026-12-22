@@ -144,6 +144,29 @@ def pack(
     if start % WIDTH or start < 0 or width not in (512, 1024):
         raise ValueError("Invalid TE activation tile")
     c = Kernel([tensor("x", (1, k))], [_rows("te_padded", N, row, chunk)])
+    _pack_tile(c, width, start, row, sparse_write, chunk, wide)
+    return parallel(c, "qwen35_te_pack", rendezvous=rendezvous)
+
+
+@lru_cache(None, typed=True)
+def pack_down(*, row=0, chunk=1):
+    """Pack the four disjoint MLP tiles, synchronizing after the last write."""
+    ports = [
+        _rows("te_padded" if i == 0 else f"te_padded_{i}", N, row, chunk)
+        for i in range(4)
+    ]
+    c = Kernel([tensor("x", (1, 3584))], ports, pointers=(10, 11, 19, 20, 21))
+    # x5 is dead after the IO lookup. The stripe loop uses x10..18 and x22..29.
+    c.add(5, 0, 10)
+    for i, ptr in enumerate((11, 19, 20, 21)):
+        if i:
+            c.add(10, 0, 5)
+            c.add(11, 0, ptr)
+        _pack_tile(c, min(WIDTH, 3584 - WIDTH * i), WIDTH * i, row, True, chunk, True)
+    return parallel(c, "qwen35_te_pack")
+
+
+def _pack_tile(c, width, start, row, sparse_write, chunk, wide):
     _offset(c, 11, row)
     c.li(6, 4 * start)
     c.r("add", 10, 10, 6)
@@ -202,7 +225,7 @@ def pack(
         c.fp("div", 6, 6, 1)
     if wide:
         _stripes(c)
-        return parallel(c, "qwen35_te_pack", rendezvous=rendezvous)
+        return
     with c.loop(6, WIDTH // 32):
         c.load(2, 10)
         c.fp("mul", 2, 2, 9)
@@ -222,7 +245,6 @@ def pack(
             _half(c, src, ptr)
             c.add(ptr, 2)
         c.add(10, 4)
-    return parallel(c, "qwen35_te_pack", rendezvous=rendezvous)
 
 
 def _partial(c, ptr):
