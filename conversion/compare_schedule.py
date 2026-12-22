@@ -74,7 +74,10 @@ def run(
     cache_checks=False,
     paired_conv=False,
     staged=False,
+    wide_io=False,
 ):
+    if wide_io and not history:
+        raise ValueError("Wide I/O comparison requires --history")
     if (shared_dots or history_columns or fused_update) and not history:
         raise ValueError("Shared dots require --history")
     comparisons = (
@@ -91,6 +94,7 @@ def run(
         cache_checks,
         paired_conv,
         staged,
+        wide_io,
     )
     if sum(comparisons) > 1:
         raise ValueError("Compare one change at a time")
@@ -114,7 +118,7 @@ def run(
         )
         p = programs[0]
         # Reproduce earlier comparisons without silently enabling later changes.
-        checked = cache_checks or paired_conv or staged
+        checked = cache_checks or paired_conv or staged or wide_io
         current = dual or fused_update or reuse_code or checked
         latest_history = history and (wide_swiglu or wide_norm or current)
         variants = dict(
@@ -129,7 +133,9 @@ def run(
             fused_update=checked or reuse_code or (fused_update and bool(models)),
             reuse_code=checked or (reuse_code and bool(models)),
             paired_conv=paired_conv and bool(models),
-            staged=staged and bool(models),
+            staged=wide_io or (staged and bool(models)),
+            batched_history=wide_io,
+            wide_io=wide_io and bool(models),
         )
         model = TextModel(
             programs,
@@ -159,7 +165,10 @@ def run(
             ]:
                 if graph is not None:
                     graph.cache_checks = (
-                        staged or paired_conv or (cache_checks and bool(models))
+                        wide_io
+                        or staged
+                        or paired_conv
+                        or (cache_checks and bool(models))
                     )
         executed = model.session.variants[0]
         if shared_scores and model.shared_scores != bool(models):
@@ -202,7 +211,8 @@ def run(
                 name=path.name if path else "scheduled-in-memory",
                 groups=1 if model.linked else len(groups),
                 linked=model.linked,
-                cache_checks=staged
+                cache_checks=wide_io
+                or staged
                 or paired_conv
                 or (cache_checks and len(models) > 1),
                 paired=model.paired,
@@ -368,6 +378,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare staged projection weight transfers",
     )
+    p.add_argument(
+        "--wide-io",
+        action="store_true",
+        help="Compare wide embedding and attention transfers with batched history",
+    )
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
         "--cold-baseline",
@@ -408,6 +423,7 @@ if __name__ == "__main__":
         cache_checks=args.cache_checks,
         paired_conv=args.paired_conv,
         staged=args.staged,
+        wide_io=args.wide_io,
         split_rms=args.split_rms,
     )
     after = rt.free_bytes(args.device)

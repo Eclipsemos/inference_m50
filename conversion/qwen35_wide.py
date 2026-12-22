@@ -250,10 +250,20 @@ def wide_conv(*, paired=False):
     return parallel(c, "qwen35_conv_silu")
 
 
-def upgrade_linear(programs, *, paired_conv=False):
+def upgrade_linear(programs, *, paired_conv=False, wide_io=True):
     p = programs[0]
     replacements = {projection(k, 32): narrow_ab(k) for k in (1024, 2048)}
     replacements[causal_conv(silu=True)] = wide_conv(paired=paired_conv)
+    if wide_io:
+        from .qwen35 import VOCAB
+        from .qwen35_kernels import lookup, partial_rope, split_gate
+
+        replacements[lookup(VOCAB, 1024)] = lookup(VOCAB, 1024, wide=True)
+        replacements[split_gate(threaded=True)] = split_gate(threaded=True, wide=True)
+        for h in (2, 8):
+            replacements[partial_rope(h, threaded=True)] = partial_rope(
+                h, threaded=True, wide=True
+            )
     for src, dst in replacements.items():
         if _layout(src) != _layout(dst):
             raise ValueError("Changed linear attention layout")

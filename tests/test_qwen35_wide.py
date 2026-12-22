@@ -34,6 +34,33 @@ class WideTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pack(1024, 0, wide=True, **opts)
 
+    def test_wide_io(self):
+        from conversion.qwen35_kernels import lookup, partial_rope, split_gate
+        from conversion.qwen35_wide import upgrade_linear
+        from conversion.qwen35 import VOCAB
+        from conversion.block import Step
+        from conversion.graph import Program
+
+        def images(wide):
+            return [
+                lookup(VOCAB, 1024, wide=wide),
+                split_gate(threaded=True, wide=wide),
+                partial_rope(8, threaded=True, wide=wide),
+                partial_rope(2, threaded=True, wide=wide),
+            ]
+
+        keep = [lookup(64, 1024), split_gate(), partial_rope(8)]
+        p = Program([Step(b, (), ()) for b in images(False) + keep], {}, (), {}, {})
+        self.assertEqual(p.steps, upgrade_linear({0: p}, wide_io=False)[0].steps)
+        dst = upgrade_linear({0: p})[0]
+        self.assertEqual([s.data for s in dst.steps], images(True) + keep)
+        self.assertEqual(dst.steps, upgrade_linear({0: dst})[0].steps)
+        self.assertTrue(link(images(True)))
+        with self.assertRaises(ValueError):
+            lookup(64, 1000, wide=True)
+        with self.assertRaises(ValueError):
+            split_gate(wide=True)
+
     def test_linear_attention(self):
         from conversion.qwen35_kernels import causal_conv, projection
         from conversion.qwen35_wide import upgrade_linear, narrow_ab, wide_conv

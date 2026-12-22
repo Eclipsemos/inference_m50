@@ -96,7 +96,31 @@ def projection(k, n):
     return parallel(c, "qwen35_bf16_projection")
 
 
-def lookup(rows, dim):
+def _sd(c, src, ptr, offset):
+    if not 0 <= offset < 2048:
+        raise ValueError("Invalid store offset")
+    c.word(
+        (offset >> 5) << 25 | src << 20 | ptr << 15 | 3 << 12 | (offset & 31) << 7 | 35,
+        "sd",
+    )
+
+
+def _copy_stripe(c, count, targets):
+    # Keep several independent loads in flight before issuing any stores.
+    if count % 4:
+        raise ValueError("Expected a multiple of four FP32 values")
+    with c.loop(7, count // 4):
+        for i, (offset, _) in enumerate(targets):
+            for j in range(2):
+                c.i("ld", 14 + i * 2 + j, 10, offset + 8 * j)
+        for i, (_, dst) in enumerate(targets):
+            for j in range(2):
+                _sd(c, 14 + i * 2 + j, dst, 8 * j)
+            c.add(dst, 16)
+        c.add(10, 16)
+
+
+def lookup(rows, dim, *, wide=False):
     c = Kernel(
         [tensor("id", (1,), "int32"), tensor("table", (rows, dim), "int16")],
         [tensor("y", (1, dim))],
@@ -108,6 +132,26 @@ def lookup(rows, dim):
     c.li(8, 2 * dim)
     c.r("mul", 7, 7, 8)
     c.r("add", 11, 11, 7)
+    if wide:
+        if dim <= 0 or dim % 128:
+            raise ValueError("Expected four BF16 values per hart per iteration")
+        partition(c, 11, 2 * dim // 32)
+        partition(c, 12, 4 * dim // 32)
+        with c.loop(6, dim // 128):
+            c.i("ld", 14, 11, 0)
+            for j in range(2):
+                # Expand [a,b] to [0,a,0,b] in halfwords, without FP conversion.
+                c.word(48 << 20 | 14 << 15 | 1 << 12 | 15 << 7 | 19, "slli")
+                c.i("srli", 16, 14, 16)
+                c.i("srli", 15, 15, 32)
+                c.word(48 << 20 | 16 << 15 | 1 << 12 | 16 << 7 | 19, "slli")
+                c.r("add", 15, 15, 16)
+                _sd(c, 15, 12, 8 * j)
+                if j == 0:
+                    c.i("srli", 14, 14, 32)
+            c.add(11, 8)
+            c.add(12, 16)
+        return parallel(c, "qwen35_parallel_embedding")
     with c.loop(6, dim):
         c.word(11 << 15 | 5 << 12 | 14 << 7 | 3, "lhu")
         c.word(16 << 20 | 14 << 15 | 1 << 12 | 14 << 7 | 19, "slli")
@@ -117,7 +161,7 @@ def lookup(rows, dim):
     return c.build("qwen35_embedding")
 
 
-def split_gate(*, threaded=False):
+def split_gate(*, threaded=False, wide=False):
     """Q and output gate are interleaved by head in the checkpoint."""
     c = Kernel(
         [tensor("x", (1, 4096))], [tensor("q", (1, 8, 256)), tensor("gate", (1, 2048))]
@@ -132,6 +176,11 @@ def split_gate(*, threaded=False):
         c.li(6, 256)
         c.r("mul", 29, 28, 6)
         c.r("add", 10, 10, 29)
+    if wide:
+        if not threaded:
+            raise ValueError("Wide gate split requires threaded execution")
+        _copy_stripe(c, 64, [(0, 11), (1024, 12)])
+        return parallel(c, "parallel_gate_split")
     with c.loop(6, 1 if threaded else 8):
         with c.loop(7, 64 if threaded else 256):
             c.load(1, 10)
@@ -146,7 +195,7 @@ def split_gate(*, threaded=False):
     )
 
 
-def partial_rope(heads, *, threaded=False):
+def partial_rope(heads, *, threaded=False, wide=False):
     shape = (1, heads, 256)
     c = Kernel([tensor("x", shape), tensor("phase", (1, 32, 2))], [tensor("y", shape)])
     if threaded:
@@ -197,11 +246,14 @@ def partial_rope(heads, *, threaded=False):
                 c.r("add", ptr, ptr, 29)
         c.add(10, 256 - 128 // lanes)
         c.add(12, 256 - 128 // lanes)
-        with c.loop(7, 192 // lanes):
-            c.load(1, 10)
-            c.store(1, 12)
-            c.add(10, 4)
-            c.add(12, 4)
+        if wide:
+            _copy_stripe(c, 192 // lanes, [(0, 12)])
+        else:
+            with c.loop(7, 192 // lanes):
+                c.load(1, 10)
+                c.store(1, 12)
+                c.add(10, 4)
+                c.add(12, 4)
     return parallel(c, "parallel_rope") if threaded else c.build("qwen35_partial_rope")
 
 

@@ -43,6 +43,7 @@ _PARALLEL = {
     "qwen35_rms_pairs",
     "parallel_swiglu",
     "qwen35_te_swiglu",
+    "qwen35_parallel_embedding",
     "parallel_gate_split",
     "parallel_rope",
     "qwen35_parallel_gqa",

@@ -428,6 +428,7 @@ class TextModel:
         fused_update=True,
         reuse_code=True,
         paired_conv=False,
+        wide_io=True,
         staged=True,
         batched_history=False,
     ):
@@ -505,7 +506,9 @@ class TextModel:
         if self.linear_wide:
             from .qwen35_wide import upgrade_linear
 
-            programs = upgrade_linear(programs, paired_conv=paired_conv)
+            programs = upgrade_linear(
+                programs, paired_conv=paired_conv, wide_io=wide_io
+            )
         if te_controls:
             from .qwen35_controls import upgrade as project_controls
 
