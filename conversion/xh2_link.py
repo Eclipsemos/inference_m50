@@ -17,7 +17,13 @@ _PROLOGUE = (
     _emit(Instruction("srli", 5, 5, None, 24)),
     _emit(Instruction("ld", 6, 5, None, IO_OFFSET)),
 )
-_SINGLE = {"qwen35_embedding", "split_ab", "pointwise_sigmoid", "qwen35_decay"}
+_SINGLE = {
+    "qwen35_select",
+    "qwen35_embedding",
+    "split_ab",
+    "pointwise_sigmoid",
+    "qwen35_decay",
+}
 _PARALLEL = {
     "qwen35_parallel_rms",
     "qwen35_te_pack",
@@ -30,6 +36,7 @@ _PARALLEL = {
     "qwen35_delta_four",
     "qwen35_delta_pairs",
     "qwen35_history",
+    "qwen35_top",
     "qwen35_rms_pairs",
     "parallel_swiglu",
     "qwen35_te_swiglu",

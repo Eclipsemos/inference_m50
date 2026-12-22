@@ -1,0 +1,157 @@
+"""Fuse greedy selection into the linked 0.8B vocabulary projection."""
+
+from functools import lru_cache
+from inference import xh2_runtime as rt
+from .xh2_link import Linked
+from .qwen35_wide import join
+from .qwen35_te import concatenate
+from .graph import _layout
+from .qwen35_wide import reduce4
+from .qwen35_te import _rows, N
+from .qwen35_kernels import partition, parallel, Kernel, tensor
+from inference.xh2_vector import _branch
+
+
+def _branch_if(c, a, b, off, kind="bge"):
+    kind = {"bne": 1, "blt": 4, "bge": 5}[kind]
+    c.words.append((_branch(a, b, off) & ~(7 << 12)) | (kind << 12))
+
+
+@lru_cache(None, typed=True)
+def top(sizes, start):
+    """Keep one ordered FP32 key and absolute token ID per hart."""
+    if (
+        type(start) is not int
+        or start < 0
+        or not 1 <= len(sizes) <= 8
+        or any(type(n) is not int or n <= 0 or n > N or n % 128 for n in sizes)
+        or start + sum(sizes) > 248320
+    ):
+        raise ValueError("Invalid vocabulary shard")
+    c = Kernel(
+        [_rows(f"y{i}", n, 0, 1) for i, n in enumerate(sizes)],
+        [tensor("best", (32, 2), "int32")],
+    )
+    out = 10 + len(sizes)
+    partition(c, out, 8)
+    c.const(6, 1 / 64)
+    c.li(22, 2 * N)
+    # Map negative bit patterns b to INT_MIN - b. Both zeroes map
+    # to zero. Non-finite keys outrank every finite key for validation.
+    c.li(30, -2147483648)
+    c.li(8, -2139095039)
+    c.li(9, 2139095040)
+    c.add(21, 0, 30)
+    for i, n in enumerate(sizes):
+        partition(c, 10 + i, n // 32 * 2)
+        # partition left the FP16 byte offset in x29.
+        c.i("srli", 19, 29, 1)
+        c.li(7, start)
+        c.r("add", 19, 19, 7)
+        with c.loop(6, n // 128):
+            reduce4(c, 10 + i)
+            for j in range(4):
+                c.word(112 << 25 | (11 + 4 * j) << 15 | (23 + j) << 7 | 83, "fp_raw")
+            for j in range(4):
+                r = 23 + j
+                _branch_if(c, r, 0, 8)
+                c.r("sub", r, 30, r)
+                _branch_if(c, r, 8, 8)
+                c.add(r, 0, 9)
+                _branch_if(c, 21, r, 12)
+                c.add(21, 0, r)
+                c.add(27, j, 19)
+            c.add(19, 4)
+        start += n
+    c.store_word(21, out)
+    c.add(out, 4)
+    c.store_word(27, out)
+    return parallel(c, "qwen35_top")
+
+
+def select(groups):
+    """Reduce stripes in arbitrary order, breaking ties by smaller ID."""
+    if type(groups) is not int or not 1 <= groups <= 16:
+        raise ValueError("Invalid shard count")
+    c = Kernel(
+        [tensor("best", (groups, 32, 2), "int32")], [tensor("token", (1,), "int32")]
+    )
+    c.li(21, -2147483648)
+    c.li(9, 2139095040)
+    with c.loop(6, groups * 32):
+        c.i("lw", 23, 10, 0)
+        c.i("lw", 24, 10, 4)
+        c.add(10, 8)
+        _branch_if(c, 21, 23, 12, "blt")
+        _branch_if(c, 21, 23, 16, "bne")
+        _branch_if(c, 24, 27, 12)
+        c.add(21, 0, 23)
+        c.add(27, 0, 24)
+    _branch_if(c, 21, 9, 8, "blt")
+    c.li(27, -1)
+    c.store_word(27, 11)
+    return c.build("qwen35_select")
+
+
+def shards(steps):
+    """Require the exact concatenation tree and the original vocabulary order."""
+    leaves = {}
+    merges = []
+    for i, s in enumerate(steps):
+        if s.outputs[0].startswith("logits.y"):
+            sizes = tuple(info.shape[-1] for _, info in _layout(s.data)[0])
+            if s.data != join(sizes):
+                raise ValueError("Expected wide projection joins")
+            leaves[s.outputs[0]] = (i, s, sizes)
+        if s.outputs[0].startswith("logits.join") or s.outputs == ("logits",):
+            merges.append((i, s))
+    if len(leaves) != 16 or [i for i, _ in merges] != list(
+        range(len(steps) - 3, len(steps))
+    ):
+        raise ValueError("Expected the scheduled 0.8B vocabulary head")
+    widths = {name: sum(item[2]) for name, item in leaves.items()}
+    expected = list(leaves)
+    for k, (_, s) in enumerate(merges):
+        names = (
+            expected[k * 10 : k * 10 + 10]
+            if k < 2
+            else [m.outputs[0] for _, m in merges[:2]]
+        )
+        sizes = tuple(widths[n] for n in names)
+        if s.inputs != tuple(names) or s.data != concatenate(sizes):
+            raise ValueError("Unexpected vocabulary order")
+        widths[s.outputs[0]] = sum(sizes)
+    if widths.get("logits") != 248320:
+        raise ValueError("Incomplete vocabulary")
+    return list(leaves.values())
+
+
+class Greedy:
+    def __init__(self, session):
+        steps = session.variants[0].steps
+        parts = shards(steps)
+        modules = session.pipelines[0].modules[:-3]
+        blobs = [s.data for s in steps[:-3]]
+        final = select(len(parts))
+        self.last = rt.load_bytes(final, session.option)
+        buf = self.last.get_dev_input("best").buffer()
+        start = 0
+        for j, (i, s, sizes) in enumerate(parts):
+            blobs[i] = top(sizes, start)
+            mod = rt.load_bytes(blobs[i], session.option)
+            for arg in mod.inputs:
+                mod.set_dev_input(arg, modules[i].get_dev_input(arg))
+            info = mod.outputs["best"]
+            mod.set_dev_output(
+                "best", rt.Tensor(info, buf.slice(j * info.size, info.size))
+            )
+            modules[i] = mod
+            start += sum(sizes)
+        self.linked = Linked([*blobs, final], [*modules, self.last])
+
+    def run(self):
+        self.linked.run()
+        token = int(self.last.get_output("token").numpy()[0])
+        if not 0 <= token < 248320:
+            raise RuntimeError("Invalid model scores")
+        return token

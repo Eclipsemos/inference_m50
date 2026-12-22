@@ -67,12 +67,23 @@ def parse(body, chat, tokenizer, capacity, model_id=MODEL):
 
 
 class Worker:
-    def __init__(self, programs, device, entries, linked=False, history=False):
+    def __init__(
+        self,
+        programs,
+        device,
+        entries,
+        linked=False,
+        history=False,
+        device_greedy=False,
+    ):
         self.device = device
         self.model = TextModel(
             programs, device, chunk_size=4, linked=linked, history=history
         )
         self.model.bind()
+        self.device_greedy = device_greedy
+        if device_greedy:
+            self.model.bind_greedy()
         self.cache = PrefixCache(self.model, entries)
 
     def complete(self, ids, count):
@@ -82,10 +93,13 @@ class Worker:
         output = []
         reason = "length"
         for _ in range(count):
-            scores = self.model.forward(token)
-            if not np.isfinite(scores).all():
-                raise RuntimeError("Invalid model scores")
-            token = int(scores.argmax())
+            if self.device_greedy:
+                token = self.model.next_token(token)
+            else:
+                scores = self.model.forward(token)
+                if not np.isfinite(scores).all():
+                    raise RuntimeError("Invalid model scores")
+                token = int(scores.argmax())
             if not output:
                 first = perf_counter() - start
             output.append(token)
@@ -231,6 +245,7 @@ def build(
     parallel=False,
     linked=False,
     history=False,
+    device_greedy=False,
 ):
     from tokenizers import Tokenizer
 
@@ -243,10 +258,12 @@ def build(
     ):
         raise ValueError("Check Qwen3.5 tokenizer")
     programs = load(model)
-    linked = linked or history
+    linked = linked or history or device_greedy
     if parallel or linked:
         programs = parallel_attention(programs)
-    workers = [Worker(programs, d, entries, linked, history) for d in devices]
+    workers = [
+        Worker(programs, d, entries, linked, history, device_greedy) for d in devices
+    ]
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.model_id = {1024: MODEL, 2048: "qwen3.5-2b-xh2"}[
         programs[0].constants[TABLE].shape[1]
@@ -267,6 +284,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=18068)
     parser.add_argument("--entries", type=int, default=2)
     parser.add_argument("--linked", action="store_true")
+    parser.add_argument("--device-greedy", action="store_true")
     parser.add_argument(
         "--history",
         action="store_true",
@@ -283,6 +301,7 @@ if __name__ == "__main__":
         args.parallel_attention,
         args.linked,
         args.history,
+        args.device_greedy,
     ) as service:
         print(
             f"Serving {service.model_id} on http://127.0.0.1:{service.server_port}",

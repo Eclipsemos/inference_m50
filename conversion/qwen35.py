@@ -466,6 +466,7 @@ class TextModel:
             from .qwen35_wide import upgrade_linear
 
             programs = upgrade_linear(programs)
+        self.greedy = None
         self.linked = linked
         self.link_prefill = linked if link_prefill is None else link_prefill
         if self.link_prefill and not linked:
@@ -559,7 +560,32 @@ class TextModel:
         self.position += 1
         return pipe.read("logits")[0] if logits else None
 
-    def generate(self, ids, count):
+    def bind_greedy(self):
+        if not self.linked or not self.wide:
+            raise ValueError("Device greedy selection requires linked wide decoding")
+        if self.greedy is None:
+            from .qwen35_greedy import Greedy
+
+            self.bind(chunks=False)
+            self.greedy = Greedy(self.session)
+
+    def next_token(self, token):
+        if (
+            type(token) is not int
+            or not 0 <= token < VOCAB
+            or self.position >= self.capacity
+        ):
+            raise ValueError("Invalid token or context exhausted")
+        self.bind_greedy()
+        pipe = self.session.pipelines[0]
+        for name, value in self._feeds(token, self.position).items():
+            mod, arg = pipe.feeds[name]
+            mod.set_input(arg, value)
+        output = self.greedy.run()
+        self.position += 1
+        return output
+
+    def generate(self, ids, count, *, device_greedy=False):
         if (
             not ids
             or type(count) is not int
@@ -571,7 +597,11 @@ class TextModel:
         self.prefill(ids[:-1])
         token = ids[-1]
         for _ in range(count):
-            token = int(self.forward(token).argmax())
+            token = (
+                self.next_token(token)
+                if device_greedy
+                else int(self.forward(token).argmax())
+            )
             yield token
             if token in (248044, 248046):
                 break
@@ -623,6 +653,7 @@ if __name__ == "__main__":
     run.add_argument("--count", type=int, default=4)
     run.add_argument("--group-size", type=int)
     run.add_argument("--linked", action="store_true")
+    run.add_argument("--device-greedy", action="store_true")
     run.add_argument(
         "--history",
         action="store_true",
@@ -661,7 +692,7 @@ if __name__ == "__main__":
 
         tok = Tokenizer.from_file(str(args.tokenizer))
         programs = load(args.path)
-        args.linked |= args.history
+        args.linked |= args.history or args.device_greedy
         if args.parallel_attention or args.linked:
             programs = parallel_attention(programs)
         if args.second_device is None:
@@ -683,5 +714,6 @@ if __name__ == "__main__":
                 programs, (args.device, args.second_device), args.split_after
             )
         ids = tok.encode(args.prompt, add_special_tokens=False).ids
-        new = list(model.generate(ids, args.count))
+        options = {"device_greedy": True} if args.device_greedy else {}
+        new = list(model.generate(ids, args.count, **options))
         print(tok.decode(new))

@@ -48,6 +48,7 @@ class Service(unittest.TestCase):
     def test_worker_failure(self):
         worker = Worker.__new__(Worker)
         worker.device = 1
+        worker.device_greedy = False
         worker.cache = Mock()
         worker.model = Mock()
         worker.model.forward.return_value = [float("nan")]
