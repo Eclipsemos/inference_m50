@@ -254,8 +254,34 @@ def split_qkv():
     return c.build("qwen35_split_qkv")
 
 
+def decay_value(c, rate):
+    """Use f1 and f2 for activation and bias, returning the decay in f8."""
+    from .pointwise import exp_negative
+
+    c.fp("add", 1, 1, 2)
+    c.fp("sub", 8, 0, 1)
+    c.fp("min", 8, 8, 1)
+    exp_negative(c)
+    # softplus(x) = max(0,x) + 2*atanh(u/(2+u)), u=exp(-abs(x))
+    c.fp("add", 2, 12, 8)
+    c.fp("div", 3, 8, 2)
+    c.fp("mul", 4, 3, 3)
+    c.const(5, 1 / 15)
+    for i in (13, 11, 9, 7, 5, 3, 1):
+        c.fp("mul", 5, 5, 4)
+        c.const(6, 1 / i)
+        c.fp("add", 5, 5, 6)
+    c.fp("mul", 5, 5, 3)
+    c.fp("mul", 5, 5, 12)
+    c.fp("max", 1, 1, 0)
+    c.fp("add", 1, 1, 5)
+    c.load(2, rate)
+    c.fp("mul", 8, 1, 2)
+    exp_negative(c)
+
+
 def decay():
-    from .pointwise import exp_setup, exp_negative
+    from .pointwise import exp_setup
 
     c = Kernel(
         [tensor("a", (1, 16)), tensor("bias", (16,)), tensor("neg_rate", (16,))],
@@ -267,26 +293,7 @@ def decay():
     with c.loop(7, 16):
         c.load(1, 10)
         c.load(2, 11)
-        c.fp("add", 1, 1, 2)
-        c.fp("sub", 8, 0, 1)
-        c.fp("min", 8, 8, 1)
-        exp_negative(c)
-        # softplus(x) = max(0,x) + 2*atanh(u/(2+u)), u=exp(-abs(x))
-        c.fp("add", 2, 12, 8)
-        c.fp("div", 3, 8, 2)
-        c.fp("mul", 4, 3, 3)
-        c.const(5, 1 / 15)
-        for i in (13, 11, 9, 7, 5, 3, 1):
-            c.fp("mul", 5, 5, 4)
-            c.const(6, 1 / i)
-            c.fp("add", 5, 5, 6)
-        c.fp("mul", 5, 5, 3)
-        c.fp("mul", 5, 5, 12)
-        c.fp("max", 1, 1, 0)
-        c.fp("add", 1, 1, 5)
-        c.load(2, 12)
-        c.fp("mul", 8, 1, 2)
-        exp_negative(c)
+        decay_value(c, 12)
         c.store(8, 13)
         for ptr in (10, 11, 12, 13):
             c.add(ptr, 4)

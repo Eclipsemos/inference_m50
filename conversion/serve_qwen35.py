@@ -76,6 +76,7 @@ class Worker:
         history=False,
         device_greedy=False,
         split_rms=False,
+        te_controls=False,
     ):
         self.device = device
         self.model = TextModel(
@@ -85,6 +86,7 @@ class Worker:
             linked=linked,
             history=history,
             split_rms=split_rms,
+            te_controls=te_controls,
         )
         self.model.bind()
         self.device_greedy = device_greedy
@@ -253,6 +255,7 @@ def build(
     history=False,
     device_greedy=False,
     split_rms=False,
+    te_controls=False,
 ):
     from tokenizers import Tokenizer
 
@@ -265,11 +268,13 @@ def build(
     ):
         raise ValueError("Check Qwen3.5 tokenizer")
     programs = load(model)
-    linked = linked or history or device_greedy or split_rms
+    linked = linked or history or device_greedy or split_rms or te_controls
     if parallel or linked:
         programs = parallel_attention(programs)
     workers = [
-        Worker(programs, d, entries, linked, history, device_greedy, split_rms)
+        Worker(
+            programs, d, entries, linked, history, device_greedy, split_rms, te_controls
+        )
         for d in devices
     ]
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -296,6 +301,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Reduce hidden RMSNorm in stripes (0.8B only, changes FP32 rounding)",
     )
+    parser.add_argument(
+        "--te-controls",
+        action="store_true",
+        help="Use G32E8 DeltaNet controls (0.8B, changes rounding)",
+    )
     parser.add_argument("--linked", action="store_true")
     parser.add_argument("--device-greedy", action="store_true")
     parser.add_argument(
@@ -316,6 +326,7 @@ if __name__ == "__main__":
         args.history,
         args.device_greedy,
         args.split_rms,
+        args.te_controls,
     ) as service:
         print(
             f"Serving {service.model_id} on http://127.0.0.1:{service.server_port}",

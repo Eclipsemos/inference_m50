@@ -120,6 +120,7 @@ def project(
     history=False,
     device_greedy=False,
     split_rms=False,
+    te_controls=False,
 ):
     if independent:
         programs = parallel_attention(load(path))
@@ -132,6 +133,7 @@ def project(
             linked=linked,
             history=history,
             split_rms=split_rms,
+            te_controls=te_controls,
         )
         model.bind()
         if device_greedy:
@@ -233,8 +235,9 @@ def run(
     device_greedy=False,
     gguf_only=False,
     split_rms=False,
+    te_controls=False,
 ):
-    linked = linked or history or device_greedy or split_rms
+    linked = linked or history or device_greedy or split_rms or te_controls
     if rounds < 1 or not 2 <= n <= 64:
         raise ValueError("Invalid trial length")
     before = [rt.free_bytes(d) for d in (0, 1)]
@@ -254,6 +257,7 @@ def run(
                 history=history,
                 device_greedy=device_greedy,
                 split_rms=split_rms,
+                te_controls=te_controls,
             )
         ) as url:
             resident = [rt.free_bytes(d) for d in (0, 1)]
@@ -288,6 +292,7 @@ def run(
             history=history,
             device_greedy=device_greedy,
             split_rms=split_rms,
+            te_controls=te_controls,
         ),
         free_before=before,
         rounds=rounds,
@@ -308,6 +313,7 @@ if __name__ == "__main__":
         help="Omit for the same-GGUF runtime comparison only",
     )
     p.add_argument("--linked", action="store_true")
+    p.add_argument("--te-controls", action="store_true")
     p.add_argument("--split-rms", action="store_true")
     p.add_argument("--history", action="store_true")
     p.add_argument("--device-greedy", action="store_true")
@@ -327,6 +333,7 @@ if __name__ == "__main__":
         linked=args.linked,
         history=args.history,
         split_rms=args.split_rms,
+        te_controls=args.te_controls,
         device_greedy=args.device_greedy,
     )
     with args.o.open("x") as f:

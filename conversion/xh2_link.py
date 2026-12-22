@@ -33,6 +33,7 @@ _PARALLEL = {
     "qwen35_te_reduce_join",
     "qwen35_te_reduce",
     "qwen35_bf16_projection",
+    "qwen35_controls",
     "qwen35_conv_silu",
     "qwen35_qkv_norm",
     "qwen35_delta_four",

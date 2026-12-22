@@ -423,6 +423,7 @@ class TextModel:
         history_columns=True,
         wide_swiglu=True,
         wide_norm=True,
+        te_controls=False,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -494,6 +495,10 @@ class TextModel:
             from .qwen35_wide import upgrade_linear
 
             programs = upgrade_linear(programs)
+        if te_controls:
+            from .qwen35_controls import upgrade as project_controls
+
+            programs = project_controls(programs)
         self.greedy = None
         self.linked = linked
         self.link_prefill = linked if link_prefill is None else link_prefill
@@ -685,6 +690,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Reduce hidden RMSNorm in stripes (0.8B only, changes FP32 rounding)",
     )
+    run.add_argument(
+        "--te-controls",
+        action="store_true",
+        help="Use G32E8 DeltaNet controls (0.8B, changes rounding)",
+    )
     run.add_argument("--linked", action="store_true")
     run.add_argument("--device-greedy", action="store_true")
     run.add_argument(
@@ -725,7 +735,9 @@ if __name__ == "__main__":
 
         tok = Tokenizer.from_file(str(args.tokenizer))
         programs = load(args.path)
-        args.linked |= args.history or args.device_greedy or args.split_rms
+        args.linked |= (
+            args.history or args.device_greedy or args.split_rms or args.te_controls
+        )
         if args.parallel_attention or args.linked:
             programs = parallel_attention(programs)
         if args.second_device is None:
@@ -736,6 +748,7 @@ if __name__ == "__main__":
                 linked=args.linked,
                 history=args.history,
                 split_rms=args.split_rms,
+                te_controls=args.te_controls,
             )
         else:
             from .qwen35_split import SplitModel

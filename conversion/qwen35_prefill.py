@@ -10,6 +10,7 @@ from .graph import _layout
 from .qwen35_prepack import product as prepacked_product
 from .qwen35_tiles import product as direct_product
 from .qwen35_swiglu import swiglu
+from .qwen35_controls import controls
 from .qwen35_layout import product as formatted_product
 from . import qwen35_wide as wide
 from .qwen35_te import CHUNK, CHUNKS, ROWS, N, pack, matmul, reduce_join, reduce_tile
@@ -92,6 +93,11 @@ def expand(steps, chunk=CHUNK):
             if args == (3584,) and s.data == swiglu(3584, wide=True):
                 options["wide"] = True
             options["chunk"] = 1
+        elif dst.endswith(".decay") and products.intersection(s.inputs):
+            if s.inputs[0] not in products or not s.inputs[0].endswith(".ab.te"):
+                raise ValueError("Unexpected DeltaNet parts")
+            builder, args = controls, ()
+            options["chunk"] = 1
         elif products.intersection(s.inputs):
             args = s.inputs
             if ins[-1][0] == "residual":
@@ -122,7 +128,15 @@ def expand(steps, chunk=CHUNK):
             options["chunk"] = chunk
         for i in range(chunk):
             yield s, i, builder(*args, row=i, **options) if builder else s.data
-    if (len(products), len(compact)) not in ((336, 0), (672, 0), (0, 264), (0, 336)):
+    controls_count = sum(n.endswith(".ab.te") for n in products)
+    if controls_count and (controls_count, len(products), len(compact)) != (18, 354, 0):
+        raise ValueError("Incomplete DeltaNet product set")
+    if (len(products) - controls_count, len(compact)) not in (
+        (336, 0),
+        (672, 0),
+        (0, 264),
+        (0, 336),
+    ):
         raise ValueError("Unexpected prefill product count")
 
 
