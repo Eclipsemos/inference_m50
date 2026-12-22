@@ -49,6 +49,8 @@ python -m inference.hmm example.hmm
 
 ## 当前进展
 
+[M11](docs/reports/qwen35/m11.md) 支持用 `--linked` 把 0.8B 解码图合并为每步一次提交。SatHex 卡 0 同轮短请求实测，自研编译包 **4.13 token/s**，同一运行时加载后摩包 **54.53 token/s**。权重格式、图和生成结果有差异。实测条件及加载顺序限制见报告。
+
 M10 缩小矩阵写回范围，按列分块，并融合前馈层的投影归并与激活。与同轮重测的 M9 独立编译包相比，Qwen3.5-0.8B 和 2B 的短文本解码分别提高 **19.4% 和 28.0%**，绑定显存分别减少 **17.6% 和 4.4%**。详见 [M10 实测与复现](docs/reports/qwen35/m10.md) 和 [同一 GGUF 的运行时对照](docs/benchmarks.md#同一份后摩-gguf)。
 
 研究后摩生态可从[源码与二进制边界](docs/reports/runtime/openness.md)、[Astra 与 Intel 量化对照](docs/reports/moe/astra.md)和[完整实验索引](docs/reports/README.md)开始。

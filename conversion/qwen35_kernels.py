@@ -283,7 +283,7 @@ def decay():
     return c.build("qwen35_decay")
 
 
-def recurrent(*, unroll=1, block=1):
+def recurrent(*, unroll=1, block=1, paired=False):
     """Each pair of harts owns a head. State is stored as [H,V,K]."""
     if unroll not in (1, 8) or block not in (1, 4) or (block == 4 and unroll != 8):
         raise ValueError("Invalid recurrence unroll")
@@ -308,6 +308,12 @@ def recurrent(*, unroll=1, block=1):
     c.load(1, 13)
     c.load(2, 14)
     c.const(3, 128**-0.5)
+    if paired:
+        from .qwen35_pairs import delta
+
+        if block != 4:
+            raise ValueError("Paired states require four rows")
+        return delta(c)
     if block == 4:
         return _four_values(c)
     with c.loop(6, 64):

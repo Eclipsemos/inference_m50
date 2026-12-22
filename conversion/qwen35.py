@@ -401,7 +401,14 @@ def parallel_attention(programs):
 
 class TextModel:
     def __init__(
-        self, programs, device=0, *, group_size=None, chunk_size=1, linked=False
+        self,
+        programs,
+        device=0,
+        *,
+        group_size=None,
+        chunk_size=1,
+        linked=False,
+        paired=None,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -429,6 +436,11 @@ class TextModel:
             or (chunk_size > 1 and not self.fused)
         ):
             raise ValueError("Invalid prefill chunk size or program")
+        self.paired = linked if paired is None else paired
+        if self.paired:
+            from .qwen35_pairs import upgrade
+
+            programs = upgrade(programs)
         self.linked = linked
         self.chunk_size = chunk_size
         self.chunk = None

@@ -4,7 +4,7 @@ from .qwen35_kernels import parallel, partition
 from .xh2_scalar import Kernel, tensor
 
 
-def _normalize(c, x, w, y, width, take, eps):
+def _normalize(c, x, w, y, width, take, eps, *, paired=False):
     # Duplicate the reduction for harts sharing a row. The order of the FP32
     # sum stays identical to the single-writer kernel, with no shared scratch.
     c.const(0, 0)
@@ -13,12 +13,17 @@ def _normalize(c, x, w, y, width, take, eps):
     c.const(6, 1)
     c.add(21, 0, x)
     c.const(1, 0)
-    with c.loop(7, width // 8):
-        for j in range(8):
-            c.load(2, 21, 4 * j)
-            c.fp("mul", 2, 2, 2)
-            c.fp("add", 1, 1, 2)
-        c.add(21, 32)
+    if paired:
+        from .qwen35_pairs import squared_sum
+
+        squared_sum(c, width)
+    else:
+        with c.loop(7, width // 8):
+            for j in range(8):
+                c.load(2, 21, 4 * j)
+                c.fp("mul", 2, 2, 2)
+                c.fp("add", 1, 1, 2)
+            c.add(21, 32)
     c.fp("mul", 1, 1, 4)
     c.fp("add", 1, 1, 5)
     c.fp("sqrt", 1, 1)
@@ -40,7 +45,7 @@ def _normalize(c, x, w, y, width, take, eps):
             c.add(ptr, 4)
 
 
-def rms(shape):
+def rms(shape, *, paired=False):
     if shape not in ((1, 1024), (1, 2048), (16, 128), (1, 8, 256), (1, 2, 256)):
         raise ValueError("Unsupported parallel normalization shape")
     n = shape[-1]
@@ -53,8 +58,8 @@ def rms(shape):
     c.r("mul", 29, 29, 28)
     for ptr in (10, 12):
         c.r("add", ptr, ptr, 29)
-    _normalize(c, 10, 11, 12, n, n * rows // 32, 1e-6)
-    return parallel(c, "qwen35_parallel_rms")
+    _normalize(c, 10, 11, 12, n, n * rows // 32, 1e-6, paired=paired)
+    return parallel(c, "qwen35_rms_pairs" if paired else "qwen35_parallel_rms")
 
 
 def qkv_norm():

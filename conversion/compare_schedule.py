@@ -42,7 +42,18 @@ def sample(model, ids, n):
     )
 
 
-def run(paths, device, chunk, rounds, n, refs=(), *, cold_baseline=False, linked=False):
+def run(
+    paths,
+    device,
+    chunk,
+    rounds,
+    n,
+    refs=(),
+    *,
+    cold_baseline=False,
+    linked=False,
+    pairs_only=False,
+):
     if n < 2 or rounds < 2:
         raise ValueError("Expected at least two tokens and rounds")
     models = []
@@ -56,7 +67,11 @@ def run(paths, device, chunk, rounds, n, refs=(), *, cold_baseline=False, linked
         )
         p = programs[0]
         model = TextModel(
-            programs, device, chunk_size=chunk, linked=bool(models) and linked
+            programs,
+            device,
+            chunk_size=chunk,
+            linked=pairs_only or (bool(models) and linked),
+            paired=bool(models) and pairs_only,
         )
         model.bind()
         prepared = bool(models) or not cold_baseline
@@ -72,6 +87,7 @@ def run(paths, device, chunk, rounds, n, refs=(), *, cold_baseline=False, linked
                 name=path.name if path else "scheduled-in-memory",
                 groups=1 if model.linked else len(groups),
                 linked=model.linked,
+                paired=model.paired,
                 prepared=prepared,
                 steps=p.plan["steps"],
                 width=p.constants[TABLE].shape[1],
@@ -121,6 +137,11 @@ if __name__ == "__main__":
     p.add_argument("--device", type=int, default=0)
     p.add_argument("--chunk", type=int, default=4)
     p.add_argument("--rounds", type=int, default=2)
+    p.add_argument(
+        "--pairs-only",
+        action="store_true",
+        help="Compare linked decoder with and without paired memory accesses",
+    )
     p.add_argument("--linked", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
@@ -141,6 +162,7 @@ if __name__ == "__main__":
         args.refs,
         cold_baseline=args.cold_baseline,
         linked=args.linked,
+        pairs_only=args.pairs_only,
     )
     after = rt.free_bytes(args.device)
     if before != after:
