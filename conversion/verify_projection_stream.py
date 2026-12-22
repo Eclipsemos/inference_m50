@@ -13,31 +13,35 @@ from .verify_te import guarded, check_guards
 from .xh2_link import Linked
 
 
-def measure(device):
+def measure(device, *, mlp=False):
     rng = np.random.default_rng(150)
-    d = product(2048, resident=True, strided=True, burst=True)
+    blobs = []
     option = rt.Option(device)
     mods = []
     guards = []
-    for i in range(8):
+    for i in range(4 if mlp else 8):
+        n = 1536 if mlp and i % 2 else 2048
+        d = product(n, resident=True, strided=True, burst=True)
+        blobs.append(d)
         m = rt.load_bytes(d, option)
         guards.extend(guarded(m))
-        weights = rng.normal(size=(1, 2048, 2048)).astype("f2")
-        m.set_input("b", format_weight(direct_weight(pack_weight(weights), 2048), 2048))
+        weights = rng.normal(size=(1, 2048, n)).astype("f2")
+        m.set_input("b", format_weight(direct_weight(pack_weight(weights), n), n))
         if i:
             m.set_dev_input("a", mods[0].get_dev_input("a"))
         mods.append(m)
     tests = []
-    for count in (2, 4, 8):
+    for count in (4,) if mlp else (2, 4, 8):
         for reuse in (False, True):
             batch = mods[:count] * (24 // count if reuse else 1)
             plans = [
                 Linked(
-                    [d] * len(batch),
+                    blobs[:count] * (len(batch) // count),
                     batch,
                     staged=True,
                     reuse=reuse,
-                    stream_projections=b,
+                    stream_projections=mlp or b,
+                    stream_mlp=mlp and b,
                 )
                 for b in (False, True)
             ]
@@ -58,11 +62,18 @@ def measure(device):
                     results[j] = [
                         m.get_output("y").numpy().copy() for m in mods[:count]
                     ]
+                    if mlp and j:
+                        for mod in mods[1:count:2]:
+                            raw = np.empty((4, 2048), "f2")
+                            mod.get_dev_output("y").buffer().copy_to_host(raw)
+                            if np.any(raw[:, 1536:]):
+                                raise ValueError("Expected zero MLP padding")
                 for a, b in zip(*results, strict=True):
                     if not np.isfinite(a).all() or not a.any():
                         raise ValueError("Invalid reference")
                     np.testing.assert_array_equal(a.view("u2"), b.view("u2"))
             test = dict(
+                mlp=mlp,
                 count=count,
                 products=len(batch),
                 reuse=reuse,
@@ -78,11 +89,14 @@ def measure(device):
 
 if __name__ == "__main__":
     p = ArgumentParser(description=__doc__)
+    p.add_argument(
+        "--mlp", action="store_true", help="Test mixed 2048/1536-column quartets"
+    )
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
     a = p.parse_args()
     before = rt.free_bytes(a.device)
-    tests = measure(a.device)
+    tests = measure(a.device, mlp=a.mlp)
     after = rt.free_bytes(a.device)
     if before != after:
         raise ValueError("Device memory changed")

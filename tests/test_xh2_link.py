@@ -130,6 +130,14 @@ class LinkTests(unittest.TestCase):
         ):
             self.assertEqual(xl.find_streams([d] * 2, [mods[0], m]), {})
         self.assertEqual(xl.find_streams([d, formatted(2048)], mods[:2]), {})
+        tail = formatted(1536, resident=True, strided=True, burst=True)
+        quartet = [d, tail, d, tail]
+        self.assertEqual(xl._stream_layouts(quartet, mods[:4]), [d] * 4)
+        self.assertEqual(quartet, [d, tail, d, tail])
+        for items in (quartet[:3], quartet[::-1], [d, tail, d, formatted(1536)]):
+            self.assertEqual(xl._stream_layouts(items, mods[: len(items)]), items)
+        for fourth in (mods[0], mod(64, 448, 512), mod(0, 128, 512)):
+            self.assertEqual(xl._stream_layouts(quartet, [*mods[:3], fourth]), quartet)
         for groups in ({0: 3}, {0: 8}, {0: 2, 1: 2}, {-1: 2}):
             with self.assertRaises(ValueError):
                 xl.link([d] * 4, staged=True, streams=groups)

@@ -182,6 +182,45 @@ def find_pairs(blobs, modules, *, staged=False):
     return pairs
 
 
+def _stream_layouts(blobs, modules):
+    """Only widen a complete gate/up quartet with the same physical layout."""
+    from .qwen35_layout import product
+    from .graph import _layout
+
+    full, tail = (
+        product(n, resident=True, strided=True, burst=True) for n in (2048, 1536)
+    )
+    (a, b), (y,) = _layout(full)
+    (other_a, other_b), (other_y,) = _layout(tail)
+    if (
+        (a, b) != (other_a, other_b)
+        or y[1].shape != (1, 4, 2048)
+        or other_y[1].shape != (1, 4, 1536)
+        or y[1].stride != other_y[1].stride
+        or y[1].size != other_y[1].size
+        or y[1].dtype != other_y[1].dtype
+    ):
+        raise ValueError("MLP projections must have identical physical extents")
+    out = list(blobs)
+    for i in range(len(blobs) - 3):
+        if blobs[i] != full or tuple(blobs[i : i + 4]) != (full, tail, full, tail):
+            continue
+        quartet = modules[i : i + 4]
+        if len({m.get_dev_input("a").buffer().ipu for m in quartet}) != 1:
+            continue
+        if any(
+            not _independent(m, n)
+            for j, m in enumerate(quartet)
+            for n in quartet[j + 1 :]
+        ):
+            continue
+        # Both weights are stored in two complete slabs and Y already
+        # occupies four physical rows of 2048 FP16 elements. Consumers
+        # retain the original logical widths and never read padding.
+        out[i + 1] = out[i + 3] = full
+    return out
+
+
 def find_streams(blobs, modules):
     """Group consecutive full-width projections with one shared activation."""
     from .qwen35_layout import product
@@ -360,6 +399,7 @@ class Linked:
         reuse=False,
         staged=False,
         stream_projections=False,
+        stream_mlp=False,
         timeout_us=8_000_000,
     ):
         if not modules or len(blobs) != len(modules):
@@ -379,6 +419,8 @@ class Linked:
             self.bindings.append((mod, mod.io))
         pairs = find_pairs(blobs, modules, staged=staged) if dual else {}
         self.pairs = len(pairs)
+        if staged and stream_projections and stream_mlp:
+            blobs = _stream_layouts(blobs, modules)
         self.streams = (
             find_streams(blobs, modules) if staged and stream_projections else {}
         )
@@ -441,6 +483,7 @@ class Segmented:
         reuse=False,
         staged=False,
         stream_projections=False,
+        stream_mlp=False,
     ):
         if not 1 <= len(blobs) <= 4096 or len(blobs) != len(modules):
             raise ValueError("Expected a complete linked sequence")
@@ -456,6 +499,7 @@ class Segmented:
                 reuse=reuse,
                 staged=staged,
                 stream_projections=stream_projections,
+                stream_mlp=stream_mlp,
                 timeout_us=8_000_000 // len(segments),
             )
             for s in segments

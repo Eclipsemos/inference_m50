@@ -81,8 +81,10 @@ def run(
     residual_sums=False,
     grouped_packs=False,
     stream_projections=False,
+    stream_mlp=False,
 ):
-    packed = grouped_packs or stream_projections
+    streamed = stream_projections or stream_mlp
+    packed = grouped_packs or streamed
     if (residual_sums or packed) and not split_rms:
         raise ValueError("Fused residuals require --split-rms")
     grouped = grouped_attention or residual_sums or packed
@@ -113,6 +115,7 @@ def run(
         residual_sums,
         grouped_packs,
         stream_projections,
+        stream_mlp,
     )
     if sum(comparisons) > 1:
         raise ValueError("Compare one change at a time")
@@ -160,8 +163,9 @@ def run(
             or residual_sums
             or (grouped_attention and bool(models)),
             residual_sums=packed or (residual_sums and bool(models)),
-            grouped_packs=stream_projections or (grouped_packs and bool(models)),
-            stream_projections=stream_projections and bool(models),
+            grouped_packs=streamed or (grouped_packs and bool(models)),
+            stream_projections=stream_mlp or (stream_projections and bool(models)),
+            stream_mlp=stream_mlp and bool(models),
         )
         model = TextModel(
             programs,
@@ -211,6 +215,13 @@ def run(
             raise ValueError("Expected 24 groups of four MLP packing steps")
         if stream_projections and bool(pipe.linked.streams) != bool(models):
             raise ValueError("Expected shared-input projections only in candidate")
+        if (
+            stream_mlp
+            and models
+            and sum(pipe.linked.streams.values())
+            != sum(specs[0]["streamed_products"]) + 96
+        ):
+            raise ValueError("Expected 24 additional MLP projection groups")
         if shared_scores and model.shared_scores != bool(models):
             raise ValueError("Expected a change in attention schedule")
         if (
@@ -458,6 +469,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare pipelined projections sharing an activation",
     )
+    p.add_argument(
+        "--stream-mlp",
+        action="store_true",
+        help="Compare streaming of mixed-width MLP projections",
+    )
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
         "--cold-baseline",
@@ -505,6 +521,7 @@ if __name__ == "__main__":
         residual_sums=args.residual_sums,
         grouped_packs=args.grouped_packs,
         stream_projections=args.stream_projections,
+        stream_mlp=args.stream_mlp,
         split_rms=args.split_rms,
     )
     after = rt.free_bytes(args.device)

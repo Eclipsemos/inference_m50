@@ -149,6 +149,7 @@ class Greedy:
         reuse=False,
         staged=False,
         stream_projections=False,
+        stream_mlp=False,
     ):
         steps = session.variants[0].steps
         parts = shards(steps)
@@ -176,6 +177,7 @@ class Greedy:
             **({"reuse": True} if reuse else {}),
             **({"staged": True} if staged else {}),
             **({"stream_projections": True} if stream_projections else {}),
+            **({"stream_mlp": True} if stream_mlp else {}),
         )
 
     def run(self):

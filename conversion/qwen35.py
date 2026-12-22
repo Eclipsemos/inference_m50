@@ -437,6 +437,7 @@ class TextModel:
         residual_sums=True,
         grouped_packs=True,
         stream_projections=True,
+        stream_mlp=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -542,6 +543,7 @@ class TextModel:
         self.reuse_code = reuse_code
         self.staged = staged
         self.stream_projections = staged and stream_projections
+        self.stream_mlp = self.stream_projections and stream_mlp
         self.greedy = None
         self.linked = linked
         self.link_prefill = linked if link_prefill is None else link_prefill
@@ -591,6 +593,7 @@ class TextModel:
                 reuse=self.reuse_code,
                 staged=self.staged,
                 stream_projections=self.stream_projections,
+                stream_mlp=self.stream_mlp,
             )
         if self.link_prefill and self.tail not in pipe.prefixes:
             from .xh2_link import Linked
@@ -602,6 +605,7 @@ class TextModel:
                 reuse=self.reuse_code,
                 staged=self.staged,
                 stream_projections=self.stream_projections,
+                stream_mlp=self.stream_mlp,
             )
 
     @staticmethod
@@ -663,6 +667,7 @@ class TextModel:
                 reuse=self.reuse_code,
                 staged=self.staged,
                 stream_projections=self.stream_projections,
+                stream_mlp=self.stream_mlp,
             )
 
     def next_token(self, token):
