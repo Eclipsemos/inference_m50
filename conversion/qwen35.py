@@ -409,6 +409,7 @@ class TextModel:
         chunk_size=1,
         linked=False,
         paired=None,
+        wide=None,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -441,6 +442,11 @@ class TextModel:
             from .qwen35_pairs import upgrade
 
             programs = upgrade(programs)
+        self.wide = linked if wide is None else wide
+        if self.wide:
+            from .qwen35_wide import upgrade as widen
+
+            programs = widen(programs)
         self.linked = linked
         self.chunk_size = chunk_size
         self.chunk = None

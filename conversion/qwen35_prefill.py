@@ -11,6 +11,7 @@ from .qwen35_prepack import product as prepacked_product
 from .qwen35_tiles import product as direct_product
 from .qwen35_swiglu import swiglu
 from .qwen35_layout import product as formatted_product
+from . import qwen35_wide as wide
 from .qwen35_te import CHUNK, CHUNKS, ROWS, N, pack, matmul, reduce_join, reduce_tile
 
 
@@ -90,6 +91,10 @@ def expand(steps, chunk=CHUNK):
                 builder, args = reduce_join, (sizes,)
             else:
                 builder, args = reduce_tile, (sizes[0], len(sizes))
+            if "chunk" in options and all(n % 128 == 0 for n in sizes):
+                candidate = wide.join if builder is reduce_join else wide.tile
+                if s.data == candidate(*args, **options):
+                    builder = candidate
         if builder and s.data != builder(*args, **options):
             if (
                 "chunk" in options

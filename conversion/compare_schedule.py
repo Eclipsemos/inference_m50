@@ -54,7 +54,9 @@ def run(
     linked=False,
     pairs_only=False,
     layout=False,
+    wide=False,
 ):
+    layout = layout or wide
     if n < 2 or rounds < 2:
         raise ValueError("Expected at least two tokens and rounds")
     models = []
@@ -73,6 +75,7 @@ def run(
             chunk_size=chunk,
             linked=layout or pairs_only or (bool(models) and linked),
             paired=layout or (bool(models) and pairs_only),
+            wide=bool(models) and wide,
         )
         model.bind()
         prepared = bool(models) or not cold_baseline
@@ -89,6 +92,7 @@ def run(
                 groups=1 if model.linked else len(groups),
                 linked=model.linked,
                 paired=model.paired,
+                wide=model.wide,
                 prepared=prepared,
                 steps=p.plan["steps"],
                 width=p.constants[TABLE].shape[1],
@@ -148,6 +152,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Run both packages with linked decode and paired loads",
     )
+    p.add_argument(
+        "--wide",
+        action="store_true",
+        help="Compare four-column projection reductions on two linked packages",
+    )
     p.add_argument("--linked", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
@@ -170,6 +179,7 @@ if __name__ == "__main__":
         linked=args.linked,
         pairs_only=args.pairs_only,
         layout=args.layout,
+        wide=args.wide,
     )
     after = rt.free_bytes(args.device)
     if before != after:
