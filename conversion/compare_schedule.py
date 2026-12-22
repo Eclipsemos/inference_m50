@@ -58,8 +58,10 @@ def run(
     pin=False,
     linear_wide=False,
     link_prefill=False,
+    strided=False,
     history=False,
 ):
+    link_prefill = link_prefill or strided
     if history and not link_prefill:
         raise ValueError("History comparison requires linked prefill")
     layout = layout or wide or pin or linear_wide or link_prefill
@@ -84,7 +86,8 @@ def run(
             wide=link_prefill or linear_wide or pin or (bool(models) and wide),
             resident=link_prefill or linear_wide or (pin and bool(models)),
             linear_wide=link_prefill or (linear_wide and bool(models)),
-            link_prefill=link_prefill and bool(models),
+            link_prefill=strided or (link_prefill and bool(models)),
+            strided=strided and bool(models),
             history=history,
         )
         model.bind()
@@ -107,6 +110,7 @@ def run(
                 linear_wide=model.linear_wide,
                 history=model.history,
                 link_prefill=model.link_prefill,
+                strided=strided and bool(len(models) > 1),
                 prepared=prepared,
                 steps=p.plan["steps"],
                 width=p.constants[TABLE].shape[1],
@@ -187,6 +191,7 @@ if __name__ == "__main__":
         help="Compare grouped vs linked prefill on linked decoders",
     )
     p.add_argument("--history", action="store_true")
+    p.add_argument("--strided", action="store_true")
     p.add_argument("--linked", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
@@ -213,6 +218,7 @@ if __name__ == "__main__":
         pin=args.pin,
         linear_wide=args.linear_wide,
         link_prefill=args.link_prefill,
+        strided=args.strided,
         history=args.history,
     )
     after = rt.free_bytes(args.device)

@@ -1,6 +1,6 @@
 """Lower XH2 tensor schedules to position-relative control code."""
 
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from functools import lru_cache
 from itertools import groupby
 import struct
@@ -126,6 +126,138 @@ def _resident(words, plan, constants):
     words.extend(_issue(plan, constants, pinned))
 
 
+# Only track strides used often enough to pay for another pool constant.
+_MIN_USES = 12
+
+
+def _strides(plan):
+    """Find repeated differences within the same packet kind and operand."""
+    last = {}
+    diffs = Counter()
+    for key, *args in plan:
+        for i, v in enumerate(args):
+            if type(v) is int and v >= 2048:
+                col = key, i
+                if col in last:
+                    delta = v - last[col]
+                    if delta > 2047 or delta < -2048:
+                        diffs[delta] += 1
+                last[col] = v
+    return diffs
+
+
+def _strided_pool(plans):
+    constants = _pool(plans)
+    for plan in plans:
+        for delta, count in _strides(plan).items():
+            if count >= _MIN_USES:
+                constants.setdefault(delta % (1 << 64), len(constants) * 8)
+    if len(constants) * 8 > len(PAGE_REGS) * PAGE:
+        raise ValueError("Constant pool overflow")
+    return constants
+
+
+def _strided(words, plan, constants):
+    """Allocate free registers by next use for straight-line G32E8 packets.
+
+    Keep packet inputs live until issue. For recurring strides use a register
+    add instead of another constant-pool read. Addresses are still formed
+    relative to x14..17 at runtime and never cached as absolute values.
+    """
+    pages = (8 * len(constants) + PAGE - 1) // PAGE
+    spare = [1, 5, 6, 31, *PAGE_REGS[pages:], *range(20, 28)]
+    last = {}
+    uses = defaultdict(deque)
+    diff = _strides(plan)
+    code = []
+    for t, (key, *args) in enumerate(plan):
+        row = []
+        for j, v in enumerate(args):
+            x = v.addend if isinstance(v, Address) else v
+            delta = 0
+            if type(v) is int and x >= 2048:
+                k = key, j
+                if k in last and diff[v - last[k]] >= _MIN_USES:
+                    delta = v - last[k]
+                last[k] = v
+            row.append((v, delta))
+            uses[x].append(t)
+            if delta:
+                uses[delta].append(t)
+                uses[x - delta].append(t)
+        code.append((key, row))
+    regs = {0: 0}
+
+    # Evict dead values first. A small immediate only costs an ADDI, so
+    # prefer keeping operands which would require an extra memory access.
+    def cost(x):
+        if not uses[x]:
+            return 1e12
+        return (uses[x][0] - t + 1) / (1 if -2048 <= x < 2048 else 12)
+
+    def alloc():
+        if spare:
+            return spare.pop()
+        v = max((v for v, r in regs.items() if r and r not in locked), key=cost)
+        return regs.pop(v)
+
+    def load(x):
+        if x not in regs:
+            near = next((v for v, r in regs.items() if r and -2048 <= x - v < 2048), 0)
+            if -2048 <= x < 2048:
+                near = 0
+            src = regs[near]
+            reg = alloc()
+            if -2048 <= x - near < 2048:
+                words.append(_emit(Instruction("addi", reg, src, None, x - near)))
+            else:
+                page, off = divmod(constants[x % (1 << 64)], PAGE)
+                words.append(_emit(Instruction("ld", reg, PAGE_REGS[page], None, off)))
+            regs[x] = reg
+        return regs[x]
+
+    for t, (key, row) in enumerate(code):
+        if key in SYSTEM:
+            words.append(key << 20 | 0x73)
+            continue
+        locked = set()
+        packet = []
+        tmp = []
+        for v, d in row:
+            x = v.addend if isinstance(v, Address) else v
+            if d:
+                if x not in regs and x - d in regs:
+                    base = regs[x - d]
+                    locked.add(base)
+                    inc = load(d)
+                    if base not in packet:
+                        locked.remove(base)
+                    target = alloc()
+                    words.append(_emit(Instruction("add", target, base, inc)))
+                    regs[x] = target
+                uses[d].popleft()
+                uses[x - d].popleft()
+            reg = load(x)
+            uses[x].popleft()
+            if isinstance(v, Address):
+                if reg:
+                    base = reg
+                    reg = alloc()
+                    words.append(_emit(Instruction("add", reg, 14 + v.index, base)))
+                    tmp.append(reg)
+                else:
+                    reg = 14 + v.index
+            packet.append(reg)
+            locked.add(reg)
+        for f in PACKETS[key]:
+            a = packet.pop(0)
+            b = packet.pop(0) if F3[f] == 3 else 0
+            words.append((f << 25) | (b << 20) | (a << 15) | (F3[f] << 12) | 0x7B)
+        if packet:
+            raise ValueError("Excess packet operands")
+        spare.extend(tmp)
+
+
 def _lower(words, plan, constants, symbols, hart):
     # A hart exits at SYSTEM 0xfc0. Its shared slab routine follows that exit.
     calls = []
@@ -165,8 +297,11 @@ def assemble(
     direct_cols=None,
     formatted=False,
     resident=False,
+    strided=False,
 ):
     """Include function offsets so the ELF inspector can resolve calls."""
+    if strided and not resident:
+        raise ValueError("Strided operands require resident mode")
     if resident and not formatted:
         raise ValueError("Resident operands require a formatted product")
     plans = [
@@ -184,8 +319,12 @@ def assemble(
         )
         for h in range(32)
     ]
-    constants = _pool(
-        [r for r in plan if r[0] != "call"] + list(_body(plan)) for plan in plans
+    constants = (
+        _strided_pool(plans)
+        if strided
+        else _pool(
+            [r for r in plan if r[0] != "call"] + list(_body(plan)) for plan in plans
+        )
     )
     prologue = [
         Instruction("csrrs", 5, 0, None, 0xCF3),
@@ -217,7 +356,9 @@ def assemble(
             symbols.append((4 * len(words), f"hart_{hart}"))
         pos = dispatch + hart * 3 + 2
         words[pos] = _jump(4 * (len(words) - pos))
-        if resident:
+        if strided:
+            _strided(words, plan, constants)
+        elif resident:
             _resident(words, plan, constants)
         else:
             _lower(words, plan, constants, symbols, hart)
