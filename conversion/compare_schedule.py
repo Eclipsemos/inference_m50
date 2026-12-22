@@ -72,6 +72,7 @@ def run(
     fused_update=False,
     reuse_code=False,
     cache_checks=False,
+    paired_conv=False,
 ):
     if (shared_dots or history_columns or fused_update) and not history:
         raise ValueError("Shared dots require --history")
@@ -87,6 +88,7 @@ def run(
         fused_update,
         reuse_code,
         cache_checks,
+        paired_conv,
     )
     if sum(comparisons) > 1:
         raise ValueError("Compare one change at a time")
@@ -110,7 +112,8 @@ def run(
         )
         p = programs[0]
         # Reproduce earlier comparisons without silently enabling later changes.
-        current = dual or fused_update or reuse_code or cache_checks
+        checked = cache_checks or paired_conv
+        current = dual or fused_update or reuse_code or checked
         latest_history = history and (wide_swiglu or wide_norm or current)
         variants = dict(
             shared_dots=latest_history
@@ -120,9 +123,10 @@ def run(
             wide_swiglu=current or wide_norm or (wide_swiglu and bool(models)),
             wide_norm=current or (wide_norm and bool(models)),
             te_controls=current,
-            dual=cache_checks or reuse_code or fused_update or (dual and bool(models)),
-            fused_update=cache_checks or reuse_code or (fused_update and bool(models)),
-            reuse_code=cache_checks or (reuse_code and bool(models)),
+            dual=checked or reuse_code or fused_update or (dual and bool(models)),
+            fused_update=checked or reuse_code or (fused_update and bool(models)),
+            reuse_code=checked or (reuse_code and bool(models)),
+            paired_conv=paired_conv and bool(models),
         )
         model = TextModel(
             programs,
@@ -151,7 +155,7 @@ def run(
                 model.chunk.linked if model.chunk else None,
             ]:
                 if graph is not None:
-                    graph.cache_checks = cache_checks and bool(models)
+                    graph.cache_checks = paired_conv or (cache_checks and bool(models))
         executed = model.session.variants[0]
         if shared_scores and model.shared_scores != bool(models):
             raise ValueError("Expected a change in attention schedule")
@@ -185,7 +189,7 @@ def run(
                 name=path.name if path else "scheduled-in-memory",
                 groups=1 if model.linked else len(groups),
                 linked=model.linked,
-                cache_checks=cache_checks and len(models) > 1,
+                cache_checks=paired_conv or (cache_checks and len(models) > 1),
                 paired=model.paired,
                 wide=model.wide,
                 pinned_operands=model.resident,
@@ -322,6 +326,11 @@ if __name__ == "__main__":
         help="Compare separate and simultaneous narrow products with TE controls",
     )
     p.add_argument(
+        "--paired-conv",
+        action="store_true",
+        help="Compare paired convolution state and activation stores",
+    )
+    p.add_argument(
         "--cache-checks",
         action="store_true",
         help="Reuse validation while module bindings and streams remain unchanged",
@@ -377,6 +386,7 @@ if __name__ == "__main__":
         fused_update=args.fused_update,
         reuse_code=args.reuse_code,
         cache_checks=args.cache_checks,
+        paired_conv=args.paired_conv,
         split_rms=args.split_rms,
     )
     after = rt.free_bytes(args.device)

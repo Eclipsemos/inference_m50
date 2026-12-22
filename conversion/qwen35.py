@@ -427,6 +427,7 @@ class TextModel:
         dual=True,
         fused_update=True,
         reuse_code=True,
+        paired_conv=False,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -498,7 +499,7 @@ class TextModel:
         if self.linear_wide:
             from .qwen35_wide import upgrade_linear
 
-            programs = upgrade_linear(programs)
+            programs = upgrade_linear(programs, paired_conv=paired_conv)
         if te_controls:
             from .qwen35_controls import upgrade as project_controls
 

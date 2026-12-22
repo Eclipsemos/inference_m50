@@ -179,7 +179,26 @@ def narrow_ab(k):
     return parallel(c, "qwen35_bf16_projection")
 
 
-def wide_conv():
+def _shift_history(c):
+    # Packed input registers x14..17 hold [a,b], [c,d], [e,f], [g,h].
+    # Shift the two length-three windows to [b,c,g] and [e,f,h].
+    def left(dst, src):
+        c.word(32 << 20 | src << 15 | 1 << 12 | dst << 7 | 19, "slli")
+
+    for j, (lo, hi) in enumerate(((14, 15), (17, 16), (16, 17))):
+        if j == 1:
+            left(22, lo)
+            lo = 22
+        c.i("srli", 22, lo, 32)
+        if j == 2:
+            c.i("srli", 23, hi, 32)
+            hi = 23
+        left(23, hi)
+        c.r("add", 22, 22, 23)
+        c.word(22 << 20 | 13 << 15 | 3 << 12 | (8 * j) << 7 | 35, "sd")
+
+
+def wide_conv(*, paired=False):
     """Read both channels' three previous samples before updating their history."""
     c = Kernel(
         [tensor("x", (1, 6144)), tensor("w", (6144, 4))],
@@ -195,6 +214,8 @@ def wide_conv():
         c.i("ld", 17, 10, 0)
         for j in range(4):
             c.i("ld", 18 + j, 11, 8 * j)
+        if paired:
+            _shift_history(c)
         for i in range(2):
             for j in range(4):
                 index = 3 * i + j if j < 3 else 6 + i
@@ -202,7 +223,7 @@ def wide_conv():
                 c.fp("bits", 12 + j, r)
                 if not index % 2:
                     c.i("srli", r, r, 32)
-                if j > 0:
+                if j > 0 and not paired:
                     c.store(12 + j, 13, (3 * i + j - 1) * 4)
                 r = 18 + 2 * i + j // 2
                 c.fp("bits", 26 + j, r)
@@ -214,16 +235,25 @@ def wide_conv():
                 c.fp("add", 12, 12, 12 + j)
             c.fp("add", 1, 12, 0)
             activation_value(c, "silu", register=True)
-            c.store(3, 12, 4 * i)
+            if paired:
+                c.word(112 << 25 | 3 << 15 | (22 + i) << 7 | 83, "fp_raw")
+            else:
+                c.store(3, 12, 4 * i)
+        if paired:
+            for reg in (22, 23):
+                c.word(32 << 20 | reg << 15 | 1 << 12 | reg << 7 | 19, "slli")
+            c.i("srli", 22, 22, 32)
+            c.r("add", 22, 22, 23)
+            c.word(22 << 20 | 12 << 15 | 3 << 12 | 35, "sd")
         for ptr, width in enumerate((4, 16, 4, 12), 10):
             c.add(ptr, width * 2)
     return parallel(c, "qwen35_conv_silu")
 
 
-def upgrade_linear(programs):
+def upgrade_linear(programs, *, paired_conv=False):
     p = programs[0]
     replacements = {projection(k, 32): narrow_ab(k) for k in (1024, 2048)}
-    replacements[causal_conv(silu=True)] = wide_conv()
+    replacements[causal_conv(silu=True)] = wide_conv(paired=paired_conv)
     for src, dst in replacements.items():
         if _layout(src) != _layout(dst):
             raise ValueError("Changed linear attention layout")

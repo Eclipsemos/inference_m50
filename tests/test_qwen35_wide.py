@@ -51,6 +51,12 @@ class WideTests(unittest.TestCase):
         )
         self.assertEqual(dst.steps, upgrade_linear({0: dst})[0].steps)
         self.assertTrue(link(expected[:3]))
+        paired = upgrade_linear({0: p}, paired_conv=True)[0].steps[2].data
+        self.assertEqual(paired, wide_conv(paired=True))
+        self.assertEqual(_layout(paired), _layout(expected[2]))
+        ops = list(map(decode, map(int, _section(paired)[1])))
+        self.assertEqual(sum(i.op == "sd" for i in ops), 4)
+        self.assertTrue(link([paired, paired]))
         with self.assertRaises(ValueError):
             narrow_ab(2049)
 

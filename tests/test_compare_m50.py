@@ -8,6 +8,24 @@ from conversion.compare_m50 import PROMPTS, measure
 
 
 class Compare(unittest.TestCase):
+    def test_timeout_keeps_partial_count(self):
+        from unittest.mock import Mock
+        from conversion.compare_m50 import Stream
+
+        def generate(ids, n):
+            yield 1
+            raise TimeoutError("driver")
+
+        request = Mock(path="/completion", wfile=BytesIO())
+        payload = json.dumps(dict(prompt=PROMPTS[0], n_predict=32)).encode()
+        request.rfile = BytesIO(payload)
+        request.headers = {"Content-Length": str(len(payload))}
+        request.server.generate = generate
+        with self.assertRaisesRegex(RuntimeError, "after 1/32 outputs") as exc:
+            Stream.do_POST(request)
+        self.assertIsInstance(exc.exception.__cause__, TimeoutError)
+        self.assertNotIn(b'"stop": true', request.wfile.getvalue())
+
     def test_incomplete(self):
         for data in [
             [],
