@@ -18,7 +18,9 @@ python3 -m conversion.qwen35 run "$PACKAGE" "$MODEL/tokenizer.json" \
 
 从 M10 的 0.8B 包执行 `python3 -m conversion.qwen35_layout m10-08.xh2 -o m114-08.xh2`，可生成预先重排的 M11.4 包。将 `PACKAGE` 指向新包即可运行。
 
-对于 M10 和 M11.4 的 0.8B 包，在 `run` 或独立服务命令后增加 `--linked` 可试用[一次提交的解码图](../reports/qwen35/m11.md)。该选项包含并行注意力，单卡使用。与官方 GGUF 共卡时请注意报告中的加载顺序限制。
+可用 `python3 -m conversion.qwen35_head m114-08.xh2 -o m124b-08.xh2` 生成可选的[混合精度词表包](../reports/qwen35/m11.md#m1114-混合精度词表)。该包会改变部分词元分数。
+
+对于 M10、M11.4 和 M11.14 的 0.8B 包，在 `run` 或独立服务命令后增加 `--linked` 可试用[一次提交的解码图](../reports/qwen35/m11.md)。该选项包含并行注意力，单卡使用。与官方 GGUF 共卡时请注意报告中的加载顺序限制。
 
 短提示可用 `--history` 自动启用链接解码和[增量历史](../reports/qwen35/m11.md#m118-短上下文增量历史)。此项限制编译容量不超过 256，浮点舍入会变，运行时间随当前位置增长。长请求请使用 `--linked`。
 

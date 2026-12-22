@@ -17,9 +17,15 @@ from .verify_qwen35 import compare
 from .xh2_link import Linked
 
 
-def kernels(device, sizes, start):
+def kernels(device, sizes, start, *, paired=False):
+    from .qwen35_head import paired_join
+
     option = rt.Option(device)
-    blobs = [join(sizes), top(sizes, start), select(1)]
+    blobs = [
+        paired_join() if paired else join(sizes),
+        top(sizes, start, paired=paired),
+        select(1),
+    ]
     base, m, s = [rt.load_bytes(blob, option) for blob in blobs]
     guards = [g for mod in [base, m, s] for g in guarded(mod)]
     s.set_dev_input(
@@ -55,8 +61,8 @@ def kernels(device, sizes, start):
                     x[0, 0, 0] = 1
             if mode in ("nan", "-inf", "inf") and i == 0:
                 x[0, 0, 45] = float(mode)
-            if mode == "last" and i == len(sizes) - 1:
-                x[0, 0, -1] = 1000
+            if mode == "last" and i == len(m.inputs) - 1:
+                x[0, 2 if paired else 0, -1] = 1000
             for mod in [base, m]:
                 mod.set_input(name, x)
         rt.run_group([base], prepared=True)
@@ -94,8 +100,13 @@ def sample(m, ids, n, greedy):
 
 def run(path, device, refs, history):
     checks = [kernels(device, (2048,) * 8, 0), kernels(device, (2048, 512), 245760)]
+    from .qwen35_head import paired_join
+
+    programs = parallel_attention(load(path))
+    if any(s.data == paired_join() for s in programs[0].steps):
+        checks.append(kernels(device, (2048,) * 8, 131072, paired=True))
     m = TextModel(
-        parallel_attention(load(path)),
+        programs,
         device,
         chunk_size=4,
         linked=True,

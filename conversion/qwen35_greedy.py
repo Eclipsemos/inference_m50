@@ -4,6 +4,7 @@ from functools import lru_cache
 from inference import xh2_runtime as rt
 from .xh2_link import Linked
 from .qwen35_wide import join
+from .qwen35_head import paired_join, reduce2, stripe, SIZES
 from .qwen35_te import concatenate
 from .graph import _layout
 from .qwen35_wide import reduce4
@@ -18,7 +19,7 @@ def _branch_if(c, a, b, off, kind="bge"):
 
 
 @lru_cache(None, typed=True)
-def top(sizes, start):
+def top(sizes, start, *, paired=False):
     """Keep one ordered FP32 key and absolute token ID per hart."""
     if (
         type(start) is not int
@@ -28,11 +29,14 @@ def top(sizes, start):
         or start + sum(sizes) > 248320
     ):
         raise ValueError("Invalid vocabulary shard")
+    if paired and sizes != SIZES:
+        raise ValueError("Expected a full paired shard")
+    ports = sizes[::2] if paired else sizes
     c = Kernel(
-        [_rows(f"y{i}", n, 0, 1) for i, n in enumerate(sizes)],
+        [_rows(f"y{i}", n, 0, 1) for i, n in enumerate(ports)],
         [tensor("best", (32, 2), "int32")],
     )
-    out = 10 + len(sizes)
+    out = 10 + len(ports)
     partition(c, out, 8)
     c.const(6, 1 / 64)
     c.li(22, 2 * N)
@@ -43,13 +47,20 @@ def top(sizes, start):
     c.li(9, 2139095040)
     c.add(21, 0, 30)
     for i, n in enumerate(sizes):
-        partition(c, 10 + i, n // 32 * 2)
+        if paired:
+            ptr = stripe(c, i)
+        else:
+            ptr = 10 + i
+            partition(c, ptr, n // 32 * 2)
         # partition left the FP16 byte offset in x29.
         c.i("srli", 19, 29, 1)
         c.li(7, start)
         c.r("add", 19, 19, 7)
         with c.loop(6, n // 128):
-            reduce4(c, 10 + i)
+            if paired:
+                reduce2(c, ptr)
+            else:
+                reduce4(c, ptr)
             for j in range(4):
                 c.word(112 << 25 | (11 + 4 * j) << 15 | (23 + j) << 7 | 83, "fp_raw")
             for j in range(4):
@@ -100,7 +111,9 @@ def shards(steps):
     for i, s in enumerate(steps):
         if s.outputs[0].startswith("logits.y"):
             sizes = tuple(info.shape[-1] for _, info in _layout(s.data)[0])
-            if s.data != join(sizes):
+            if s.data == paired_join():
+                sizes = SIZES
+            elif s.data != join(sizes):
                 raise ValueError("Expected wide projection joins")
             leaves[s.outputs[0]] = (i, s, sizes)
         if s.outputs[0].startswith("logits.join") or s.outputs == ("logits",):
@@ -137,7 +150,7 @@ class Greedy:
         buf = self.last.get_dev_input("best").buffer()
         start = 0
         for j, (i, s, sizes) in enumerate(parts):
-            blobs[i] = top(sizes, start)
+            blobs[i] = top(sizes, start, paired=s.data == paired_join())
             mod = rt.load_bytes(blobs[i], session.option)
             for arg in mod.inputs:
                 mod.set_dev_input(arg, modules[i].get_dev_input(arg))
