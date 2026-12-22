@@ -169,6 +169,43 @@ def _compute(half, j, rows=None):
     )
 
 
+def _load_halves(core, tile, slab, groups):
+    """Load only complete 256-column blocks, retaining the original half pitch."""
+    span = (groups // 2) * 65536
+    for half in range(2):
+        addr = 0xC0000000 + (half << 28)
+        yield (
+            4,
+            (span - 1) << 36,
+            addr,
+            0x4000000003000000 + (span // 16 - 1),
+            Address(1, ((slab * 4 + tile) << 13) + (half << 12)),
+            (tile << 52) + 0x3F0000100 + (1 << (16 + 2 * tile + core)),
+            (addr << 24) + 0x562 + half,
+        )
+        if not half:
+            yield (60, 0x162)
+
+
+def _paired_groups(core, tile, half, groups, rows):
+    """Use independent even/odd destinations before waiting for distribution."""
+    for j in range(0, groups, 2):
+        even, odd = [
+            list(_burst(_prepare(core, tile, half, j // 2, p, formatted=True)))
+            for p in (0, 1)
+        ]
+        yield from even[:-12]
+        if j:
+            # The previous odd computation must finish before its slot is reused.
+            yield (60, 7)
+        yield from odd[:-12]
+        yield from even[-12:]
+        yield _compute(half, j, rows)
+        yield from odd[-12:]
+        yield (60, 7)
+        yield _compute(half, j + 1, rows)
+
+
 def _active(
     core,
     tile,
@@ -181,18 +218,27 @@ def _active(
     formatted=False,
     burst=False,
     split_cores=False,
+    staged=False,
 ):
     route = (core << 25) + (tile << 23)
     signal = 0x8000000 + route
     if core:
         yield (64, signal + 9)
     base_core = 0 if direct_cols is not None and direct_cols <= 1024 else core
+    groups = 8
+    if direct_cols is not None:
+        width = min(1024, direct_cols - 1024 * base_core)
+        groups = 2 * ((width + 255) // 256)
     for index in (0, 1):
         if index and prepacked:
             # With one physical B slab the other core mirrors core 0 into
             # unused columns. Every tile participates in the same barriers.
             direct = direct_cols is not None
             yield from _sync(core, tile)
+            if staged:
+                yield from _load_halves(core, tile, base_core, groups)
+                yield from _sync(core, tile)
+                continue
             yield (
                 4,
                 0x7FFFF000000000,
@@ -275,17 +321,21 @@ def _active(
             yield (64, 0x8000000 + (core << 25) + (other << 23) + 0xD9 + tile)
             yield (60, 0xD9 + (tile + step) % 4)
     yield (64, signal + 11 + core)
-    groups = 8
-    if direct_cols is not None:
-        width = min(1024, direct_cols - 1024 * base_core)
-        groups = 2 * ((width + 255) // 256)
     for half in range(2):
-        for j in range(groups):
-            transfers = _prepare(core, tile, half, j // 2, j % 2, formatted=formatted)
-            yield from (_burst(transfers) if burst else transfers)
-            if j:
-                yield (60, 7)
-            yield _compute(half, j, rows)
+        if staged:
+            if half:
+                yield (60, 0x163)
+                yield from _sync(core, tile)
+            yield from _paired_groups(core, tile, half, groups, rows)
+        else:
+            for j in range(groups):
+                transfers = _prepare(
+                    core, tile, half, j // 2, j % 2, formatted=formatted
+                )
+                yield from (_burst(transfers) if burst else transfers)
+                if j:
+                    yield (60, 7)
+                yield _compute(half, j, rows)
         if not half:
             yield (60, 7)
     yield (64, signal + 9)
@@ -327,6 +377,7 @@ def program(
     formatted=False,
     burst=False,
     split_cores=False,
+    staged=False,
 ):
     """Emit packets, SYSTEM immediates and shared slab calls in hart order."""
     if type(hart) is not int or not 0 <= hart < 32:
@@ -337,6 +388,12 @@ def program(
         n != N or type(rows) is not int or rows not in (1, 4, 8, 16, 32, 64)
     ):
         raise ValueError("Unsupported small-row tensor schedule")
+    if staged and (
+        not burst
+        or rows not in (4, 16)
+        or direct_cols not in (32, 512, 1024, 1536, 2048)
+    ):
+        raise ValueError("Expected a supported staged Qwen product")
     if split_cores and (not burst or direct_cols not in (512, 1024)):
         raise ValueError("Split cores require a narrow preformatted product")
     if burst and not formatted:
@@ -378,6 +435,7 @@ def program(
             formatted=formatted,
             burst=burst,
             split_cores=split_cores,
+            staged=staged,
         )
     yield (0xF00,)
     yield (0xFF0,)

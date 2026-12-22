@@ -83,6 +83,65 @@ class OperandTests(unittest.TestCase):
 
                     self.assertLess(loads(after), loads(before) // 2)
 
+    def test_staged_transfers(self):
+        from conversion.xh2_link import link
+
+        for n in (32, 512, 1024, 1536, 2048):
+            for rows in (4, 16):
+                opts = dict(
+                    rows=rows,
+                    local_rows=True,
+                    trim_rows=True,
+                    prepacked=True,
+                    direct_cols=n,
+                    formatted=True,
+                    burst=True,
+                )
+                for h in range(0, 32, 4):
+                    core, tile = h // 16, h // 4 % 4
+                    slab = core if n > 1024 else 0
+                    span = ((min(n - 1024 * slab, 1024) + 255) // 256) * 65536
+                    old = list(cg.program(h, **opts))
+                    new = list(cg.program(h, **opts, staged=True))
+                    loads = [c for c in new if c[0] == 4 and c[4].index == 1]
+                    self.assertEqual(len(loads), 2)
+                    for half, cmd in enumerate(loads):
+                        self.assertEqual((cmd[1] >> 36) + 1, span)
+                        self.assertEqual((cmd[3] & 65535) + 1, span // 16)
+                        self.assertEqual(
+                            cmd[4].addend * 64,
+                            (4 * slab + tile) * 524288 + half * 262144,
+                        )
+                        self.assertEqual(cmd[2], 0xC0000000 + (half << 28))
+                        wait = (60, 0x162 + half)
+                        self.assertEqual(new.count(wait), 1)
+                        self.assertLess(new.index(cmd), new.index(wait))
+                        sends = [
+                            c
+                            for c in new
+                            if c[0] == 44 and cmd[2] <= c[2] < cmd[2] + (1 << 28)
+                        ]
+                        self.assertTrue(sends)
+                        for c in sends:
+                            size = 2048 if c[1] == 0x400000004201F003 else 6144
+                            self.assertLessEqual(((c[2] - cmd[2]) >> 10) + size, span)
+                            self.assertLess(new.index(wait), new.index(c))
+                    self.assertEqual(
+                        [c for c in old if c[0] == 8], [c for c in new if c[0] == 8]
+                    )
+                    self.assertCountEqual(
+                        [c for c in old if c[0] == 44], [c for c in new if c[0] == 44]
+                    )
+                data = product(n, rows // 4, resident=True, strided=True, burst=True)
+                self.assertNotEqual(link([data]), link([data], staged=True))
+        with self.assertRaises(ValueError):
+            list(cg.program(0, staged=True))
+        for data in (
+            product(512),
+            product(257, resident=True, strided=True, burst=True),
+        ):
+            self.assertEqual(link([data]), link([data], staged=True))
+
     def test_distribution_batches(self):
         from inference.xh2_te import _prepare, _burst
 

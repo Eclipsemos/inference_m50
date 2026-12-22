@@ -13,7 +13,7 @@ from .verify_te import guarded, check_guards
 from .xh2_link import Linked
 
 
-def measure(device, n, chunk, dual):
+def measure(device, n, chunk, dual, *, staged=False):
     rng = np.random.default_rng(n + chunk)
     d = product(n, chunk, resident=True, strided=True, burst=True)
     mods = []
@@ -27,9 +27,16 @@ def measure(device, n, chunk, dual):
         mods.append(m)
     # All four destinations must be written. The last job stays inline.
     batch = mods * 4 + mods[: 1 + int(dual)]
-    plans = [Linked([d] * len(batch), batch, dual=dual, reuse=b) for b in (False, True)]
+    plans = [
+        Linked(
+            [d] * len(batch), batch, dual=dual, reuse=staged or b, staged=staged and b
+        )
+        for b in (False, True)
+    ]
     sizes = [p.launch.code.size for p in plans]
-    if sizes[1] >= sizes[0] or any(p.pairs != 9 * int(dual) for p in plans):
+    if (not staged and sizes[1] >= sizes[0]) or any(
+        p.pairs != 9 * int(dual) for p in plans
+    ):
         raise ValueError("Unexpected TE sharing")
     times = [[], []]
     for r in range(16):
@@ -63,13 +70,18 @@ if __name__ == "__main__":
     p = ArgumentParser(description=__doc__)
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
+    p.add_argument(
+        "--staged",
+        action="store_true",
+        help="Compare staged weight loads with reuse on both sides",
+    )
     args = p.parse_args()
     before = rt.free_bytes(args.device)
     tests = []
-    for n in (2048, 1536, 1024, 512):
+    for n in (2048, 1536, 1024, 512, 32) if args.staged else (2048, 1536, 1024, 512):
         for chunk in (1, 4):
-            for dual in (False, True) if n <= 1024 else (False,):
-                row = measure(args.device, n, chunk, dual)
+            for dual in (False, True) if n in (512, 1024) else (False,):
+                row = measure(args.device, n, chunk, dual, staged=args.staged)
                 tests.append(row)
                 print(row, flush=True)
     after = rt.free_bytes(args.device)
@@ -83,6 +95,7 @@ if __name__ == "__main__":
                     free_before=before,
                     free_after=after,
                     tests=tests,
+                    staged=args.staged,
                 )
             ),
             file=f,

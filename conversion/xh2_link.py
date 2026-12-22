@@ -128,7 +128,7 @@ def _independent(left, right):
     return separate(a[-1], b) and separate(b[-1], a[:-1])
 
 
-def _split_code(data):
+def _split_code(data, *, split=True, staged=False):
     from .qwen35_layout import product
     from .graph import _layout
     from inference.xh2_te_codegen import assemble
@@ -137,12 +137,18 @@ def _split_code(data):
     if len(outputs) != 1 or outputs[0][0] != "y":
         return None
     shape = outputs[0][1].shape
-    if shape not in ((1, 4, 512), (1, 4, 1024), (1, 16, 512), (1, 16, 1024)):
+    widths = (512, 1024) if split else (32, 512, 1024, 1536, 2048)
+    if (
+        len(shape) != 3
+        or shape[0] != 1
+        or shape[1] not in (4, 16)
+        or shape[2] not in widths
+    ):
         return None
     _, rows, n = shape
     if data != product(n, rows // 4, resident=True, strided=True, burst=True):
         return None
-    # This body is only valid inside the linker with one IO table per core.
+    # Split variants require the linker's per-core IO table selection.
     image = assemble(
         2048,
         rows=rows,
@@ -154,12 +160,13 @@ def _split_code(data):
         resident=True,
         strided=True,
         burst=True,
-        split_cores=True,
+        split_cores=split,
+        staged=staged,
     )[0]
     return np.frombuffer(image, "<u4")
 
 
-def find_pairs(blobs, modules):
+def find_pairs(blobs, modules, *, staged=False):
     candidates = {}
     pairs = {}
     for i in range(len(blobs) - 1):
@@ -167,7 +174,7 @@ def find_pairs(blobs, modules):
         if i - 1 in pairs or data != blobs[i + 1] or not modules[i].generated_te:
             continue
         if data not in candidates:
-            candidates[data] = _split_code(data)
+            candidates[data] = _split_code(data, staged=staged)
         if candidates[data] is not None and _independent(modules[i], modules[i + 1]):
             pairs[i] = candidates[data]
     return pairs
@@ -193,7 +200,7 @@ def _routine(body):
     return words[3:].tobytes() + bytes(-len(body) % 8)
 
 
-def link(blobs, *, pairs=None, reuse=False):
+def link(blobs, *, pairs=None, reuse=False, staged=False):
     """Insert one extra table lookup after each IO load. Preserve 8-byte alignment."""
     if not 1 <= len(blobs) <= 4096:
         raise ValueError("Invalid linked sequence length")
@@ -226,8 +233,13 @@ def link(blobs, *, pairs=None, reuse=False):
         shared = reuse and more and data in allowed and counts[data, dual] > 1
         key = data, more and not shared, dual
         if key not in cache:
+            image = pairs.get(i)
+            if staged and not dual:
+                image = _split_code(data, split=False, staged=True)
             cache[key] = (
-                _terminate(pairs[i], key[1]) if dual else _relocate(data, key[1])
+                _terminate(image, key[1])
+                if image is not None
+                else _relocate(data, key[1])
             )
         body = cache[key]
         select = b""
@@ -277,7 +289,7 @@ def link(blobs, *, pairs=None, reuse=False):
 class Linked:
     """Synchronous launch for a fixed graph. Reject stale addresses before execution."""
 
-    def __init__(self, blobs, modules, *, dual=False, reuse=False):
+    def __init__(self, blobs, modules, *, dual=False, reuse=False, staged=False):
         if not modules or len(blobs) != len(modules):
             raise ValueError("Mismatched linked modules")
         first = modules[0]
@@ -293,9 +305,11 @@ class Linked:
             mod.sync()
             mod._prepare()
             self.bindings.append((mod, mod.io))
-        pairs = find_pairs(blobs, modules) if dual else {}
+        pairs = find_pairs(blobs, modules, staged=staged) if dual else {}
         self.pairs = len(pairs)
-        code = rt._upload(self.device, link(blobs, pairs=pairs, reuse=reuse))
+        code = rt._upload(
+            self.device, link(blobs, pairs=pairs, reuse=reuse, staged=staged)
+        )
         self.io = rt._table(self.device, [io for mod, io in self.bindings])
         packet = rt.parameters(
             first.sched.ipu,

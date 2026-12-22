@@ -300,6 +300,7 @@ def assemble(
     strided=False,
     burst=False,
     split_cores=False,
+    staged=False,
 ):
     """Include function offsets so the ELF inspector can resolve calls."""
     if strided and not resident:
@@ -319,6 +320,7 @@ def assemble(
                 formatted=formatted,
                 burst=burst,
                 split_cores=split_cores,
+                staged=staged,
             )
         )
         for h in range(32)

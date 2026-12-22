@@ -428,6 +428,7 @@ class TextModel:
         fused_update=True,
         reuse_code=True,
         paired_conv=False,
+        staged=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -506,6 +507,7 @@ class TextModel:
             programs = project_controls(programs)
         self.dual = dual
         self.reuse_code = reuse_code
+        self.staged = staged
         self.greedy = None
         self.linked = linked
         self.link_prefill = linked if link_prefill is None else link_prefill
@@ -541,6 +543,7 @@ class TextModel:
                 linked=self.link_prefill,
                 dual=self.dual,
                 reuse=self.reuse_code,
+                staged=self.staged,
             )
 
         pipe = self.session.pipelines[0]
@@ -552,6 +555,7 @@ class TextModel:
                 pipe.modules,
                 dual=self.dual,
                 reuse=self.reuse_code,
+                staged=self.staged,
             )
         if self.link_prefill and self.tail not in pipe.prefixes:
             from .xh2_link import Linked
@@ -561,6 +565,7 @@ class TextModel:
                 pipe.modules[: -self.tail],
                 dual=self.dual,
                 reuse=self.reuse_code,
+                staged=self.staged,
             )
 
     @staticmethod
@@ -614,7 +619,9 @@ class TextModel:
             from .qwen35_greedy import Greedy
 
             self.bind(chunks=False)
-            self.greedy = Greedy(self.session, dual=self.dual, reuse=self.reuse_code)
+            self.greedy = Greedy(
+                self.session, dual=self.dual, reuse=self.reuse_code, staged=self.staged
+            )
 
     def next_token(self, token):
         if (

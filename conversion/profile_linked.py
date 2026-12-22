@@ -63,6 +63,7 @@ def run(path, device):
         dual=False,
         fused_update=False,
         paired_conv=False,
+        staged=False,
         reuse_code=False,
     )
     m.bind()

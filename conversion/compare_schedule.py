@@ -73,6 +73,7 @@ def run(
     reuse_code=False,
     cache_checks=False,
     paired_conv=False,
+    staged=False,
 ):
     if (shared_dots or history_columns or fused_update) and not history:
         raise ValueError("Shared dots require --history")
@@ -89,6 +90,7 @@ def run(
         reuse_code,
         cache_checks,
         paired_conv,
+        staged,
     )
     if sum(comparisons) > 1:
         raise ValueError("Compare one change at a time")
@@ -112,7 +114,7 @@ def run(
         )
         p = programs[0]
         # Reproduce earlier comparisons without silently enabling later changes.
-        checked = cache_checks or paired_conv
+        checked = cache_checks or paired_conv or staged
         current = dual or fused_update or reuse_code or checked
         latest_history = history and (wide_swiglu or wide_norm or current)
         variants = dict(
@@ -127,6 +129,7 @@ def run(
             fused_update=checked or reuse_code or (fused_update and bool(models)),
             reuse_code=checked or (reuse_code and bool(models)),
             paired_conv=paired_conv and bool(models),
+            staged=staged and bool(models),
         )
         model = TextModel(
             programs,
@@ -155,12 +158,15 @@ def run(
                 model.chunk.linked if model.chunk else None,
             ]:
                 if graph is not None:
-                    graph.cache_checks = paired_conv or (cache_checks and bool(models))
+                    graph.cache_checks = (
+                        staged or paired_conv or (cache_checks and bool(models))
+                    )
         executed = model.session.variants[0]
         if shared_scores and model.shared_scores != bool(models):
             raise ValueError("Expected a change in attention schedule")
         if (
             paired_run
+            and not staged
             and not shared_scores
             and not cache_checks
             and not reuse_code
@@ -174,6 +180,13 @@ def run(
             )
         ):
             raise ValueError("No scheduled kernels changed")
+        if (
+            staged
+            and models
+            and pipe.linked.launch.code.size
+            == models[0].session.pipelines[0].linked.launch.code.size
+        ):
+            raise ValueError("Staged projection did not change linked code size")
         if dual and bool(model.session.pipelines[0].linked.pairs) != bool(models):
             raise ValueError("Expected paired tensor products only in candidate")
         prepared = bool(models) or not cold_baseline
@@ -189,7 +202,9 @@ def run(
                 name=path.name if path else "scheduled-in-memory",
                 groups=1 if model.linked else len(groups),
                 linked=model.linked,
-                cache_checks=paired_conv or (cache_checks and len(models) > 1),
+                cache_checks=staged
+                or paired_conv
+                or (cache_checks and len(models) > 1),
                 paired=model.paired,
                 wide=model.wide,
                 pinned_operands=model.resident,
@@ -348,6 +363,11 @@ if __name__ == "__main__":
     p.add_argument("--split-rms", action="store_true")
     p.add_argument("--strided", action="store_true")
     p.add_argument("--linked", action="store_true")
+    p.add_argument(
+        "--staged",
+        action="store_true",
+        help="Compare staged projection weight transfers",
+    )
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
         "--cold-baseline",
@@ -387,6 +407,7 @@ if __name__ == "__main__":
         reuse_code=args.reuse_code,
         cache_checks=args.cache_checks,
         paired_conv=args.paired_conv,
+        staged=args.staged,
         split_rms=args.split_rms,
     )
     after = rt.free_bytes(args.device)
