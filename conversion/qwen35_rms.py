@@ -35,6 +35,22 @@ def scale():
     )
     for ptr in (10, 11, 13):
         partition(c, ptr, n // 8)
+    _inverse(c)
+    with c.loop(7, n // 128):
+        _pairs(c, 10, 8, 15)
+        _pairs(c, 11, 12, 17)
+        for i in range(4):
+            c.fp("mul", 8 + i, 8 + i, 1)
+        for i in range(4):
+            c.fp("mul", 8 + i, 8 + i, 12 + i)
+        out4(c, 13, [8, 9, 10, 11])
+        c.add(10, 16)
+        c.add(11, 16)
+    return parallel(c, "qwen35_scale")
+
+
+def _inverse(c):
+    n = WIDTH
     c.const(4, 1 / n)
     c.const(5, 1e-6)
     c.const(6, 1)
@@ -53,17 +69,108 @@ def scale():
     c.fp("add", 1, 1, 5)
     c.fp("sqrt", 1, 1)
     c.fp("div", 1, 6, 1)
-    with c.loop(7, n // 128):
+
+
+@lru_cache(None, typed=True)
+def scale_pack(*, row=0, chunk=1):
+    """Normalize one 32-value stripe per hart. Share peak with its sibling."""
+    from inference.xh2_te_codegen import WORKSPACE_OFFSET, _issue
+    from inference.xh2_te import _barrier
+    from .qwen35_te import N, _rows, _offset, _split_scale, _stripes
+
+    c = Kernel(
+        [tensor("x", (1, WIDTH)), tensor("weight", (WIDTH,)), tensor("sums", (32,))],
+        [_rows("te_padded", N, row, chunk)],
+    )
+    c.i("ld", 19, 5, WORKSPACE_OFFSET)
+    # Each hart writes 128 bytes and one peak. Adjacent harts in a pair
+    # share a tile, so the peak exchange needs only a tile barrier.
+    for ptr in (10, 11, 19):
+        partition(c, ptr, 128)
+    c.i("ld", 20, 5, WORKSPACE_OFFSET)
+    c.li(6, 4096)
+    c.r("add", 20, 20, 6)
+    partition(c, 20, 4)
+    _inverse(c)
+    c.const(0, 0)
+    c.const(16, 2**-16)
+    for j in range(1, 4):
+        c.fp("max", 16 + j, 16, 16)
+    with c.loop(7, 8):
         _pairs(c, 10, 8, 15)
         _pairs(c, 11, 12, 17)
         for i in range(4):
             c.fp("mul", 8 + i, 8 + i, 1)
         for i in range(4):
             c.fp("mul", 8 + i, 8 + i, 12 + i)
-        out4(c, 13, [8, 9, 10, 11])
+        for i in range(4):
+            c.fp("max", 16 + i, 16 + i, 8 + i)
+            c.fp("sub", 12 + i, 0, 8 + i)
+        for i in range(4):
+            c.fp("max", 16 + i, 16 + i, 12 + i)
+        out4(c, 19, [8, 9, 10, 11])
         c.add(10, 16)
         c.add(11, 16)
-    return parallel(c, "qwen35_scale")
+    c.fp("max", 16, 16, 17)
+    c.fp("max", 18, 18, 19)
+    c.fp("max", 16, 16, 18)
+    c.store(16, 20)
+    c.add(10, -128, 19)
+    c.add(11, 0, 13)
+    _offset(c, 11, row)
+    partition(c, 11, 64)
+    for j in (2, 5, 7):
+        c.li(6, j * WIDTH * 2)
+        c.r("add", 11 + j, 11, 6)
+    c.i("andi", 28, 28, 1)
+    c.li(6, 8)
+    c.r("mul", 28, 28, 6)
+    c.r("sub", 20, 20, 28)
+    c.words.extend(_issue(_barrier(), {}))
+    c.load(1, 20, 4)
+    c.fp("max", 1, 1, 16)
+    _split_scale(c, True)
+    c.const(9, 1)
+    _stripes(c)
+    return parallel(c, "qwen35_te_pack", workspace=4096 + 128)
+
+
+def fuse_packing(programs):
+    """Replace a private scale output and the immediately following wide pack."""
+    from collections import Counter
+    from .qwen35_te import pack
+
+    p = programs[0]
+    uses = Counter(name for step in p.steps for name in step.inputs)
+    target = pack(WIDTH, 0, chunk=1, sparse_write=True, wide=True)
+    steps = []
+    for s in p.steps:
+        if (
+            steps
+            and s.data == target
+            and steps[-1].data == scale()
+            and len(s.inputs) == 1
+            and s.inputs == steps[-1].outputs
+            and uses[s.inputs[0]] == 1
+            and s.inputs[0] not in p.outputs
+        ):
+            steps[-1] = Step(scale_pack(), steps[-1].inputs, s.outputs)
+        else:
+            steps.append(s)
+    if len(steps) == len(p.steps):
+        return programs
+    layout = plan(
+        steps,
+        p.constants,
+        p.outputs,
+        separate_tiles=p.plan.get("separate_tiles", False),
+    )
+    if any(
+        layout[k] != p.plan[k]
+        for k in ("cache", "feeds", "cache_bytes", "constant_bytes")
+    ):
+        raise ValueError("Scale packing changed state or inputs")
+    return {0: replace(p, steps=steps, plan=layout)}
 
 
 def fuse_residuals(programs):

@@ -439,6 +439,7 @@ class TextModel:
         grouped_packs=True,
         stream_projections=True,
         stream_mlp=True,
+        packed_norm=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -543,6 +544,10 @@ class TextModel:
             from .qwen35_wide import group_down_packs
 
             programs = group_down_packs(programs)
+        if packed_norm and split_rms and self.wide and wide_pack:
+            from .qwen35_rms import fuse_packing
+
+            programs = fuse_packing(programs)
         self.dual = dual
         self.reuse_code = reuse_code
         self.staged = staged

@@ -210,19 +210,7 @@ def _pack_tile(c, width, start, row, sparse_write, chunk, wide):
     c.li(6, 2 * GROUP)
     c.r("mul", 28, 28, 6)
     c.r("add", 10, 10, 28)
-    # Round peak / 63 up to a power of two in FP32.
-    c.const(2, 1 / 63)
-    c.fp("mul", 1, 1, 2)
-    c.word(112 << 25 | 1 << 15 | 7 << 7 | 83, "fp_raw")
-    c.li(6, (1 << 23) - 1)
-    c.r("add", 7, 7, 6)
-    c.i("srli", 7, 7, 23)
-    c.word(23 << 20 | 7 << 15 | 1 << 12 | 7 << 7 | 19, "slli")
-    c.fp("bits", 1, 7)
-    c.const(5, 64)
-    if sparse_write:
-        c.const(6, 1)
-        c.fp("div", 6, 6, 1)
+    _split_scale(c, sparse_write)
     if wide:
         _stripes(c)
         return
@@ -245,6 +233,22 @@ def _pack_tile(c, width, start, row, sparse_write, chunk, wide):
             _half(c, src, ptr)
             c.add(ptr, 2)
         c.add(10, 4)
+
+
+def _split_scale(c, sparse_write):
+    # Round peak / 63 up to a power of two in FP32.
+    c.const(2, 1 / 63)
+    c.fp("mul", 1, 1, 2)
+    c.word(112 << 25 | 1 << 15 | 7 << 7 | 83, "fp_raw")
+    c.li(6, (1 << 23) - 1)
+    c.r("add", 7, 7, 6)
+    c.i("srli", 7, 7, 23)
+    c.word(23 << 20 | 7 << 15 | 1 << 12 | 7 << 7 | 19, "slli")
+    c.fp("bits", 1, 7)
+    c.const(5, 64)
+    if sparse_write:
+        c.const(6, 1)
+        c.fp("div", 6, 6, 1)
 
 
 def _partial(c, ptr):

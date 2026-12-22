@@ -100,6 +100,7 @@ def run(
             te_controls=compact or batched_history,
             batched_history=batched,
             half_history=half,
+            packed_norm=False,
         )
         m.bind()
         m.bind_greedy()

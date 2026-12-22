@@ -11,6 +11,7 @@ from .qwen35_prepack import product as prepacked_product
 from .qwen35_tiles import product as direct_product
 from .qwen35_swiglu import swiglu
 from .qwen35_controls import controls
+from .qwen35_rms import scale_pack
 from .qwen35_layout import product as formatted_product
 from . import qwen35_wide as wide
 from .qwen35_te import (
@@ -86,6 +87,9 @@ def expand(steps, chunk=CHUNK):
                 raise ValueError("Unexpected compact consumers")
             builder, args = compact_te.reduce, (outs[0][1].shape[-1], len(terms))
             options["residual"] = residual
+        elif outs[0][0] == "te_padded" and s.data == scale_pack():
+            builder, args = scale_pack, ()
+            options["chunk"] = 1
         elif outs[0][0] == "te_padded" and len(outs) > 1:
             builder, args = pack_down, ()
             options["chunk"] = 1

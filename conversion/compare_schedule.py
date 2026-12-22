@@ -82,8 +82,10 @@ def run(
     grouped_packs=False,
     stream_projections=False,
     stream_mlp=False,
+    packed_norm=False,
+    device_greedy=False,
 ):
-    streamed = stream_projections or stream_mlp
+    streamed = stream_projections or stream_mlp or packed_norm
     packed = grouped_packs or streamed
     if (residual_sums or packed) and not split_rms:
         raise ValueError("Fused residuals require --split-rms")
@@ -116,7 +118,10 @@ def run(
         grouped_packs,
         stream_projections,
         stream_mlp,
+        packed_norm,
     )
+    if device_greedy and not packed_norm:
+        raise ValueError("Device selection comparison requires packed normalization")
     if sum(comparisons) > 1:
         raise ValueError("Compare one change at a time")
     paired_run = any(comparisons)
@@ -164,8 +169,12 @@ def run(
             or (grouped_attention and bool(models)),
             residual_sums=packed or (residual_sums and bool(models)),
             grouped_packs=streamed or (grouped_packs and bool(models)),
-            stream_projections=stream_mlp or (stream_projections and bool(models)),
-            stream_mlp=stream_mlp and bool(models),
+            stream_projections=packed_norm
+            or stream_mlp
+            or (stream_projections and bool(models)),
+            stream_mlp=packed_norm or (stream_mlp and bool(models)),
+            half_history=packed_norm,
+            packed_norm=packed_norm and bool(models),
         )
         model = TextModel(
             programs,
@@ -213,6 +222,10 @@ def run(
             and len(executed.steps) != len(models[0].session.variants[0].steps) - 72
         ):
             raise ValueError("Expected 24 groups of four MLP packing steps")
+        if packed_norm and models and len(executed.steps) != specs[0]["steps"] - 48:
+            raise ValueError(
+                f"Expected 48 packed norms, got {specs[0]['steps'] - len(executed.steps)}"
+            )
         if stream_projections and bool(pipe.linked.streams) != bool(models):
             raise ValueError("Expected shared-input projections only in candidate")
         if (
@@ -299,16 +312,26 @@ def run(
         or models[0].capacity != models[1].capacity
     ):
         raise ValueError("Mismatched models")
+    measure = sample
+    keys = ("tokens", "logits", "state")
+    if device_greedy:
+        from functools import partial
+        from .verify_greedy import sample as greedy_sample
+
+        measure = partial(greedy_sample, greedy=True)
+        keys = ("tokens", "state")
     for model in models:
-        sample(model, PROMPTS[0], 2)
+        if device_greedy:
+            model.bind_greedy()
+        measure(model, PROMPTS[0], 2)
     pairs = []
     for r in range(rounds):
         for j, ids in enumerate(PROMPTS):
             first = (r + j) % 2
             values = [None, None]
             for i in (first, 1 - first):
-                values[i] = sample(models[i], ids, n)
-            for key in ("tokens", "logits", "state"):
+                values[i] = measure(models[i], ids, n)
+            for key in keys:
                 if values[0][key] != values[1][key]:
                     raise ValueError(f"Different {key} at round {r}, prompt {j}")
             pairs.append(dict(first=first, original=values[0], scheduled=values[1]))
@@ -318,6 +341,7 @@ def run(
         rounds=rounds,
         n=n,
         specs=specs,
+        device_greedy=device_greedy,
         pairs=pairs,
         reference=[compare(models[1], ref) for ref in refs],
     )
@@ -482,6 +506,16 @@ if __name__ == "__main__":
     )
     p.add_argument("--refs", type=Path, nargs="+", default=[])
     p.add_argument("-o", type=Path, required=True)
+    p.add_argument(
+        "--packed-norm",
+        action="store_true",
+        help="Compare separate and fused RMS scaling and packing with FP16 history",
+    )
+    p.add_argument(
+        "--device-greedy",
+        action="store_true",
+        help="Measure packed normalization with on-device selection and check token IDs and state only",
+    )
     args = p.parse_args()
     before = rt.free_bytes(args.device)
     row = run(
@@ -522,6 +556,8 @@ if __name__ == "__main__":
         grouped_packs=args.grouped_packs,
         stream_projections=args.stream_projections,
         stream_mlp=args.stream_mlp,
+        packed_norm=args.packed_norm,
+        device_greedy=args.device_greedy,
         split_rms=args.split_rms,
     )
     after = rt.free_bytes(args.device)
