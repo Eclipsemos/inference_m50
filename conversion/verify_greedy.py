@@ -98,7 +98,7 @@ def sample(m, ids, n, greedy):
     return dict(ids=ids, tokens=tokens, seconds=times, state=state_digests(m))
 
 
-def run(path, device, refs, history):
+def run(path, device, refs, history, *, split_rms=False):
     checks = [kernels(device, (2048,) * 8, 0), kernels(device, (2048, 512), 245760)]
     from .qwen35_head import paired_join
 
@@ -111,6 +111,7 @@ def run(path, device, refs, history):
         chunk_size=4,
         linked=True,
         history=history,
+        split_rms=split_rms,
     )
     m.bind()
     before = rt.free_bytes(device)
@@ -141,6 +142,7 @@ def run(path, device, refs, history):
     return dict(
         device=device,
         history=history,
+        split_rms=split_rms,
         name=path.name,
         extra_bytes=extra,
         kernels=checks,
@@ -154,12 +156,15 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", type=Path)
     p.add_argument("--device", type=int, default=0)
+    p.add_argument("--split-rms", action="store_true")
     p.add_argument("--history", action="store_true")
     p.add_argument("--refs", type=Path, nargs="+", required=True)
     p.add_argument("-o", type=Path, required=True)
     args = p.parse_args()
     before = rt.free_bytes(args.device)
-    row = run(args.model, args.device, args.refs, args.history)
+    row = run(
+        args.model, args.device, args.refs, args.history, split_rms=args.split_rms
+    )
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Device memory changed")

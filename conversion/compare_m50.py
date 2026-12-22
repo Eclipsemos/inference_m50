@@ -112,14 +112,26 @@ class Stream(BaseHTTPRequestHandler):
 
 @contextmanager
 def project(
-    path, device, independent, *, linked=False, history=False, device_greedy=False
+    path,
+    device,
+    independent,
+    *,
+    linked=False,
+    history=False,
+    device_greedy=False,
+    split_rms=False,
 ):
     if independent:
         programs = parallel_attention(load(path))
         if programs[0].constants[TABLE].shape[1] != 1024:
             raise ValueError("Expected the 0.8B comparison model")
         model = TextModel(
-            programs, device, chunk_size=4, linked=linked, history=history
+            programs,
+            device,
+            chunk_size=4,
+            linked=linked,
+            history=history,
+            split_rms=split_rms,
         )
         model.bind()
         if device_greedy:
@@ -220,8 +232,9 @@ def run(
     history=False,
     device_greedy=False,
     gguf_only=False,
+    split_rms=False,
 ):
-    linked = linked or history or device_greedy
+    linked = linked or history or device_greedy or split_rms
     if rounds < 1 or not 2 <= n <= 64:
         raise ValueError("Invalid trial length")
     before = [rt.free_bytes(d) for d in (0, 1)]
@@ -240,6 +253,7 @@ def run(
                 linked=linked,
                 history=history,
                 device_greedy=device_greedy,
+                split_rms=split_rms,
             )
         ) as url:
             resident = [rt.free_bytes(d) for d in (0, 1)]
@@ -269,7 +283,12 @@ def run(
         device=0,
         compiled_options=None
         if gguf_only
-        else dict(linked=linked, history=history, device_greedy=device_greedy),
+        else dict(
+            linked=linked,
+            history=history,
+            device_greedy=device_greedy,
+            split_rms=split_rms,
+        ),
         free_before=before,
         rounds=rounds,
         n=n,
@@ -289,6 +308,7 @@ if __name__ == "__main__":
         help="Omit for the same-GGUF runtime comparison only",
     )
     p.add_argument("--linked", action="store_true")
+    p.add_argument("--split-rms", action="store_true")
     p.add_argument("--history", action="store_true")
     p.add_argument("--device-greedy", action="store_true")
     p.add_argument("--port", type=int, default=18079)
@@ -306,6 +326,7 @@ if __name__ == "__main__":
         gguf_only=args.compiled is None,
         linked=args.linked,
         history=args.history,
+        split_rms=args.split_rms,
         device_greedy=args.device_greedy,
     )
     with args.o.open("x") as f:

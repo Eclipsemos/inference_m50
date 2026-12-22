@@ -26,6 +26,8 @@ _SINGLE = {
 }
 _PARALLEL = {
     "qwen35_parallel_rms",
+    "qwen35_sum",
+    "qwen35_scale",
     "qwen35_te_pack",
     "m64_te_rows_2048",
     "qwen35_te_reduce_join",

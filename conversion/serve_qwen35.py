@@ -75,10 +75,16 @@ class Worker:
         linked=False,
         history=False,
         device_greedy=False,
+        split_rms=False,
     ):
         self.device = device
         self.model = TextModel(
-            programs, device, chunk_size=4, linked=linked, history=history
+            programs,
+            device,
+            chunk_size=4,
+            linked=linked,
+            history=history,
+            split_rms=split_rms,
         )
         self.model.bind()
         self.device_greedy = device_greedy
@@ -246,6 +252,7 @@ def build(
     linked=False,
     history=False,
     device_greedy=False,
+    split_rms=False,
 ):
     from tokenizers import Tokenizer
 
@@ -258,11 +265,12 @@ def build(
     ):
         raise ValueError("Check Qwen3.5 tokenizer")
     programs = load(model)
-    linked = linked or history or device_greedy
+    linked = linked or history or device_greedy or split_rms
     if parallel or linked:
         programs = parallel_attention(programs)
     workers = [
-        Worker(programs, d, entries, linked, history, device_greedy) for d in devices
+        Worker(programs, d, entries, linked, history, device_greedy, split_rms)
+        for d in devices
     ]
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.model_id = {1024: MODEL, 2048: "qwen3.5-2b-xh2"}[
@@ -283,6 +291,11 @@ if __name__ == "__main__":
     parser.add_argument("--devices", type=int, nargs="+", default=[0])
     parser.add_argument("--port", type=int, default=18068)
     parser.add_argument("--entries", type=int, default=2)
+    parser.add_argument(
+        "--split-rms",
+        action="store_true",
+        help="Reduce hidden RMSNorm in stripes (0.8B only, changes FP32 rounding)",
+    )
     parser.add_argument("--linked", action="store_true")
     parser.add_argument("--device-greedy", action="store_true")
     parser.add_argument(
@@ -302,6 +315,7 @@ if __name__ == "__main__":
         args.linked,
         args.history,
         args.device_greedy,
+        args.split_rms,
     ) as service:
         print(
             f"Serving {service.model_id} on http://127.0.0.1:{service.server_port}",

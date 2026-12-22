@@ -415,9 +415,14 @@ class TextModel:
         history=False,
         link_prefill=None,
         strided=True,
+        split_rms=False,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
+        if split_rms:
+            from .qwen35_rms import upgrade as split_norms
+
+            programs = split_norms(programs)
         keys = [
             info
             for step in programs[0].steps
@@ -653,6 +658,11 @@ if __name__ == "__main__":
     run.add_argument("--split-after", type=int, default=12)
     run.add_argument("--count", type=int, default=4)
     run.add_argument("--group-size", type=int)
+    run.add_argument(
+        "--split-rms",
+        action="store_true",
+        help="Reduce hidden RMSNorm in stripes (0.8B only, changes FP32 rounding)",
+    )
     run.add_argument("--linked", action="store_true")
     run.add_argument("--device-greedy", action="store_true")
     run.add_argument(
@@ -693,7 +703,7 @@ if __name__ == "__main__":
 
         tok = Tokenizer.from_file(str(args.tokenizer))
         programs = load(args.path)
-        args.linked |= args.history or args.device_greedy
+        args.linked |= args.history or args.device_greedy or args.split_rms
         if args.parallel_attention or args.linked:
             programs = parallel_attention(programs)
         if args.second_device is None:
@@ -703,6 +713,7 @@ if __name__ == "__main__":
                 group_size=args.group_size,
                 linked=args.linked,
                 history=args.history,
+                split_rms=args.split_rms,
             )
         else:
             from .qwen35_split import SplitModel
