@@ -49,7 +49,7 @@ python -m inference.hmm example.hmm
 
 ## 当前进展
 
-[M11](docs/reports/qwen35/m11.md) 支持用 `--linked` 把 0.8B 解码图合并为每步一次提交。SatHex 卡 0 的[流式测试](docs/reports/qwen35/m11.md#m1117-激活打包合并读写)中，每次输出 32 个 token，后摩服务 **53.30 token/s**，项目运行时加载同一后摩 GGUF 为 **61.87 token/s**，192 个输出 ID 一致。M11.14 混合精度自研包启用 `--history --device-greedy --split-rms`，同轮为 **8.85 token/s**，此前有过间歇性超时。权重格式、图和生成结果有差异。实测条件及加载顺序限制见报告。
+[M11](docs/reports/qwen35/m11.md) 支持用 `--linked` 把 0.8B 解码图合并为每步一次提交。SatHex 卡 0 的[流式测试](docs/reports/qwen35/m11.md#m1118-共享注意力分数)中，每次输出 32 个 token，后摩服务 **52.75 token/s**，项目运行时加载同一后摩 GGUF 为 **62.91 token/s**，192 个输出 ID 一致。M11.14 混合精度自研包启用 `--history --device-greedy --split-rms`，同轮为 **9.92 token/s**，此前有过间歇性超时。权重格式、图和生成结果有差异。实测条件及加载顺序限制见报告。
 
 M10 缩小矩阵写回范围，按列分块，并融合前馈层的投影归并与激活。与同轮重测的 M9 独立编译包相比，Qwen3.5-0.8B 和 2B 的短文本解码分别提高 **19.4% 和 28.0%**，绑定显存分别减少 **17.6% 和 4.4%**。详见 [M10 实测与复现](docs/reports/qwen35/m10.md) 和 [同一 GGUF 的运行时对照](docs/benchmarks.md#同一份后摩-gguf)。
 

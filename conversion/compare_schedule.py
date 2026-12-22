@@ -62,10 +62,14 @@ def run(
     history=False,
     wide_pack=False,
     split_rms=False,
+    shared_scores=False,
 ):
-    if wide_pack and (paths[1] is None or paths[0].resolve() != paths[1].resolve()):
-        raise ValueError("Packing comparison requires the same package twice")
-    link_prefill = link_prefill or strided or wide_pack
+    if wide_pack and shared_scores:
+        raise ValueError("Compare one change at a time")
+    paired_run = wide_pack or shared_scores
+    if paired_run and (paths[1] is None or paths[0].resolve() != paths[1].resolve()):
+        raise ValueError("Comparison requires the same package twice")
+    link_prefill = link_prefill or strided or paired_run
     if history and not link_prefill:
         raise ValueError("History comparison requires linked prefill")
     layout = layout or wide or pin or linear_wide or link_prefill
@@ -90,14 +94,17 @@ def run(
             wide=link_prefill or linear_wide or pin or (bool(models) and wide),
             resident=link_prefill or linear_wide or (pin and bool(models)),
             linear_wide=link_prefill or (linear_wide and bool(models)),
-            link_prefill=wide_pack or strided or (link_prefill and bool(models)),
-            strided=wide_pack or (strided and bool(models)),
+            link_prefill=paired_run or strided or (link_prefill and bool(models)),
+            strided=paired_run or (strided and bool(models)),
             wide_pack=not wide_pack or bool(models),
+            shared_scores=not shared_scores or bool(models),
             split_rms=split_rms,
             history=history,
         )
         model.bind()
         executed = model.session.variants[0]
+        if shared_scores and model.shared_scores != bool(models):
+            raise ValueError("Expected a change in attention schedule")
         if (
             wide_pack
             and bool(models)
@@ -128,7 +135,8 @@ def run(
                 linear_wide=model.linear_wide,
                 history=model.history,
                 link_prefill=model.link_prefill,
-                strided=wide_pack or (strided and bool(len(models) > 1)),
+                strided=paired_run or (strided and bool(len(models) > 1)),
+                shared_scores=model.shared_scores,
                 wide_pack=model.wide and (not wide_pack or len(models) > 1),
                 split_rms=split_rms,
                 prepared=prepared,
@@ -216,6 +224,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare scalar and four-column packers with strided TE products",
     )
+    p.add_argument(
+        "--shared-scores",
+        action="store_true",
+        help="Compare replicated and shared GQA scores",
+    )
     p.add_argument("--split-rms", action="store_true")
     p.add_argument("--strided", action="store_true")
     p.add_argument("--linked", action="store_true")
@@ -247,6 +260,7 @@ if __name__ == "__main__":
         strided=args.strided,
         history=args.history,
         wide_pack=args.wide_pack,
+        shared_scores=args.shared_scores,
         split_rms=args.split_rms,
     )
     after = rt.free_bytes(args.device)

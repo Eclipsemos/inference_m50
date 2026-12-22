@@ -18,6 +18,42 @@ class GQA(unittest.TestCase):
             with self.assertRaises(ValueError):
                 decode_attention(n)
 
+    def test_shared_scores(self):
+        from conversion.qwen35_scores import scores, values, upgrade
+        from conversion.xh2_link import link
+        from conversion.block import Step
+        from conversion.graph import Program, plan
+
+        for n in (1, 17, 256, 32768):
+            a, b = scores(n), values(n)
+            ins, outs = _layout(decode_attention(n))
+            self.assertEqual(_layout(a)[0], [ins[0], ins[1], ins[3]])
+            self.assertEqual(_layout(a)[1][0][1].shape, (8, n))
+            self.assertEqual(_layout(a)[1][0], _layout(b)[0][0])
+            self.assertEqual(_layout(a)[1][1], outs[1])
+            self.assertEqual(_layout(b)[1], [outs[0], outs[2]])
+            self.assertTrue(link([a, b]))
+        for invalid in (-1, 0, True, 32769):
+            for fn in (scores, values):
+                with self.assertRaises(ValueError):
+                    fn(invalid)
+        steps = [
+            Step(
+                decode_attention(17),
+                ("q", "k", "v", "position"),
+                (f"y{i}", f"k{i}", f"v{i}"),
+            )
+            for i in range(6)
+        ]
+        out = ("y5",)
+        p = Program(steps, {}, out, plan(steps, {}, out), {})
+        new = upgrade({0: p}, 17)[0]
+        self.assertEqual(len(new.steps), 12)
+        for key in ("cache", "cache_bytes", "feeds"):
+            self.assertEqual(new.plan[key], p.plan[key])
+        with self.assertRaises(ValueError):
+            upgrade({0: new}, 17)
+
     def test_board(self):
         root = Path(__file__).resolve().parents[1] / "conversion/baselines"
 

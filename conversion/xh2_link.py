@@ -45,6 +45,8 @@ _PARALLEL = {
     "parallel_gate_split",
     "parallel_rope",
     "qwen35_parallel_gqa",
+    "qwen35_gqa_scores",
+    "qwen35_gqa_values",
     "parallel_sigmoid_mul",
     "qwen35_te_join",
 }
