@@ -17,28 +17,7 @@ def _four(c, gate, up, out, n, interleaved):
     from .qwen35_wide import out4
 
     with c.loop(6, n // 128):
-        for side, ptr in enumerate((gate, up)):
-            c.add(20, 0, ptr)
-            for i in range(4):
-                c.i("ld", 23 + i, 20, 0)
-                if i < 3:
-                    c.r("add", 20, 20, 22)
-            c.add(ptr, 8)
-            for j in range(4):
-                for i in range(4):
-                    f = 8 + i
-                    c.word(122 << 25 | (23 + i) << 15 | f << 7 | 83, "fp_raw")
-                    if j < 3:
-                        c.i("srli", 23 + i, 23 + i, 16)
-                for f in range(8, 12):
-                    c.word(
-                        32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw"
-                    )
-                c.fp("mul", 11, 11, 6)
-                c.fp("add", 11, 11, 10)
-                c.fp("add", 11, 11, 9)
-                c.fp("mul", 11, 11, 6)
-                c.fp("add", 12 + j if side == 0 else 26 + j, 11, 8)
+        _two_inputs(c, gate, up)
         if interleaved:
             activation4(c, "swiglu")
         else:
@@ -106,3 +85,26 @@ def swiglu(width, *, row=0, chunk=1, wide=False, interleaved=False):
         c.li(7, n * 4)
         c.r("add", out, out, 7)
     return parallel(c, "qwen35_te_swiglu")
+
+
+def _two_inputs(c, gate, up):
+    for side, ptr in enumerate((gate, up)):
+        c.add(20, 0, ptr)
+        for i in range(4):
+            c.i("ld", 23 + i, 20, 0)
+            if i < 3:
+                c.r("add", 20, 20, 22)
+        c.add(ptr, 8)
+        for j in range(4):
+            for i in range(4):
+                f = 8 + i
+                c.word(122 << 25 | (23 + i) << 15 | f << 7 | 83, "fp_raw")
+                if j < 3:
+                    c.i("srli", 23 + i, 23 + i, 16)
+            for f in range(8, 12):
+                c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
+            c.fp("mul", 11, 11, 6)
+            c.fp("add", 11, 11, 10)
+            c.fp("add", 11, 11, 9)
+            c.fp("mul", 11, 11, 6)
+            c.fp("add", 12 + j if side == 0 else 26 + j, 11, 8)

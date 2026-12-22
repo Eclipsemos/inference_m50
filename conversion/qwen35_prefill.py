@@ -14,6 +14,7 @@ from .qwen35_controls import controls
 from .qwen35_rms import scale_pack
 from .qwen35_conv import projected_conv
 from .qwen35_gate import gate_pack
+from .qwen35_mlp import mlp_pack
 from .qwen35_layout import product as formatted_product
 from . import qwen35_wide as wide
 from .qwen35_te import (
@@ -97,6 +98,11 @@ def expand(steps, chunk=CHUNK):
             if (s.inputs[0] in products) != projected or s.inputs[1] in products:
                 raise ValueError("Unexpected attention gate inputs")
             builder, args = gate_pack, ("swiglu" if projected else "sigmoid_mul",)
+            options["chunk"] = 1
+        elif outs[0][0] == "te_padded" and s.data == mlp_pack():
+            if not products.issuperset(s.inputs):
+                raise ValueError("Unexpected MLP inputs")
+            builder, args = mlp_pack, ()
             options["chunk"] = 1
         elif outs[0][0] == "te_padded" and len(outs) > 1:
             builder, args = pack_down, ()

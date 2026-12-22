@@ -85,9 +85,10 @@ def run(
     packed_norm=False,
     projected_conv=False,
     packed_gate=False,
+    packed_mlp=False,
     device_greedy=False,
 ):
-    half = packed_norm or projected_conv or packed_gate
+    half = packed_norm or projected_conv or packed_gate or packed_mlp
     streamed = stream_projections or stream_mlp or half
     packed = grouped_packs or streamed
     if (residual_sums or packed) and not split_rms:
@@ -124,6 +125,7 @@ def run(
         packed_norm,
         projected_conv,
         packed_gate,
+        packed_mlp,
     )
     if device_greedy and not half:
         raise ValueError("Device selection comparison requires packed normalization")
@@ -179,9 +181,15 @@ def run(
             or (stream_projections and bool(models)),
             stream_mlp=half or (stream_mlp and bool(models)),
             half_history=half,
-            packed_norm=packed_gate or projected_conv or (packed_norm and bool(models)),
-            projected_conv=packed_gate or (projected_conv and bool(models)),
-            packed_gate=packed_gate and bool(models),
+            packed_norm=packed_mlp
+            or packed_gate
+            or projected_conv
+            or (packed_norm and bool(models)),
+            projected_conv=packed_mlp
+            or packed_gate
+            or (projected_conv and bool(models)),
+            packed_gate=packed_mlp or (packed_gate and bool(models)),
+            packed_mlp=packed_mlp and bool(models),
         )
         model = TextModel(
             programs,
@@ -229,6 +237,8 @@ def run(
             and len(executed.steps) != len(models[0].session.variants[0].steps) - 72
         ):
             raise ValueError("Expected 24 groups of four MLP packing steps")
+        if packed_mlp and models and len(executed.steps) != specs[0]["steps"] - 24:
+            raise ValueError("Expected 24 packed MLP activations")
         if packed_gate and models and len(executed.steps) != specs[0]["steps"] - 66:
             raise ValueError("Expected 18 projected and six sigmoid gates")
         if projected_conv and models and len(executed.steps) != specs[0]["steps"] - 18:
@@ -528,6 +538,11 @@ if __name__ == "__main__":
         help="Measure decoding with on-device selection and check token IDs and state only",
     )
     p.add_argument(
+        "--packed-mlp",
+        action="store_true",
+        help="Compare MLP activation and packing with and without fusion",
+    )
+    p.add_argument(
         "--packed-gate",
         action="store_true",
         help="Compare attention gates with and without fused activation packing",
@@ -580,6 +595,7 @@ if __name__ == "__main__":
         packed_norm=args.packed_norm,
         projected_conv=args.projected_conv,
         packed_gate=args.packed_gate,
+        packed_mlp=args.packed_mlp,
         device_greedy=args.device_greedy,
         split_rms=args.split_rms,
     )

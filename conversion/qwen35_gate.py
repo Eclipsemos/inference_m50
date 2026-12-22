@@ -55,16 +55,7 @@ def gate_pack(op, *, row=0, chunk=1):
         _pairs(c, 11, 26, 14)
         c.add(11, 16)
         activation4(c, op)
-        c.fp("bits", 1, 21)
-        for j in range(4):
-            c.fp("sub", 8 + j, 0, 12 + j)
-        for j in range(4):
-            c.fp("max", 8 + j, 8 + j, 12 + j)
-        c.fp("max", 8, 8, 9)
-        c.fp("max", 10, 10, 11)
-        c.fp("max", 1, 1, 8)
-        c.fp("max", 1, 1, 10)
-        c.word(112 << 25 | 1 << 15 | 21 << 7 | 83, "fp_raw")
+        _peak4(c)
         out4(c, 19, (12, 13, 14, 15))
     c.add(10, -4 * GROUP, 19)
     c.add(11, 0, 12)
@@ -121,3 +112,16 @@ def fuse(programs):
     ):
         raise ValueError("Gate packing changed the graph interface")
     return {0: replace(p, steps=steps, plan=layout)}
+
+
+def _peak4(c):
+    c.fp("bits", 1, 21)
+    for j in range(4):
+        c.fp("sub", 8 + j, 0, 12 + j)
+    for j in range(4):
+        c.fp("max", 8 + j, 8 + j, 12 + j)
+    c.fp("max", 8, 8, 9)
+    c.fp("max", 10, 10, 11)
+    c.fp("max", 1, 1, 8)
+    c.fp("max", 1, 1, 10)
+    c.word(112 << 25 | 1 << 15 | 21 << 7 | 83, "fp_raw")

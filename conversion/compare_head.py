@@ -103,6 +103,7 @@ def run(
             packed_norm=False,
             projected_conv=False,
             packed_gate=False,
+            packed_mlp=False,
         )
         m.bind()
         m.bind_greedy()

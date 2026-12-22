@@ -14,7 +14,7 @@ from .compare_m50 import PROMPTS
 from .qwen35 import TextModel, load, parallel_attention
 
 
-def trace(model, token):
+def _measure(step, position, launches, download_bytes):
     original = driver._io
     counts = Counter()
     elapsed = Counter()
@@ -43,21 +43,19 @@ def trace(model, token):
             )
         return result
 
-    position = model.position
     with patch.object(driver, "_io", timed):
         cpu = process_time_ns()
         start = perf_counter_ns()
-        output = model.next_token(token)
+        output = step()
         wall = perf_counter_ns() - start
         cpu = process_time_ns() - cpu
     if (
         counts["execute"] != 1
-        or counts["launch"]
-        != (len(model.greedy.linked.launches) if model.batched_history else 1)
-        or counts["download_bytes"] != 4
+        or counts["launch"] != launches
+        or counts["download_bytes"] != download_bytes
         or len(nodes) != 1
     ):
-        raise ValueError("Expected one execution group and one token")
+        raise ValueError("Unexpected decode execution or transfer size")
     return dict(
         position=position,
         token=output,
@@ -66,6 +64,62 @@ def trace(model, token):
         node=nodes.pop(),
         counts=counts,
         io_ns=elapsed,
+    )
+
+
+def trace(model, token):
+    launches = len(model.greedy.linked.launches) if model.batched_history else 1
+    return _measure(lambda: model.next_token(token), model.position, launches, 4)
+
+
+def replay_gguf(path, device, source):
+    """Feed the same input IDs and positions as the independent trace."""
+    from inference.engine import QwenEngine
+    from inference.houmo_gguf import HoumoGGUF
+    from inference.sampling import greedy
+    from .qwen35 import VOCAB
+
+    prompt = source["ids"]
+    runs = source["runs"]
+    if source["device"] != device or prompt != PROMPTS[0] or len(runs) != 2:
+        raise ValueError("Expected a matching two-round reference trace")
+    inputs = []
+    for run in runs:
+        rows = run["samples"]
+        if len(rows) != 63 or any(
+            row["position"] != pos or row["node"] != f"/dev/xh2a_ipu{device}"
+            for pos, row in enumerate(rows, len(prompt))
+        ):
+            raise ValueError("Invalid reference positions or device")
+        ids = [run["first"], *(row["token"] for row in rows)]
+        if any(type(i) is not int or not 0 <= i < VOCAB for i in ids):
+            raise ValueError("Invalid reference token")
+        inputs.append(ids)
+    if inputs[0] != inputs[1]:
+        raise ValueError("Non-repeatable reference trace")
+    engine = QwenEngine(HoumoGGUF(path), device, mtp=False)
+    frame = engine.decode_frame
+    if frame is None or engine.context < len(prompt) + 63:
+        raise ValueError("Expected the single-token 0.8B driver decoder")
+
+    def generate():
+        logits, _ = engine._prompt(prompt, False, None)
+        first = greedy(logits)
+        samples = []
+        for pos, token in enumerate(inputs[0][:-1], len(prompt)):
+            row = _measure(lambda: greedy(frame.step(token, pos)), pos, 1, VOCAB * 2)
+            if row["node"] != f"/dev/xh2a_ipu{device}":
+                raise ValueError("Wrong device")
+            samples.append(dict(row, input=token))
+        return dict(first=first, samples=samples)
+
+    a, b = generate(), generate()
+    if a["first"] != b["first"] or [r["token"] for r in a["samples"]] != [
+        r["token"] for r in b["samples"]
+    ]:
+        raise ValueError("Non-repeatable GGUF decode")
+    return dict(
+        model=path.name, ids=prompt, device=device, runs=[a, b], teacher_forcing=True
     )
 
 
@@ -127,13 +181,24 @@ if __name__ == "__main__":
         action="store_true",
         help="Store DeltaNet keys and updates in FP16 (implies batched history, changes results)",
     )
+    p.add_argument(
+        "--replay-trace",
+        type=Path,
+        help="Measure a GGUF with the token history from an independent .xh2 trace",
+    )
     args = p.parse_args()
+    if args.replay_trace and (args.half_history or args.batched_history):
+        p.error("History options only apply to independent packages")
     before = rt.free_bytes(args.device)
-    row = run(
-        args.path,
-        args.device,
-        batched_history=args.batched_history,
-        half_history=args.half_history,
+    row = (
+        replay_gguf(args.path, args.device, json.loads(args.replay_trace.read_text()))
+        if args.replay_trace
+        else run(
+            args.path,
+            args.device,
+            batched_history=args.batched_history,
+            half_history=args.half_history,
+        )
     )
     after = rt.free_bytes(args.device)
     if before != after:
