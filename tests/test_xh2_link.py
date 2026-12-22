@@ -66,6 +66,45 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(np.count_nonzero(w == xl._EXIT), 32)
         self.assertLess(len(image), len(xl.link([d, d])))
 
+    def test_shared_body(self):
+        from conversion.qwen35_layout import product as formatted
+
+        d = formatted(1024, resident=True, strided=True, burst=True)
+        split = xl._split_code(d)
+        for dual in (False, True):
+            pairs = {0: split, 2: split} if dual else {}
+            items = [d] * (5 if dual else 3)
+            st = 56 if dual else 40
+            image = xl.link(items, pairs=pairs, reuse=True)
+            self.assertLess(len(image), len(xl.link(items, pairs=pairs)))
+            words = np.frombuffer(image, "<u4")
+            last = xl.link([d])
+            self.assertEqual(image[2 * st + 28 : 2 * st + len(last)], last[28:])
+            start = 2 * st + len(last) + 4
+            for j in range(2):
+                i = (j + 1) * st // 4 - 3
+                hi, lo = [decode(int(x)) for x in words[i : i + 2]]
+                self.assertEqual(
+                    (hi.op, hi.rd, lo.op, lo.rd, lo.rs1), ("auipc", 2, "jalr", 2, 2)
+                )
+                self.assertEqual(i * 4 + hi.imm + lo.imm, start)
+                self.assertEqual(decode(int(words[i - 2])).imm, j * 8 * (1 + dual))
+            expected = (split if dual else xl._section(d)[1])[3:].copy()
+            expected[expected == xl._EXIT] = 0x10067
+            self.assertEqual(image[start : start + expected.nbytes], expected.tobytes())
+            self.assertEqual(np.count_nonzero(words == xl._EXIT), 32)
+        other = product(512)
+        for items in ([d, d], [other] * 4):
+            self.assertEqual(xl.link(items), xl.link(items, reuse=True))
+
+    def test_call_distances(self):
+        for n in (4, 2044, 2048, 4096, 1048576, 67108868):
+            a, b = [decode(int(x)) for x in np.frombuffer(xl._call(n), "<u4")]
+            self.assertEqual(a.imm + b.imm, n)
+        for n in (-4, 0, 2, 1 << 30):
+            with self.assertRaises(ValueError):
+                xl._call(n)
+
     def test_large_table(self):
         op = lookup(128, 1024)
         stride = len(xl.link([op]))

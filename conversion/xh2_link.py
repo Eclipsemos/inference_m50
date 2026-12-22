@@ -173,21 +173,62 @@ def find_pairs(blobs, modules):
     return pairs
 
 
-def link(blobs, *, pairs=None):
+def _call(distance):
+    """AUIPC/JALR with a private link register, beyond JAL's 1 MiB range."""
+    if distance % 4 or not 0 < distance < 1 << 30:
+        raise ValueError("Invalid shared code distance")
+    hi = (distance + 2048) & ~4095
+    return struct.pack(
+        "<II",
+        hi | 2 << 7 | 0x17,
+        ((distance - hi) & 4095) << 20 | 2 << 15 | 2 << 7 | 0x67,
+    )
+
+
+def _routine(body):
+    # The generated straight-line TE kernels leave x2 unused. Start after
+    # the shared prologue. Preserve the original constant pool alignment.
+    words = np.frombuffer(body, "<u4").copy()
+    words[words == _EXIT] = 2 << 15 | 0x67
+    return words[3:].tobytes() + bytes(-len(body) % 8)
+
+
+def link(blobs, *, pairs=None, reuse=False):
     """Insert one extra table lookup after each IO load. Preserve 8-byte alignment."""
     if not 1 <= len(blobs) <= 4096:
         raise ValueError("Invalid linked sequence length")
     pairs = pairs or {}
     parts = []
     cache = {}
+    routines = {}
+    calls = []
+    pos = 0
+    if reuse:
+        from .qwen35_layout import product
+        from collections import Counter
+
+        # Restrict sharing to the exact code generators with a free x2.
+        allowed = {
+            product(n, chunk, resident=True, strided=True, burst=True)
+            for n in (512, 1024, 1536, 2048)
+            for chunk in (1, 4)
+        }
+        counts = Counter(
+            (data, i in pairs)
+            for i, data in enumerate(blobs)
+            if i - 1 not in pairs and i + 1 + (i in pairs) < len(blobs)
+        )
     for i, data in enumerate(blobs):
         if i - 1 in pairs:
             continue
         dual = i in pairs
         more = i + 1 + dual < len(blobs)
-        key = data, more, dual
+        shared = reuse and more and data in allowed and counts[data, dual] > 1
+        key = data, more and not shared, dual
         if key not in cache:
-            cache[key] = _terminate(pairs[i], more) if dual else _relocate(data, more)
+            cache[key] = (
+                _terminate(pairs[i], key[1]) if dual else _relocate(data, key[1])
+            )
         body = cache[key]
         select = b""
         if dual:
@@ -201,28 +242,42 @@ def link(blobs, *, pairs=None):
             )
         offset = 8 * i
         hi = (offset + 2048) & ~4095
-        parts.extend(
-            [
-                body[:12],
-                select,
-                struct.pack(
-                    "<4I",
-                    _emit(Instruction("lui", 31, imm=hi)),
-                    _emit(Instruction("add", 6, 6, 31)),
-                    _emit(Instruction("ld", 6, 6, None, offset - hi)),
-                    0x13,
-                ),
-                body[12:],
-                bytes(-len(body) % 8),
-            ]
+        header = (
+            body[:12]
+            + select
+            + struct.pack(
+                "<4I",
+                _emit(Instruction("lui", 31, imm=hi)),
+                _emit(Instruction("add", 6, 6, 31)),
+                _emit(Instruction("ld", 6, 6, None, offset - hi)),
+                0x13,
+            )
         )
+        parts.append(header)
+        pos += len(header)
+        if shared:
+            if key not in routines:
+                routines[key] = _routine(body)
+            calls.append((len(parts), pos, key))
+            parts.append(b"")
+            pos += 12
+        else:
+            parts.append(body[12:] + bytes(-len(body) % 8))
+            pos += len(parts[-1])
+    addresses = {}
+    for key, code in routines.items():
+        addresses[key] = pos + 4
+        parts.append(bytes(4) + code)
+        pos += 4 + len(code)
+    for index, pc, key in calls:
+        parts[index] = _call(addresses[key] - pc) + struct.pack("<I", 0x13)
     return b"".join(parts)
 
 
 class Linked:
     """Synchronous launch for a fixed graph. Reject stale addresses before execution."""
 
-    def __init__(self, blobs, modules, *, dual=False):
+    def __init__(self, blobs, modules, *, dual=False, reuse=False):
         if not modules or len(blobs) != len(modules):
             raise ValueError("Mismatched linked modules")
         first = modules[0]
@@ -237,7 +292,7 @@ class Linked:
             self.bindings.append((mod, mod.io))
         pairs = find_pairs(blobs, modules) if dual else {}
         self.pairs = len(pairs)
-        code = rt._upload(self.device, link(blobs, pairs=pairs))
+        code = rt._upload(self.device, link(blobs, pairs=pairs, reuse=reuse))
         self.io = rt._table(self.device, [io for mod, io in self.bindings])
         packet = rt.parameters(
             first.sched.ipu,

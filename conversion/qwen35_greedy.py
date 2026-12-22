@@ -140,7 +140,7 @@ def shards(steps):
 
 
 class Greedy:
-    def __init__(self, session, *, linker=Linked, dual=False):
+    def __init__(self, session, *, linker=Linked, dual=False, reuse=False):
         steps = session.variants[0].steps
         parts = shards(steps)
         modules = session.pipelines[0].modules[:-3]
@@ -161,7 +161,10 @@ class Greedy:
             modules[i] = mod
             start += sum(sizes)
         self.linked = linker(
-            [*blobs, final], [*modules, self.last], **({"dual": True} if dual else {})
+            [*blobs, final],
+            [*modules, self.last],
+            **({"dual": True} if dual else {}),
+            **({"reuse": True} if reuse else {}),
         )
 
     def run(self):

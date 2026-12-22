@@ -70,6 +70,7 @@ def run(
     wide_norm=False,
     dual=False,
     fused_update=False,
+    reuse_code=False,
 ):
     if (shared_dots or history_columns or fused_update) and not history:
         raise ValueError("Shared dots require --history")
@@ -83,6 +84,7 @@ def run(
         wide_norm,
         dual,
         fused_update,
+        reuse_code,
     )
     if sum(comparisons) > 1:
         raise ValueError("Compare one change at a time")
@@ -106,7 +108,7 @@ def run(
         )
         p = programs[0]
         # Reproduce earlier comparisons without silently enabling later changes.
-        current = dual or fused_update
+        current = dual or fused_update or reuse_code
         latest_history = history and (wide_swiglu or wide_norm or current)
         variants = dict(
             shared_dots=latest_history
@@ -116,8 +118,9 @@ def run(
             wide_swiglu=current or wide_norm or (wide_swiglu and bool(models)),
             wide_norm=current or (wide_norm and bool(models)),
             te_controls=current,
-            dual=fused_update or (dual and bool(models)),
-            fused_update=fused_update and bool(models),
+            dual=reuse_code or fused_update or (dual and bool(models)),
+            fused_update=reuse_code or (fused_update and bool(models)),
+            reuse_code=reuse_code and bool(models),
         )
         model = TextModel(
             programs,
@@ -144,6 +147,7 @@ def run(
         if (
             paired_run
             and not shared_scores
+            and not reuse_code
             and not dual
             and bool(models)
             and not any(
@@ -305,6 +309,11 @@ if __name__ == "__main__":
         help="Compare separate and simultaneous narrow products with TE controls",
     )
     p.add_argument(
+        "--reuse-code",
+        action="store_true",
+        help="Share repeated TE code in linked graphs",
+    )
+    p.add_argument(
         "--fused-update",
         action="store_true",
         help="Compare separate and fused rank-one updates with TE controls",
@@ -348,6 +357,7 @@ if __name__ == "__main__":
         wide_norm=args.wide_norm,
         dual=args.dual,
         fused_update=args.fused_update,
+        reuse_code=args.reuse_code,
         split_rms=args.split_rms,
     )
     after = rt.free_bytes(args.device)
