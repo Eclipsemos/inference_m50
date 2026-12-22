@@ -434,6 +434,7 @@ class TextModel:
         wide_history=True,
         interleaved=True,
         grouped_attention=True,
+        residual_sums=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -527,6 +528,10 @@ class TextModel:
             from .qwen35_controls import upgrade as project_controls
 
             programs = project_controls(programs)
+        if residual_sums and split_rms and self.wide:
+            from .qwen35_rms import fuse_residuals
+
+            programs = fuse_residuals(programs)
         self.dual = dual
         self.reuse_code = reuse_code
         self.staged = staged

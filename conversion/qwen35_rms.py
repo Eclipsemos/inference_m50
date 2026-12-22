@@ -66,6 +66,44 @@ def scale():
     return parallel(c, "qwen35_scale")
 
 
+def fuse_residuals(programs):
+    """Keep the residual tensor for the skip path and write its RMS partials too."""
+    from .qwen35_wide import tile
+
+    p = programs[0]
+    steps = []
+    for s in p.steps:
+        if steps and s.data == partial():
+            prev = steps[-1]
+            count = len(prev.inputs) - 1
+            if (
+                prev.outputs == s.inputs
+                and count in (2, 4)
+                and prev.data == tile(WIDTH, count, residual=True)
+            ):
+                steps[-1] = Step(
+                    tile(WIDTH, count, residual=True, sums=True),
+                    prev.inputs,
+                    prev.outputs + s.outputs,
+                )
+                continue
+        steps.append(s)
+    if len(steps) == len(p.steps):
+        return programs
+    layout = plan(
+        steps,
+        p.constants,
+        p.outputs,
+        separate_tiles=p.plan.get("separate_tiles", False),
+    )
+    if any(
+        layout[k] != p.plan[k]
+        for k in ("cache", "feeds", "cache_bytes", "constant_bytes")
+    ):
+        raise ValueError("Fused RMS changed state or inputs")
+    return {0: replace(p, steps=steps, plan=layout)}
+
+
 def upgrade(programs):
     """Keep the final norm intact so prefix-only runs skip the entire head."""
     if set(programs) != {0}:

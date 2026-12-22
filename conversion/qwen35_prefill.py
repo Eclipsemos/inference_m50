@@ -117,6 +117,8 @@ def expand(steps, chunk=CHUNK):
                 builder, args = reduce_tile, (sizes[0], len(sizes))
             if "chunk" in options and all(n % 128 == 0 for n in sizes):
                 candidate = wide.join if builder is reduce_join else wide.tile
+                if candidate is wide.tile and len(outs) == 2 and outs[1][0] == "sums":
+                    options["sums"] = True
                 if s.data == candidate(*args, **options):
                     builder = candidate
         if builder and s.data != builder(*args, **options):

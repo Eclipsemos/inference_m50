@@ -1,7 +1,7 @@
 """Check replay bounds and avoid replaying stateful convolution."""
 
 import unittest
-from conversion.profile_linked import replay, GROUPS
+from conversion.profile_linked import replay, GROUPS, expand_pairs
 
 
 class ReplayTests(unittest.TestCase):
@@ -15,6 +15,23 @@ class ReplayTests(unittest.TestCase):
         self.assertTrue(
             all("qwen35_conv_silu" not in names for names in GROUPS.values())
         )
+
+    def test_segment_pairs(self):
+        items = list("abcdefgh")
+        labels = ["x", "tower", "tower", "tower", "head", "head", "state", "x"]
+        for group, expected, starts in [
+            ("tower", "abcbcbcdddefgh", {1, 3, 5, 10}),
+            ("head", "abcdefefefgh", {1, 4, 6, 8}),
+            ("x", "aaabcdefghhh", {3, 6}),
+        ]:
+            out, pairs = expand_pairs(items, labels, {1, 4}, (group,), 2)
+            self.assertEqual("".join(out), expected)
+            self.assertEqual(pairs, starts)
+        for starts in ({-1}, {7}, {0}, {1, 2}):
+            with self.assertRaises(ValueError):
+                expand_pairs(items, labels, starts, ("tower",), 2)
+        with self.assertRaises(ValueError):
+            expand_pairs(items * 256, labels * 256, set(), ("tower",), 4)
 
     def test_invalid(self):
         for items, labels in (

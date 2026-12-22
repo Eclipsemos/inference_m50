@@ -75,14 +75,22 @@ def join(sizes, *, row=0, chunk=1):
 
 
 @lru_cache(None, typed=True)
-def tile(n, count, *, residual=False, row=0, chunk=1):
+def tile(n, count, *, residual=False, row=0, chunk=1, sums=False):
+    if sums and (not residual or n != 1024 or count not in (2, 4)):
+        raise ValueError("Expected a 1024-column residual projection")
     if not 0 < n <= N or n % 128 or count not in (1, 2, 3, 4, 6):
         raise ValueError("Invalid four-column tile")
     inputs = [_rows(f"y{i}", n, row, chunk) for i in range(count)]
     if residual:
         inputs.append(tensor("residual", (1, n)))
     out = 10 + len(inputs)
-    c = Kernel(inputs, [tensor("out", (1, n))])
+    outputs = [tensor("out", (1, n))]
+    if sums:
+        outputs.append(tensor("sums", (32,)))
+    c = Kernel(inputs, outputs)
+    if sums:
+        partition(c, out + 1, 4)
+        c.const(24, 0)
     for i in range(count):
         _offset(c, 10 + i, row)
         partition(c, 10 + i, n // 32 * 2)
@@ -104,7 +112,16 @@ def tile(n, count, *, residual=False, row=0, chunk=1):
             for j in range(4):
                 c.fp("add", j, 8 + j, j)
             c.add(10 + count, 16)
+        if sums:
+            # The RMS partial reads exactly the same 32-column stripe.
+            # Keep f24 live across reduce4 and add each square in order.
+            for j in range(4):
+                c.fp("mul", 8 + j, j, j)
+            for j in range(4):
+                c.fp("add", 24, 24, 8 + j)
         out4(c, out, (0, 1, 2, 3))
+    if sums:
+        c.store(24, out + 1)
     return parallel(c, "qwen35_te_reduce")
 
 
