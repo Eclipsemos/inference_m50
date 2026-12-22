@@ -99,6 +99,22 @@ def unpack_history(bits):
     return np.concatenate([values, decay], axis=-1)
 
 
+def check_vp_scores(raw, keys, q, k, pos):
+    """Compare unscaled scores for valid rows, excluding padded output lanes."""
+    cap = keys.shape[1]
+    head = raw.view("u1").reshape(16, 512 + cap * 136)
+    current = np.stack((k, q), axis=1).astype("f2")
+    np.testing.assert_array_equal(
+        head[:, :512].view("f2").reshape(current.shape), current
+    )
+    if not pos:
+        return 0.0
+    dots = head[:, 512 : 512 + 128 * pos].view("f").reshape(16, pos, 2, 16)[..., 0]
+    expected = np.einsum("htd,hkd->htk", keys[:, :pos].astype("d"), current.astype("d"))
+    np.testing.assert_allclose(dots, expected, rtol=0, atol=1e-6)
+    return float(np.max(np.abs(dots - expected)))
+
+
 def compare_rows(
     device,
     *,
@@ -108,11 +124,13 @@ def compare_rows(
     batched=False,
     wide=False,
     half=False,
+    vp=False,
     cap=64,
 ):
     from statistics import median
     from .xh2_link import Linked
 
+    half = half or vp
     wide = wide or half
     batched = batched or wide
     fused = fused or batched
@@ -125,7 +143,8 @@ def compare_rows(
             fused=batched or (fused and i),
             batched=wide or (batched and i),
             wide=half or (wide and i),
-            half=half and i,
+            half=vp or (half and i),
+            vp=vp and i,
         )
         for i in (False, True)
     ]
@@ -146,6 +165,8 @@ def compare_rows(
     def check(name, step):
         a, b = [m.get_output(name).numpy() for m in mods]
         if half and name == "delta_state":
+            if vp:
+                a = unpack_history(a)
             b = unpack_history(b)
             np.testing.assert_array_equal(
                 a[..., :128].astype("f2").astype("f"), b[..., :128]
@@ -171,6 +192,10 @@ def compare_rows(
                     a[..., region].view("u4"), b[..., region].view("u4")
                 )
 
+    if vp:
+        raw = np.empty(mods[1].workspace_size, np.uint8)
+        keys = np.empty((16, cap, 128), np.float16)
+        current = {}
     rng = np.random.default_rng(125)
     rows = []
     for i in range(cap):
@@ -185,6 +210,8 @@ def compare_rows(
                     x[1] = 0
             if name == "beta":
                 x[:] = rng.uniform(0, 1, x.shape)
+            if vp and name in ("q", "k"):
+                current[name] = x
             if name == "position":
                 x = np.array([i], np.int32)
             for m in mods:
@@ -200,6 +227,11 @@ def compare_rows(
                     ) from e
             for name in mods[0].outputs:
                 check(name, f"first {i}")
+            if vp:
+                mods[1].manager.workspace.copy_to_host(raw)
+                err = check_vp_scores(raw, keys, current["q"], current["k"], i)
+                peaks["dots"] = max(peaks.get("dots", 0.0), err)
+                keys[:, i] = current["k"]
         times = [[], []]
         for r in range(
             6
@@ -239,6 +271,7 @@ def compare_rows(
         peaks=peaks,
         bitwise=not half and (not batched or wide),
         half=half,
+        vp=vp,
         wide=wide,
         guards=True,
     )
@@ -324,6 +357,7 @@ if __name__ == "__main__":
     p.add_argument("--shared-dots", action="store_true")
     p.add_argument("--capacity", type=int, choices=(64, 256), default=64)
     p.add_argument("--half-history", action="store_true")
+    p.add_argument("--vp-history", action="store_true")
     p.add_argument("--wide-history", action="store_true")
     p.add_argument("--batched-history", action="store_true")
     p.add_argument("--fused-update", action="store_true")
@@ -341,6 +375,7 @@ if __name__ == "__main__":
                 args.batched_history,
                 args.wide_history,
                 args.half_history,
+                args.vp_history,
                 bool(args.model or args.paired),
             )
         )
@@ -352,9 +387,10 @@ if __name__ == "__main__":
         or args.batched_history
         or args.wide_history
         or args.half_history
+        or args.vp_history
     ):
         p.error(
-            "Use --half-history, --fused-update, --wide-history or --batched-history for the 256-position kernel test"
+            "Use --vp-history, --half-history, --fused-update, --wide-history or --batched-history for the 256-position kernel test"
         )
     if bool(args.model) != bool(args.refs):
         p.error("Supply model and CPU references together")
@@ -373,6 +409,7 @@ if __name__ == "__main__":
                 batched=args.batched_history,
                 wide=args.wide_history,
                 half=args.half_history,
+                vp=args.vp_history,
                 cap=args.capacity,
             )
             if args.paired
@@ -382,6 +419,7 @@ if __name__ == "__main__":
             or args.batched_history
             or args.wide_history
             or args.half_history
+            or args.vp_history
             else validate(args.device)
         )
     )

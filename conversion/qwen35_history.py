@@ -291,7 +291,7 @@ def _fma_row(c):
             c.fma(8 + col, 16 + a, 25)
 
 
-def _scale_dots(c, half=False):
+def _scale_dots(c, half=False, vp=False):
     """The even hart scales the shared dot pairs once, newest first."""
     stride = 544 if half else 1056
     from inference.xh2_te_codegen import _issue
@@ -308,11 +308,17 @@ def _scale_dots(c, half=False):
     with c.countdown(21):
         c.add(20, -stride)
         c.i("ld", 27, 20, 512 if half else 1024)
-        c.i("ld", 26, 9, 0)
+        if not vp:
+            c.i("ld", 26, 9, 0)
         c.fp("bits", 23, 27)
-        c.fp("bits", 24, 26)
-        c.i("srli", 26, 26, 32)
-        c.fp("bits", 25, 26)
+        if vp:
+            c.add(3, -128)
+            c.load(24, 3)
+            c.load(25, 3, 64)
+        else:
+            c.fp("bits", 24, 26)
+            c.i("srli", 26, 26, 32)
+            c.fp("bits", 25, 26)
         c.fp("mul", 24, 24, 26)
         c.fp("mul", 25, 25, 26)
         c.fp("mul", 26, 26, 23)
@@ -324,12 +330,12 @@ def _scale_dots(c, half=False):
     c.words.extend(_issue(_barrier(), {}))
 
 
-def _wide_update(c, half=False):
+def _wide_update(c, half=False, vp=False):
     stride = 544 if half else 1056
     from .qwen35_wide import out4
 
     c.word(112 << 25 | 30 << 15 | 8 << 7 | 83, "fp_raw")
-    _scale_dots(c, half)
+    _scale_dots(c, half, vp)
     # Keep the Q.K bits in x8 across the stripes. Each 12-column pass
     # leaves f24..27 for deltas and f28..29 for the scaled coefficients.
     for n, count in [(12, 4), (8, 2)]:
@@ -388,7 +394,7 @@ def _wide_update(c, half=False):
                 out4(c, 16, (24, 25, 26, 27))
 
 
-def _update_columns(c, batched, wide=False, half=False):
+def _update_columns(c, batched, wide=False, half=False, vp=False):
     """Fuse the rank-one update into the loop over stripes of eight columns."""
     from .qwen35_wide import out4
 
@@ -403,7 +409,7 @@ def _update_columns(c, batched, wide=False, half=False):
         c.add(10, 16)
         c.add(11, 16)
     if wide:
-        _wide_update(c, half)
+        _wide_update(c, half, vp)
         return
     c.load(29, 13)
     c.const(28, 1)
@@ -594,8 +600,11 @@ def history(
     batched=False,
     wide=False,
     half=False,
+    vp=False,
 ):
     stride = 544 if half else 1056
+    if vp and not half:
+        raise ValueError("VP dots require FP16 history")
     if half and not wide:
         raise ValueError("FP16 storage requires wide history")
     if wide and not batched:
@@ -678,7 +687,13 @@ def history(
                 "sd",
             )
         c.add(19, 512)
-    if fused:
+    size = 16 * capacity * 8 if shared else 0
+    if vp:
+        from .qwen35_vp import dots, workspace
+
+        size = workspace(capacity)
+        dots(c, capacity)
+    elif fused:
         _shared_prefix(c, capacity, columns, True, batched, wide, half)
     else:
         _unfused(c, capacity, paired, shared, columns)
@@ -689,7 +704,7 @@ def history(
         c.words[guard] = _jump(offset)
     else:
         c.words[guard] = (_branch(15, 6, offset) & ~(7 << 12)) | (7 << 12)
-    return parallel(c, "qwen35_history", workspace=16 * capacity * 8 if shared else 0)
+    return parallel(c, "qwen35_vp_history" if vp else "qwen35_history", workspace=size)
 
 
 def _unfused(c, capacity, paired, shared, columns):
@@ -780,6 +795,7 @@ def upgrade(
     batched=False,
     wide=False,
     half=False,
+    vp=False,
 ):
     p = programs[0]
     old = recurrent(unroll=8, block=4)
@@ -792,6 +808,7 @@ def upgrade(
         batched=batched,
         wide=wide,
         half=half,
+        vp=vp,
     )
     if sum(s.data == old for s in p.steps) != 18:
         raise ValueError("History requires all 18 scheduled delta kernels")

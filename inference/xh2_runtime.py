@@ -275,6 +275,8 @@ class RunOption:
 
 
 class Module:
+    vp_history = False
+
     @property
     def manager(self):
         return self._manager
@@ -317,6 +319,7 @@ class Module:
         graph = _graph(r)
         layout = describe(r, True)
         kernel = layout["kernel"]
+        self.vp_history = layout["name"] == "qwen35_vp_history"
         self.generated_te = layout["name"] in (
             "m53_te_matmul_2048",
             "m54_te_matmul_2048",
@@ -449,6 +452,13 @@ class Module:
 
     def _prepare(self):
         workspace = self.manager.workspace if self.workspace_size else None
+        if self.vp_history and (
+            not workspace
+            or workspace.size < self.workspace_size
+            or workspace.ipu % 64
+            or self.get_dev_output("delta_state").buffer().ipu % 64
+        ):
+            raise ValueError("VP history requires aligned workspace and state")
         if self.generated_te and (
             not workspace or workspace.size < self.workspace_size or workspace.ipu % 64
         ):

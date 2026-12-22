@@ -1,0 +1,168 @@
+"""FP16 dot pairs on the four XH2 vector processors of each tile."""
+
+from inference.xh2_te import _barrier
+from inference.xh2_te_codegen import _issue, _jump, WORKSPACE_OFFSET
+from inference.xh2_vector import _branch
+
+BLOCK = 16
+ROW = 544
+# On-chip addresses use 16-byte blocks. Each dot returns a padded FP32.
+KEYS, CURRENT, SCORES = 0xC000, 0x10000, 0x16000
+SHAPE = 0x4000000003000000
+
+
+def _issue_regs(c, key, *regs):
+    for i in range(len(regs) // 2):
+        a, b = regs[2 * i : 2 * i + 2]
+        f = key + len(regs) // 2 - 1 - i
+        c.word(f << 25 | b << 20 | a << 15 | 3 << 12 | 0x7B, "custom")
+
+
+def _shl(c, d, s, n):
+    c.word(n << 20 | s << 15 | 1 << 12 | d << 7 | 19, "slli")
+
+
+def _skip(c, pos, reg):
+    c.words[pos] = _branch(reg, 0, 4 * (len(c.words) - pos)) & ~(1 << 12)
+
+
+def _commands(c):
+    # One producer per tile, with the chip and tile mask derived from hart ID.
+    # x3,x4,x5 hold the source, query and destination in 64-byte GM units.
+    pool = {}
+
+    def const(r, v):
+        if v < 2048:
+            c.li(r, v)
+        else:
+            offset = pool.setdefault(v, 8 * len(pool))
+            c.i("ld", r, 31, offset)
+
+    anchor = len(c.words)
+    c.words.extend([0, 0])
+    c.i("csrrs", 20, 0, 0xCF2)
+    c.i("srli", 21, 20, 4)
+    c.i("andi", 21, 21, 1)
+    c.i("srli", 20, 20, 2)
+    c.i("andi", 20, 20, 3)
+    _shl(c, 22, 20, 1)
+    c.r("add", 22, 22, 21)
+    c.li(23, 1 << 16)
+    c.word(22 << 20 | 23 << 15 | 1 << 12 | 23 << 7 | 51, "sll")
+    _shl(c, 20, 20, 52)
+    c.r("add", 20, 20, 23)
+    const(23, 0x3F0000100)
+    c.r("add", 30, 20, 23)  # _issue uses x20 for wait events.
+
+    def load(ptr, addr, size, event):
+        const(21, (size - 1) << 36)
+        const(22, addr << 14)
+        const(23, SHAPE + size // 16 - 1)
+        const(24, (addr << 38) + 0x400 + event)
+        _issue_regs(c, 4, 21, 22, 23, ptr, 30, 24)
+        c.words.extend(_issue([(60, event)], {}))
+
+    load(4, CURRENT, 512, 0xD2)
+    const(29, SHAPE + 15)
+    with c.countdown(7):
+        load(3, KEYS, ROW * BLOCK, 0xD3)
+        for i in range(BLOCK):
+            for j in range(2):
+                a = KEYS + i * ROW // 16
+                b = CURRENT + 16 * j
+                y = SCORES + 4 * (2 * i + j)
+                lane = (2 * i + j) % 4
+                const(21, b << 14)
+                const(22, (y << 46) + (a << 14))
+                const(23, 0x2FE000000015 + (b << 19))
+                const(24, 0x5500001140000240 + (a << 12) + (y << 38) + lane)
+                _issue_regs(c, 72 + 16 * lane, 0, 0, 21, 22, 29, 29, 23, 24)
+            if i % 2:
+                c.words.extend(_issue([(60, 0x40 + j) for j in range(4)], {}))
+        const(21, (BLOCK * 128 - 1) << 36)
+        const(22, SCORES << 14)
+        const(23, SHAPE + BLOCK * 8 - 1)
+        const(24, 0x1F80)
+        const(25, 0x5400008E5 + (SCORES << 12))
+        _issue_regs(c, 0, 21, 22, 23, 5, 24, 25)
+        c.words.extend(_issue([(60, 0xE5)], {}))
+        c.add(3, BLOCK * ROW // 64)
+        c.add(5, BLOCK * 2)
+    # x31 points to a small read-only literal pool skipped by every hart.
+    start = (len(c.words) + 2) & ~1
+    delta = 4 * (start - anchor)
+    hi = (delta + 2048) & ~4095
+    c.words[anchor] = hi | 31 << 7 | 0x17
+    c.words[anchor + 1] = ((delta - hi) & 4095) << 20 | 31 << 15 | 31 << 7 | 19
+    c.words.append(_jump(4 * (start + 2 * len(pool) - len(c.words))))
+    if len(c.words) < start:
+        c.words.append(0x13)
+    for v in pool:
+        c.words.extend([v & 0xFFFFFFFF, v >> 32])
+
+
+def workspace(capacity):
+    if type(capacity) is not int or not 16 <= capacity <= 256 or capacity % BLOCK:
+        raise ValueError("VP history requires a multiple of 16 up to 256")
+    return 16 * (capacity * 136 + 512)
+
+
+def dots(c, capacity):
+    from .qwen35_history import _pairs, _compress, _update_columns
+
+    # x17 points to the current state row, x19 to this hart's delta half.
+    # x18 -> [K,Q][128 B per raw pair][8 B per scaled pair] per head.
+    c.i("ld", 18, 5, WORKSPACE_OFFSET)
+    c.i("csrrs", 28, 0, 0xCF2)
+    c.i("andi", 28, 28, 31)
+    c.i("srli", 29, 28, 1)
+    c.li(30, workspace(capacity) // 16)
+    c.r("mul", 29, 29, 30)
+    c.r("add", 18, 18, 29)
+    c.i("andi", 27, 28, 1)
+    _shl(c, 27, 27, 7)
+    c.r("add", 8, 18, 27)
+    c.add(9, -256, 19)
+    _shl(c, 27, 27, 1)
+    c.r("add", 6, 10, 27)
+    with c.loop(7, 16):
+        c.i("ld", 20, 9, 0)
+        c.word(20 << 20 | 8 << 15 | 3 << 12 | 35, "sd")
+        c.add(9, 8)
+        _pairs(c, 6, 8, 23)
+        c.add(6, 16)
+        c.add(8, 256)
+        _compress(c, 8, 8)
+        c.add(8, -256)
+    c.words.extend(_issue(_barrier(), {}))
+    _dispatch(c, capacity)
+    c.words.extend(_issue(_barrier(), {}))
+    c.add(18, 512)
+    _shl(c, 7, 15, 7)
+    c.r("add", 3, 18, 7)
+    c.li(7, 128 * capacity)
+    c.r("add", 18, 18, 7)
+    _update_columns(c, True, True, True, vp=True)
+
+
+def _dispatch(c, capacity):
+    c.i("andi", 28, 28, 3)
+    skip = len(c.words)
+    c.words.extend([0, 0])
+    # Lane 0 runs both heads, so consecutive heads never alias on-chip data.
+    c.li(6, ROW)
+    c.r("mul", 6, 15, 6)
+    c.r("sub", 3, 17, 6)
+    c.i("srli", 3, 3, 6)
+    c.i("srli", 4, 18, 6)
+    with c.loop(6, 2):
+        c.add(5, 8, 4)
+        c.add(7, BLOCK - 1, 15)
+        c.i("srli", 7, 7, 4)
+        c.add(1, 0, 3)
+        _commands(c)
+        c.li(7, capacity * ROW // 64)
+        c.r("add", 3, 1, 7)
+        c.add(4, workspace(capacity) // 1024)
+    c.words[skip] = _branch(28, 0, 4 * (len(c.words) - skip))
+    _skip(c, skip + 1, 15)
