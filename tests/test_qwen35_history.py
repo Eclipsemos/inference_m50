@@ -20,6 +20,10 @@ class HistoryTests(unittest.TestCase):
             old = history(cap, paired=False)
             shared = history(cap, shared=True)
             self.assertEqual(_layout(shared), _layout(data))
+            cols = history(cap, shared=True, columns=True)
+            self.assertEqual(_layout(cols), _layout(data))
+            self.assertTrue(link([cols, cols]))
+            self.assertNotEqual(cols, shared)
             self.assertNotEqual(shared, data)
             self.assertTrue(link([shared, shared]))
             self.assertNotEqual(old, data)
@@ -34,6 +38,8 @@ class HistoryTests(unittest.TestCase):
             self.assertTrue(link([data, data]))
         with self.assertRaises(ValueError):
             history(32, paired=False, shared=True)
+        with self.assertRaises(ValueError):
+            history(32, columns=True)
         for cap in (True, 0, -1, 257, 4.0):
             with self.assertRaises(ValueError):
                 history(cap)

@@ -110,7 +110,56 @@ def _paired_prefix(c):
     c.i("andi", 21, 15, 1)
 
 
-def _shared_prefix(c, capacity):
+def _columns(c):
+    """Keep both predictions in registers across all pairs for eight columns."""
+    c.add(23, 0, 19)
+    c.add(24, 0, 16)
+    c.const(28, 1)
+    c.fp("mul", 29, 1, 28)
+    with c.loop(6, 8):
+        for j in range(16):
+            c.fp("bits", j, 0)
+        c.fp("mul", 26, 29, 28)
+        c.add(20, 0, 17)
+        c.add(22, 32, 23)
+        c.add(9, 0, 18)
+        c.i("srli", 21, 15, 1)
+        with c.countdown(21):
+            for i in range(2):
+                # Back one row plus the two post-increments of 16 bytes.
+                c.add(22, -1088)
+                c.add(20, -1056)
+                c.i("ld", 27, 20, 1024)
+                c.fp("bits", 27, 27)
+                c.i("ld", 26, 9, 8 * i)
+                c.fp("bits", 24, 26)
+                c.i("srli", 26, 26, 32)
+                c.fp("bits", 25, 26)
+                c.fp("mul", 24, 24, 26)
+                c.fp("mul", 25, 25, 26)
+                c.fp("mul", 26, 26, 27)
+                for j in range(2):
+                    _pairs(c, 22, 16, 26)
+                    c.add(22, 16)
+                    for a in range(4):
+                        c.fp("mul", 20 + a, 16 + a, 24)
+                        c.fp("mul", 16 + a, 16 + a, 25)
+                    for a in range(4):
+                        col = 4 * j + a
+                        c.fp("add", col, col, 20 + a)
+                        c.fp("add", 8 + col, 8 + col, 16 + a)
+            c.add(9, 16)
+        for j in range(8):
+            c.store(j, 23, 4 * j)
+            c.store(8 + j, 24, 4 * j)
+        c.add(23, 32)
+        c.add(24, 32)
+    # Restore the last processed row for the optional single-row tail.
+    c.add(22, -256)
+    c.fp("mul", 1, 26, 28)
+
+
+def _shared_prefix(c, capacity, columns):
     """Each hart computes alternating pairs of inner products for its head."""
     from inference.xh2_te_codegen import WORKSPACE_OFFSET
     from .qwen35_kernels import finish
@@ -155,18 +204,21 @@ def _shared_prefix(c, capacity):
     c.i("srli", 21, 15, 1)
     skip = len(c.words)
     c.words.append(0)
-    with c.countdown(21):
-        for j in range(4):
-            c.load(4 + j * 4, 18, j * 4)
-        c.add(18, 16)
-        for k in (4, 12):
-            c.add(20, -1056)
-            c.load(5, 20, 1024)
-            for a in (k, k + 4):
-                c.fp("mul", a, a, 1)
-            c.fp("mul", 1, 1, 5)
-        c.add(22, -1056)
-        _accumulate(c)
+    if columns:
+        _columns(c)
+    else:
+        with c.countdown(21):
+            for j in range(4):
+                c.load(4 + j * 4, 18, j * 4)
+            c.add(18, 16)
+            for k in (4, 12):
+                c.add(20, -1056)
+                c.load(5, 20, 1024)
+                for a in (k, k + 4):
+                    c.fp("mul", a, a, 1)
+                c.fp("mul", 1, 1, 5)
+            c.add(22, -1056)
+            _accumulate(c)
     c.words[skip] = _branch(21, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
     c.const(0, 0)
     c.load(2, 14)
@@ -174,9 +226,11 @@ def _shared_prefix(c, capacity):
     c.i("andi", 21, 15, 1)
 
 
-def history(capacity, *, paired=True, shared=False):
+def history(capacity, *, paired=True, shared=False, columns=False):
     if type(capacity) is not int or not 1 <= capacity <= 256:
         raise ValueError("Expected 1..256 history rows")
+    if columns and not shared:
+        raise ValueError("Column accumulation requires shared dots")
     shape = (16, 128)
     c = Kernel(
         [
@@ -238,7 +292,7 @@ def history(capacity, *, paired=True, shared=False):
     if shared:
         if not paired:
             raise ValueError("Shared dots require paired history")
-        _shared_prefix(c, capacity)
+        _shared_prefix(c, capacity, columns)
     elif paired:
         _paired_prefix(c)
     else:
@@ -327,10 +381,10 @@ def history(capacity, *, paired=True, shared=False):
     return parallel(c, "qwen35_history", workspace=16 * capacity * 8 if shared else 0)
 
 
-def upgrade(programs, capacity, *, paired=True, shared=False):
+def upgrade(programs, capacity, *, paired=True, shared=False, columns=False):
     p = programs[0]
     old = recurrent(unroll=8, block=4)
-    new = history(capacity, paired=paired, shared=shared)
+    new = history(capacity, paired=paired, shared=shared, columns=columns)
     if sum(s.data == old for s in p.steps) != 18:
         raise ValueError("History requires all 18 scheduled delta kernels")
     steps = [

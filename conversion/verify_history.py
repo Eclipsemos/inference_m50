@@ -90,19 +90,24 @@ def validate(device):
     )
 
 
-def compare_rows(device, *, shared=False):
+def compare_rows(device, *, shared=False, columns=False):
     from statistics import median
     from .xh2_link import Linked
 
     cap = 64
     data = [
-        history(cap, shared=i) if shared else history(cap, paired=i)
+        history(cap, shared=True, columns=i)
+        if columns
+        else history(cap, shared=i)
+        if shared
+        else history(cap, paired=i)
         for i in (False, True)
     ]
     mods = [rt.load_bytes(d, rt.Option(device)) for d in data]
     guards = [g for m in mods for g in guarded(m)]
-    if shared:
-        m = mods[1]
+    for m in mods:
+        if not m.workspace_size:
+            continue
         b = m.device.allocate(m.workspace_size + 2 * PAD)
         b.copy_from_host(np.full(b.size, FILL, np.uint8))
         m.manager.workspace = b.slice(PAD, m.workspace_size)
@@ -128,7 +133,7 @@ def compare_rows(device, *, shared=False):
                 x = np.array([i], np.int32)
             for m in mods:
                 m.set_input(name, x)
-        if shared:
+        if shared or columns:
             # Check the first invocation with fresh inputs before linked repeats.
             for m in mods:
                 rt.run_group([m], prepared=True)
@@ -164,7 +169,8 @@ def compare_rows(device, *, shared=False):
         capacity=cap,
         device=device,
         times=rows,
-        shared_dots=shared,
+        shared_dots=shared or columns,
+        history_columns=columns,
         bitwise=True,
         guards=True,
     )
@@ -248,12 +254,15 @@ if __name__ == "__main__":
         help="Compare one and two history rows at a time",
     )
     p.add_argument("--shared-dots", action="store_true")
+    p.add_argument("--history-columns", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument("--refs", nargs="+", type=Path)
     p.add_argument("-o", type=Path, required=True)
     args = p.parse_args()
-    if args.shared_dots and (args.model or args.paired):
-        p.error("--shared-dots is a standalone kernel comparison")
+    if (args.shared_dots or args.history_columns) and (
+        args.model or args.paired or (args.history_columns and args.shared_dots)
+    ):
+        p.error("Choose one standalone kernel comparison")
     if bool(args.model) != bool(args.refs):
         p.error("Supply model and CPU references together")
     if args.tokens < 2:
@@ -263,8 +272,10 @@ if __name__ == "__main__":
         run(args.model, args.device, args.refs, paired=args.paired, n=args.tokens)
         if args.model
         else (
-            compare_rows(args.device, shared=args.shared_dots)
-            if args.paired or args.shared_dots
+            compare_rows(
+                args.device, shared=args.shared_dots, columns=args.history_columns
+            )
+            if args.paired or args.shared_dots or args.history_columns
             else validate(args.device)
         )
     )
