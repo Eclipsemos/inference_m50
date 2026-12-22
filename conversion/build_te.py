@@ -9,8 +9,8 @@ from inference.xh2_te import N, LARGE
 from inference.xh2_te_codegen import assemble
 
 
-def _matrix(name, n, shape):
-    size = 2 * n * n
+def _matrix(name, n, shape, *, trim_rows=False):
+    size = 2 * n * (max(4, shape[0]) if trim_rows and name != "b" else n)
     stride = (size, 2 * n, 2)
     block = (1, 1, 128 if name == "y" else 256)
     if name == "b":
@@ -34,15 +34,21 @@ def build(n=N):
     return build_shape(n, n, n)
 
 
-def build_shape(m, k, n, *, narrow=False, local_rows=False, prepacked=False):
-    """Keep native strides and allocation sizes even for partial tiles."""
+def build_shape(
+    m, k, n, *, narrow=False, local_rows=False, prepacked=False, trim_rows=False
+):
+    """Keep native row pitch. Optionally allocate only the rows touched by DMA."""
     if any(type(d) is not int or not 1 <= d <= LARGE for d in (m, k, n)):
         raise ValueError(
             "One HMM requires M, K and N in 1..4096. Use MatMulPlan for larger shapes"
         )
     tile = N if max(m, k, n) <= N else LARGE
     image, code_size, functions = assemble(
-        tile, rows=m if narrow else None, local_rows=local_rows, prepacked=prepacked
+        tile,
+        rows=m if narrow else None,
+        local_rows=local_rows,
+        prepacked=prepacked,
+        trim_rows=trim_rows,
     )
     shapes = ((m, k), (k, n), (m, n))
     return package(
@@ -55,7 +61,7 @@ def build_shape(m, k, n, *, narrow=False, local_rows=False, prepacked=False):
         *(
             tensor("b", (2, 4, 8, 1024, 64), "int8")
             if name == "b" and prepacked
-            else _matrix(name, tile, shape)
+            else _matrix(name, tile, shape, trim_rows=trim_rows)
             for name, shape in zip("aby", shapes, strict=True)
         ),
         cores=2,
@@ -81,14 +87,26 @@ if __name__ == "__main__":
         action="store_true",
         help="Specialize --shape for 1, 4, 8, 16, 32 or 64 rows",
     )
+    parser.add_argument(
+        "--trim-rows",
+        action="store_true",
+        help="Limit A and Y to active rows (requires --local-rows)",
+    )
     args = parser.parse_args()
     try:
+        if args.trim_rows and not args.local_rows:
+            parser.error("--trim-rows requires --local-rows")
         if args.local_rows and not args.narrow:
             parser.error("--local-rows requires --narrow")
         if args.narrow and not args.shape:
             parser.error("--narrow requires --shape")
         data = (
-            build_shape(*args.shape, narrow=args.narrow, local_rows=args.local_rows)
+            build_shape(
+                *args.shape,
+                narrow=args.narrow,
+                local_rows=args.local_rows,
+                trim_rows=args.trim_rows,
+            )
             if args.shape
             else build(args.size)
         )

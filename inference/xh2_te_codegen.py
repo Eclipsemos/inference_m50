@@ -136,10 +136,19 @@ def generate(n=N):
 
 
 @lru_cache(maxsize=8, typed=True)
-def assemble(n, *, rows=None, local_rows=False, prepacked=False):
+def assemble(n, *, rows=None, local_rows=False, prepacked=False, trim_rows=False):
     """Include function offsets so the ELF inspector can resolve calls."""
     plans = [
-        list(program(h, n, rows=rows, local_rows=local_rows, prepacked=prepacked))
+        list(
+            program(
+                h,
+                n,
+                rows=rows,
+                local_rows=local_rows,
+                prepacked=prepacked,
+                trim_rows=trim_rows,
+            )
+        )
         for h in range(32)
     ]
     constants = _pool(
