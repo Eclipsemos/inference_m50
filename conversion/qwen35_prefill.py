@@ -12,6 +12,7 @@ from .qwen35_tiles import product as direct_product
 from .qwen35_swiglu import swiglu
 from .qwen35_controls import controls
 from .qwen35_rms import scale_pack
+from .qwen35_conv import projected_conv
 from .qwen35_layout import product as formatted_product
 from . import qwen35_wide as wide
 from .qwen35_te import (
@@ -103,6 +104,11 @@ def expand(steps, chunk=CHUNK):
                 options.update(sparse_write=True, wide=True)
             elif s.data == pack(*args, sparse_write=True, **options):
                 options["sparse_write"] = True
+        elif s.data == projected_conv():
+            if not products.issuperset(s.inputs[:3]) or s.inputs[3] in products:
+                raise ValueError("Unexpected projected convolution inputs")
+            builder, args = projected_conv, ()
+            options["chunk"] = 1
         elif dst.endswith(".ff") and products.intersection(s.inputs):
             if not products.issuperset(s.inputs):
                 raise ValueError("Mixed fused gate inputs")

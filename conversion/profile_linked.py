@@ -146,6 +146,7 @@ def run(path, device, *, segmented=False):
         grouped_packs=False,
         stream_projections=False,
         packed_norm=False,
+        projected_conv=False,
         interleaved=segmented,
     )
     m.bind()

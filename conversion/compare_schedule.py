@@ -83,9 +83,11 @@ def run(
     stream_projections=False,
     stream_mlp=False,
     packed_norm=False,
+    projected_conv=False,
     device_greedy=False,
 ):
-    streamed = stream_projections or stream_mlp or packed_norm
+    half = packed_norm or projected_conv
+    streamed = stream_projections or stream_mlp or half
     packed = grouped_packs or streamed
     if (residual_sums or packed) and not split_rms:
         raise ValueError("Fused residuals require --split-rms")
@@ -119,8 +121,9 @@ def run(
         stream_projections,
         stream_mlp,
         packed_norm,
+        projected_conv,
     )
-    if device_greedy and not packed_norm:
+    if device_greedy and not half:
         raise ValueError("Device selection comparison requires packed normalization")
     if sum(comparisons) > 1:
         raise ValueError("Compare one change at a time")
@@ -169,12 +172,13 @@ def run(
             or (grouped_attention and bool(models)),
             residual_sums=packed or (residual_sums and bool(models)),
             grouped_packs=streamed or (grouped_packs and bool(models)),
-            stream_projections=packed_norm
+            stream_projections=half
             or stream_mlp
             or (stream_projections and bool(models)),
-            stream_mlp=packed_norm or (stream_mlp and bool(models)),
-            half_history=packed_norm,
-            packed_norm=packed_norm and bool(models),
+            stream_mlp=half or (stream_mlp and bool(models)),
+            half_history=half,
+            packed_norm=projected_conv or (packed_norm and bool(models)),
+            projected_conv=projected_conv and bool(models),
         )
         model = TextModel(
             programs,
@@ -222,6 +226,8 @@ def run(
             and len(executed.steps) != len(models[0].session.variants[0].steps) - 72
         ):
             raise ValueError("Expected 24 groups of four MLP packing steps")
+        if projected_conv and models and len(executed.steps) != specs[0]["steps"] - 18:
+            raise ValueError("Expected 18 convolutions consuming QKV projections")
         if packed_norm and models and len(executed.steps) != specs[0]["steps"] - 48:
             raise ValueError(
                 f"Expected 48 packed norms, got {specs[0]['steps'] - len(executed.steps)}"
@@ -514,7 +520,12 @@ if __name__ == "__main__":
     p.add_argument(
         "--device-greedy",
         action="store_true",
-        help="Measure packed normalization with on-device selection and check token IDs and state only",
+        help="Measure decoding with on-device selection and check token IDs and state only",
+    )
+    p.add_argument(
+        "--projected-conv",
+        action="store_true",
+        help="Compare separate QKV reconstruction against direct convolution",
     )
     args = p.parse_args()
     before = rt.free_bytes(args.device)
@@ -557,6 +568,7 @@ if __name__ == "__main__":
         stream_projections=args.stream_projections,
         stream_mlp=args.stream_mlp,
         packed_norm=args.packed_norm,
+        projected_conv=args.projected_conv,
         device_greedy=args.device_greedy,
         split_rms=args.split_rms,
     )

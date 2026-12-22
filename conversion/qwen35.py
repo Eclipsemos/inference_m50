@@ -440,6 +440,7 @@ class TextModel:
         stream_projections=True,
         stream_mlp=True,
         packed_norm=True,
+        projected_conv=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -548,6 +549,10 @@ class TextModel:
             from .qwen35_rms import fuse_packing
 
             programs = fuse_packing(programs)
+        if projected_conv and self.linear_wide and interleaved and self.wide:
+            from .qwen35_conv import fuse as fuse_conv
+
+            programs = fuse_conv(programs)
         self.dual = dual
         self.reuse_code = reuse_code
         self.staged = staged
