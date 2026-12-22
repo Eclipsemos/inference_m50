@@ -107,6 +107,25 @@ def _slab_code(words, body, constants, symbols, hart):
         words.append(0x30067)  # jalr x0, 0(x6)
 
 
+def _resident(words, plan, constants):
+    """Reuse constant operands after dispatch in straight-line 2048 kernels."""
+    pages = (8 * len(constants) + PAGE - 1) // PAGE
+    # x1 is free without slab calls, x5/x6 are dead after dispatch. x20..27
+    # are scratch and x14..17 hold dynamic operand base addresses.
+    spare = (1, 5, 6, 31, *PAGE_REGS[pages:])
+    uses = Counter(
+        arg for _, *args in plan for arg in args if type(arg) is int and arg >= 2048
+    )
+    pinned = {}
+    for reg, (value, count) in zip(spare, uses.most_common()):
+        if count < 2:
+            break
+        page, off = divmod(constants[value], PAGE)
+        words.append(_emit(Instruction("ld", reg, PAGE_REGS[page], None, off)))
+        pinned[value] = reg
+    words.extend(_issue(plan, constants, pinned))
+
+
 def _lower(words, plan, constants, symbols, hart):
     # A hart exits at SYSTEM 0xfc0. Its shared slab routine follows that exit.
     calls = []
@@ -145,8 +164,11 @@ def assemble(
     trim_rows=False,
     direct_cols=None,
     formatted=False,
+    resident=False,
 ):
     """Include function offsets so the ELF inspector can resolve calls."""
+    if resident and not formatted:
+        raise ValueError("Resident operands require a formatted product")
     plans = [
         list(
             program(
@@ -195,7 +217,10 @@ def assemble(
             symbols.append((4 * len(words), f"hart_{hart}"))
         pos = dispatch + hart * 3 + 2
         words[pos] = _jump(4 * (len(words) - pos))
-        _lower(words, plan, constants, symbols, hart)
+        if resident:
+            _resident(words, plan, constants)
+        else:
+            _lower(words, plan, constants, symbols, hart)
     code_bytes = 4 * len(words)
     pool_start = (code_bytes + 7) & ~7
     for page in range(pages):

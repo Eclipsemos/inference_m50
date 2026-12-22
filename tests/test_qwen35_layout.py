@@ -10,6 +10,34 @@ from conversion.block import Step
 
 
 class LayoutTests(unittest.TestCase):
+    def test_constant_reuse(self):
+        from inference.xh2_te_codegen import assemble
+        from conversion.qwen35_layout import pin_operands
+
+        with self.assertRaises(ValueError):
+            assemble(2048, resident=True)
+        for n in (1, 512, 1024, 1025, 2048):
+            for chunk in (1, 4, 16):
+                old = product(n, chunk)
+                new = product(n, chunk, resident=True)
+                self.assertEqual(_layout(old), _layout(new))
+                self.assertLess(len(new), len(old))
+            source = Program(
+                [
+                    Step(b, ("x", "w"), (f"layer.te{i}",))
+                    for i, b in enumerate((old_product(n), product(n)))
+                ],
+                {},
+                (),
+                {},
+                {},
+            )
+            pinned = pin_operands({0: source})[0]
+            self.assertIs(pinned.steps[0], source.steps[0])
+            self.assertEqual(pinned.steps[1].data, product(n, resident=True))
+            self.assertIs(pinned.constants, source.constants)
+            self.assertEqual(pinned.steps, pin_operands({0: pinned})[0].steps)
+
     def test_slices_and_widths(self):
         for n in (1, 1024, 1025, 2048):
             shape = ((n + 1023) // 1024, 4, 2048, 4, 64)

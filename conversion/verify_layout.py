@@ -14,16 +14,15 @@ from .verify_te import guarded, check_guards, digest
 from .xh2_link import Linked
 
 
-def measure(device, n, chunk):
+def measure(device, n, chunk, pin=False):
     rng = np.random.default_rng(n + chunk)
     a = rng.normal(size=(1, 4 * chunk, 2048)).astype("f2")
     b = direct_weight(pack_weight(rng.normal(size=(1, 2048, n)).astype("f2")), n)
     programs = []
     guards = []
-    for data, weight in [
-        (original(n, chunk), b),
-        (product(n, chunk), format_weight(b, n)),
-    ]:
+    formatted = format_weight(b, n)
+    base = (product(n, chunk), formatted) if pin else (original(n, chunk), b)
+    for data, weight in [base, (product(n, chunk, resident=pin), formatted)]:
         mod = rt.load_bytes(data, rt.Option(device))
         guards.extend(guarded(mod))
         mod.set_input("a", a)
@@ -52,6 +51,7 @@ def measure(device, n, chunk):
 
 if __name__ == "__main__":
     p = ArgumentParser(description=__doc__)
+    p.add_argument("--pin", action="store_true")
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
     args = p.parse_args()
@@ -59,7 +59,7 @@ if __name__ == "__main__":
     cases = [(n, 1) for n in (1, 256, 257, 512, 1024, 1025, 1536, 2048)] + [
         (2048, c) for c in (4, 8, 16)
     ]
-    rows = [measure(args.device, n, c) for n, c in cases]
+    rows = [measure(args.device, n, c, args.pin) for n, c in cases]
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Device memory changed")
@@ -68,6 +68,7 @@ if __name__ == "__main__":
             json.dumps(
                 dict(
                     device=args.device,
+                    pin=args.pin,
                     free_before=before,
                     free_after=after,
                     results=rows,

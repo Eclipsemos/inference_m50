@@ -55,8 +55,9 @@ def run(
     pairs_only=False,
     layout=False,
     wide=False,
+    pin=False,
 ):
-    layout = layout or wide
+    layout = layout or wide or pin
     if n < 2 or rounds < 2:
         raise ValueError("Expected at least two tokens and rounds")
     models = []
@@ -75,7 +76,8 @@ def run(
             chunk_size=chunk,
             linked=layout or pairs_only or (bool(models) and linked),
             paired=layout or (bool(models) and pairs_only),
-            wide=bool(models) and wide,
+            wide=pin or (bool(models) and wide),
+            resident=pin and bool(models),
         )
         model.bind()
         prepared = bool(models) or not cold_baseline
@@ -93,6 +95,7 @@ def run(
                 linked=model.linked,
                 paired=model.paired,
                 wide=model.wide,
+                pinned_operands=model.resident,
                 prepared=prepared,
                 steps=p.plan["steps"],
                 width=p.constants[TABLE].shape[1],
@@ -157,6 +160,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare four-column projection reductions on two linked packages",
     )
+    p.add_argument(
+        "--pin",
+        action="store_true",
+        help="Compare register reuse in linked formatted products",
+    )
     p.add_argument("--linked", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
@@ -180,6 +188,7 @@ if __name__ == "__main__":
         pairs_only=args.pairs_only,
         layout=args.layout,
         wide=args.wide,
+        pin=args.pin,
     )
     after = rt.free_bytes(args.device)
     if before != after:

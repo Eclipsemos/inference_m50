@@ -13,7 +13,7 @@ from .qwen35_tiles import product as original
 
 
 @lru_cache(None)
-def product(n, chunk=1):
+def product(n, chunk=1, *, resident=False):
     return build_shape(
         4 * chunk,
         2048,
@@ -24,7 +24,21 @@ def product(n, chunk=1):
         trim_rows=True,
         direct=True,
         formatted=True,
+        resident=resident,
     )
+
+
+def pin_operands(programs):
+    """Specialize only known M11.4 weight layouts, keeping all tensor bindings."""
+    p = programs[0]
+    steps = []
+    for s in p.steps:
+        if ".te" in s.outputs[0]:
+            n = _layout(s.data)[1][0][1].shape[-1]
+            if s.data == product(n):
+                s = replace(s, data=product(n, resident=True))
+        steps.append(s)
+    return {0: replace(p, steps=steps)}
 
 
 def format_weight(x, n):

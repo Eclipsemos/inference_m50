@@ -45,6 +45,7 @@ def build_shape(
     trim_rows=False,
     direct=False,
     formatted=False,
+    resident=False,
 ):
     """Keep native row pitch. Optionally allocate only the rows touched by DMA."""
     if any(type(d) is not int or not 1 <= d <= LARGE for d in (m, k, n)):
@@ -60,6 +61,7 @@ def build_shape(
         trim_rows=trim_rows,
         direct_cols=n if direct else None,
         formatted=formatted,
+        resident=resident,
     )
     shapes = ((m, k), (k, n), (m, n))
     return package(
