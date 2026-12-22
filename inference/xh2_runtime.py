@@ -460,6 +460,89 @@ class Module:
         self.stream.sync()
 
 
+class DecodeFrame:
+    """One host transfer for the seven dense inputs of the single-token text graph."""
+
+    @classmethod
+    def create(cls, module, embedding):
+        """Limit the fast path to the verified, single-token Qwen3.5 text layout."""
+        expected = {
+            "input_1": ((1, 1, 1024), np.float16, 2048),
+            "time_position_ids": ((1, 1), np.int32, 256),
+            "hight_position_ids": ((1, 1), np.int32, 256),
+            "width_position_ids": ((1, 1), np.int32, 256),
+            "valid_length": ((1,), np.int32, 256),
+            "current_length": ((1,), np.int32, 256),
+            "linear_attn_mask": ((1, 1), np.float16, 256),
+        }
+        if embedding.dtype != np.float16 or embedding.shape != (248320, 1024):
+            return None
+        for name, (shape, dtype, size) in expected.items():
+            info = module.inputs.get(name)
+            if (
+                info is None
+                or (info.shape, info.dtype, info.size) != (shape, dtype, size)
+                or not info.is_contiguous()
+            ):
+                return None
+        out = module.outputs.get("logits")
+        if (
+            not out
+            or out.shape != (1, 1, len(embedding))
+            or out.dtype != np.float16
+            or not out.is_contiguous()
+            or out.size != out.logical
+        ):
+            return None
+        return cls(module, embedding, tuple(expected))
+
+    def __init__(self, module, embedding, names):
+        self.module = module
+        self.embedding = embedding
+        offsets = []
+        size = 0
+        for name in names:
+            info = module.inputs[name]
+            offsets.append(size)
+            size += (info.size + 255) & ~255
+        self.host = np.zeros(size, np.uint8)
+        self.region = module.device.allocate(size)
+        self.inputs = []
+        for name, offset in zip(names, offsets):
+            info = module.inputs[name]
+            t = Tensor(info, self.region.slice(offset, info.size))
+            module.set_dev_input(name, t)
+            self.inputs.append(
+                np.ndarray(
+                    info.shape,
+                    info.dtype,
+                    buffer=self.host,
+                    offset=offset,
+                    strides=info.stride,
+                ).reshape(-1)
+            )
+        self.inputs[5][0] = 1
+        self.inputs[6][0] = 1
+        self.logits = np.empty(module.outputs["logits"].shape, np.float16)
+        self.out = module.get_dev_output("logits").buffer()
+        module._prepare()
+        self.table = module.io
+
+    def step(self, token, pos):
+        if self.module.io is not self.table:
+            raise ValueError("Decoder tensors have been rebound")
+        self.module.sync()
+        self.inputs[0][:] = self.embedding[token]
+        for field in self.inputs[1:5]:
+            field[0] = pos
+        self.region.copy_from_host(self.host)
+        self.module.device.submit_prepared(
+            [self.module._bound_launch(driver._TIMEOUT_US)]
+        )
+        self.out.copy_to_host(self.logits)
+        return self.logits[0]
+
+
 MAX_GROUP_SIZE = 8
 
 

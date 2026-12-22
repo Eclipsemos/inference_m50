@@ -83,6 +83,7 @@ def make(mode):
     engine.supported = True
     engine.mode = mode
     engine.direct = None
+    engine.decode_frame = None
     engine.decode = Module()
     engine.embedding = np.arange(128, dtype="f2").reshape(32, 4)
     engine.block = 1

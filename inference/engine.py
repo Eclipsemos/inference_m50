@@ -143,6 +143,15 @@ class QwenEngine:
             if self.block == 1:
                 self.decode.set_dev_output(output, state)
             self.states[output] = state
+        self.decode_frame = None
+        if (
+            self.has_positions
+            and self.has_mask
+            and not self.has_vision
+            and self.block == 1
+            and hasattr(runtime, "DecodeFrame")
+        ):
+            self.decode_frame = runtime.DecodeFrame.create(self.decode, self.embedding)
         self.checkpoints = {}
         self.stats = Stats()
 
@@ -301,6 +310,10 @@ class QwenEngine:
                 )
                 start += len(pending)
             else:
-                self._run(self.decode, [token], start, visual)
-                pending = [sampler.sample(self.decode.get_output("logits").numpy()[0])]
+                if self.decode_frame is not None and visual is None:
+                    scores = self.decode_frame.step(token, start)
+                else:
+                    self._run(self.decode, [token], start, visual)
+                    scores = self.decode.get_output("logits").numpy()[0]
+                pending = [sampler.sample(scores)]
                 start += 1

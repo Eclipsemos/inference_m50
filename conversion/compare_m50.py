@@ -219,13 +219,15 @@ def run(
     linked=False,
     history=False,
     device_greedy=False,
+    gguf_only=False,
 ):
     linked = linked or history or device_greedy
     if rounds < 1 or not 2 <= n <= 64:
         raise ValueError("Invalid trial length")
     before = [rt.free_bytes(d) for d in (0, 1)]
     trials = []
-    for backend in ("vendor", "driver", "compiled"):
+    backends = ("vendor", "driver") if gguf_only else ("vendor", "driver", "compiled")
+    for backend in backends:
         path = compiled if backend == "compiled" else gguf
         digest = sha(path)
         with (
@@ -265,9 +267,9 @@ def run(
         raise ValueError("Same GGUF produced different token IDs")
     return dict(
         device=0,
-        compiled_options=dict(
-            linked=linked, history=history, device_greedy=device_greedy
-        ),
+        compiled_options=None
+        if gguf_only
+        else dict(linked=linked, history=history, device_greedy=device_greedy),
         free_before=before,
         rounds=rounds,
         n=n,
@@ -280,7 +282,12 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("root", type=Path)
     p.add_argument("gguf", type=Path)
-    p.add_argument("compiled", type=Path)
+    p.add_argument(
+        "compiled",
+        type=Path,
+        nargs="?",
+        help="Omit for the same-GGUF runtime comparison only",
+    )
     p.add_argument("--linked", action="store_true")
     p.add_argument("--history", action="store_true")
     p.add_argument("--device-greedy", action="store_true")
@@ -296,6 +303,7 @@ if __name__ == "__main__":
         args.port,
         args.rounds,
         args.tokens,
+        gguf_only=args.compiled is None,
         linked=args.linked,
         history=args.history,
         device_greedy=args.device_greedy,

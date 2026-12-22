@@ -6,7 +6,7 @@ import struct
 from threading import Lock
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 import numpy as np
 
@@ -38,6 +38,36 @@ class PacketTests(unittest.TestCase):
 
 
 class DeviceTests(unittest.TestCase):
+    def test_decode_frame(self):
+        m = Mock()
+        embedding = np.broadcast_to(np.arange(1024, dtype="f2"), (248320, 1024))
+        m.inputs = {"input_1": rt.Info((1, 1, 1024), (2048, 2048, 2), np.float16, 2048)}
+        m.outputs = {
+            "logits": rt.Info((1, 1, 248320), (496640, 496640, 2), np.float16, 496640)
+        }
+        self.assertIsNone(rt.DecodeFrame.create(m, embedding))
+        for axis in ("time", "hight", "width"):
+            m.inputs[axis + "_position_ids"] = rt.Info((1, 1), (256, 4), np.int32, 256)
+        for name in ("valid_length", "current_length"):
+            m.inputs[name] = rt.Info((1,), (4,), np.int32, 256)
+        m.inputs["linear_attn_mask"] = rt.Info((1, 1), (256, 2), np.float16, 256)
+        self.assertIsNone(rt.DecodeFrame.create(m, embedding[:10]))
+        buf = m.device.allocate.return_value
+        buf.slice.side_effect = lambda off, size: SimpleNamespace(size=size, offset=off)
+        frame = rt.DecodeFrame.create(m, embedding)
+        self.assertEqual(frame.step(12, 23).shape, (1, 248320))
+        buf.copy_from_host.assert_called_once_with(frame.host)
+        np.testing.assert_array_equal(frame.inputs[0], embedding[12])
+        self.assertEqual([a.item() for a in frame.inputs[1:]], [23, 23, 23, 23, 1, 1])
+        self.assertEqual(frame.host.nbytes, 3584)
+        self.assertEqual(m.set_dev_input.call_count, 7)
+        frame.step(4, 24)
+        self.assertEqual(frame.inputs[1][0], 24)
+        m.io = None
+        with self.assertRaises(ValueError):
+            frame.step(4, 25)
+        self.assertEqual(buf.copy_from_host.call_count, 2)
+
     def test_launch_reuses_only_stable_bindings(self):
         device = SimpleNamespace(ipu=7, lock=Lock())
         m = rt.Module.__new__(rt.Module)
