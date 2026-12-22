@@ -111,19 +111,29 @@ class Stream(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def project(path, device, independent):
+def project(
+    path, device, independent, *, linked=False, history=False, device_greedy=False
+):
     if independent:
         programs = parallel_attention(load(path))
         if programs[0].constants[TABLE].shape[1] != 1024:
             raise ValueError("Expected the 0.8B comparison model")
-        model = TextModel(programs, device, chunk_size=4)
+        model = TextModel(
+            programs, device, chunk_size=4, linked=linked, history=history
+        )
         model.bind()
+        if device_greedy:
+            model.bind_greedy()
 
         def generate(ids, n):
             model.reset()
             model.prefill(ids[:-1])
             token = ids[-1]
             for _ in range(n):
+                if device_greedy:
+                    token = model.next_token(token)
+                    yield token
+                    continue
                 scores = model.forward(token)
                 if not np.isfinite(scores).all():
                     raise ValueError("Invalid scores")
@@ -198,7 +208,19 @@ def vendor(root, gguf, device, port):
                 proc.wait()
 
 
-def run(root, gguf, compiled, port, rounds, n):
+def run(
+    root,
+    gguf,
+    compiled,
+    port,
+    rounds,
+    n,
+    *,
+    linked=False,
+    history=False,
+    device_greedy=False,
+):
+    linked = linked or history or device_greedy
     if rounds < 1 or not 2 <= n <= 64:
         raise ValueError("Invalid trial length")
     before = [rt.free_bytes(d) for d in (0, 1)]
@@ -209,7 +231,14 @@ def run(root, gguf, compiled, port, rounds, n):
         with (
             vendor(root, path, 0, port)
             if backend == "vendor"
-            else project(path, 0, backend == "compiled")
+            else project(
+                path,
+                0,
+                backend == "compiled",
+                linked=linked,
+                history=history,
+                device_greedy=device_greedy,
+            )
         ) as url:
             resident = [rt.free_bytes(d) for d in (0, 1)]
             if resident[0] >= before[0] or resident[1] != before[1]:
@@ -230,8 +259,15 @@ def run(root, gguf, compiled, port, rounds, n):
             )
         )
         print(backend, "finished", flush=True)
+    if [s["tokens"] for s in trials[0]["samples"]] != [
+        s["tokens"] for s in trials[1]["samples"]
+    ]:
+        raise ValueError("Same GGUF produced different token IDs")
     return dict(
         device=0,
+        compiled_options=dict(
+            linked=linked, history=history, device_greedy=device_greedy
+        ),
         free_before=before,
         rounds=rounds,
         n=n,
@@ -245,6 +281,9 @@ if __name__ == "__main__":
     p.add_argument("root", type=Path)
     p.add_argument("gguf", type=Path)
     p.add_argument("compiled", type=Path)
+    p.add_argument("--linked", action="store_true")
+    p.add_argument("--history", action="store_true")
+    p.add_argument("--device-greedy", action="store_true")
     p.add_argument("--port", type=int, default=18079)
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--tokens", type=int, default=8)
@@ -257,6 +296,9 @@ if __name__ == "__main__":
         args.port,
         args.rounds,
         args.tokens,
+        linked=args.linked,
+        history=args.history,
+        device_greedy=args.device_greedy,
     )
     with args.o.open("x") as f:
         print(json.dumps(row), file=f)

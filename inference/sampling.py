@@ -37,6 +37,19 @@ class Sampling:
             )
 
 
+def greedy(logits):
+    if logits.dtype == np.float16:
+        # Positive halves are ordered as signed integers, above all negatives.
+        # Check both NaN signs and fall back on zeros (including -0 ties).
+        bits = logits.reshape(-1).view(np.int16)
+        index = int(bits.argmax())
+        if 0 < int(bits[index]) <= 0x7C00 and int(bits.view(np.uint16).max()) <= 0xFC00:
+            return index
+    if logits.dtype == np.float32:
+        return int(logits.argmax())
+    return int(logits.astype(np.float32).argmax())
+
+
 class Sampler:
     def __init__(self, settings):
         self.settings = settings
@@ -45,6 +58,15 @@ class Sampler:
 
     def sample(self, logits):
         cfg = self.settings
+        if (
+            (cfg.temperature == 0 or cfg.top_k == 1)
+            and cfg.repeat_penalty == 1
+            and not cfg.presence_penalty
+            and not cfg.frequency_penalty
+        ):
+            token = greedy(logits)
+            self.counts[token] = self.counts.get(token, 0) + 1
+            return token
         scores = logits.astype(np.float32).reshape(-1)
         if self.counts and (
             cfg.repeat_penalty != 1 or cfg.presence_penalty or cfg.frequency_penalty

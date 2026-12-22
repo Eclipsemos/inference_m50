@@ -124,6 +124,26 @@ class Tests(unittest.TestCase):
                 x = np.append(chunk, np.array(tail, dtype="f2"))
                 self.assertEqual(greedy(x), int(x.astype("f4").argmax()))
 
+    def test_sampler_fast_path(self):
+        for cfg in [Sampling(), Sampling(temperature=0.8, top_k=1)]:
+            sampler = sampling.Sampler(cfg)
+            cases = [
+                [-5, -2, -4],
+                [-0.0, 0.0, -1],
+                [0, 3, 3],
+                [1, np.nan, 2],
+                [np.inf, 1, 0],
+                [2, 1, -np.nan],
+            ]
+            for values in cases:
+                x = np.array(values, dtype="f2")
+                self.assertEqual(sampler.sample(x), int(x.astype("f4").argmax()))
+            self.assertEqual(sum(sampler.counts.values()), len(cases))
+        x = np.array([2, 1.5], dtype="f2")
+        sampler = sampling.Sampler(Sampling(repeat_penalty=2))
+        self.assertEqual([sampler.sample(x), sampler.sample(x)], [0, 1])
+        np.testing.assert_array_equal(x, [2, 1.5])
+
     def test_random(self):
         rng = np.random.default_rng(93)
         for dtype in ("f2", "f4", "f8"):

@@ -49,7 +49,7 @@ python -m inference.hmm example.hmm
 
 ## 当前进展
 
-[M11](docs/reports/qwen35/m11.md) 支持用 `--linked` 把 0.8B 解码图合并为每步一次提交。使用 M11.4 预排包和 M11.7 运行时，SatHex 卡 0 同轮短请求实测，自研编译包 **5.73 token/s**，同一运行时加载后摩包 **53.58 token/s**。M11.10 使用 `--history --device-greedy`，短请求对照为 **8.75 与 49.41 token/s**，首 token 分别为 412 与 98 毫秒。历史较长时会变慢。权重格式、图和生成结果有差异。实测条件及加载顺序限制见报告。
+[M11](docs/reports/qwen35/m11.md) 支持用 `--linked` 把 0.8B 解码图合并为每步一次提交。SatHex 卡 0 的[三方流式测试](docs/reports/qwen35/m11.md#m1111-三条流式推理路径)中，后摩服务 **60.04 token/s**，项目运行时加载同一后摩 GGUF 为 **52.72 token/s**，48 个输出 ID 一致。项目运行时使用 M11.4 自研编译包及 `--history --device-greedy` 为 **8.61 token/s**。历史较长时会变慢。权重格式、图和生成结果有差异。实测条件及加载顺序限制见报告。
 
 M10 缩小矩阵写回范围，按列分块，并融合前馈层的投影归并与激活。与同轮重测的 M9 独立编译包相比，Qwen3.5-0.8B 和 2B 的短文本解码分别提高 **19.4% 和 28.0%**，绑定显存分别减少 **17.6% 和 4.4%**。详见 [M10 实测与复现](docs/reports/qwen35/m10.md) 和 [同一 GGUF 的运行时对照](docs/benchmarks.md#同一份后摩-gguf)。
 
