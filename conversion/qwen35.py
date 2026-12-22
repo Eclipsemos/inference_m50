@@ -431,6 +431,7 @@ class TextModel:
         wide_io=True,
         staged=True,
         batched_history=False,
+        wide_history=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -486,6 +487,7 @@ class TextModel:
                 columns=shared_dots and history_columns,
                 fused=shared_dots and history_columns and fused_update,
                 batched=batched_history,
+                wide=batched_history and wide_history,
             )
         self.paired = linked if paired is None else paired
         if self.paired:

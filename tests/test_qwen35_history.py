@@ -39,6 +39,15 @@ class HistoryTests(unittest.TestCase):
             opts = dict(shared=True, columns=True, fused=True)
             old = history(cap, **opts)
             data = history(cap, batched=True, **opts)
+            wide = history(cap, batched=True, wide=True, **opts)
+            self.assertEqual(_layout(data), _layout(wide))
+            self.assertTrue(link([wide, wide]))
+            self.assertEqual(
+                np.count_nonzero((_section(wide)[1] & 127) == 0x43),
+                16 + 32 + 64 + 24 + 16,
+            )
+            with self.assertRaises(ValueError):
+                history(cap, wide=True, **opts)
             self.assertEqual(_layout(old), _layout(data))
             self.assertNotEqual(old, data)
             self.assertTrue(link([data, data]))

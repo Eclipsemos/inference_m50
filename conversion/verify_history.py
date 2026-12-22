@@ -91,11 +91,19 @@ def validate(device):
 
 
 def compare_rows(
-    device, *, shared=False, columns=False, fused=False, batched=False, cap=64
+    device,
+    *,
+    shared=False,
+    columns=False,
+    fused=False,
+    batched=False,
+    wide=False,
+    cap=64,
 ):
     from statistics import median
     from .xh2_link import Linked
 
+    batched = batched or wide
     fused = fused or batched
     data = [
         history(
@@ -104,7 +112,8 @@ def compare_rows(
             shared=columns or fused or (shared and i),
             columns=fused or (columns and i),
             fused=batched or (fused and i),
-            batched=batched and i,
+            batched=wide or (batched and i),
+            wide=wide and i,
         )
         for i in (False, True)
     ]
@@ -126,7 +135,7 @@ def compare_rows(
         a, b = [m.get_output(name).numpy() for m in mods]
         if not (np.isfinite(a).all() and np.isfinite(b).all()):
             raise ValueError(f"Nonfinite output at {step} {name}")
-        if not batched:
+        if not batched or wide:
             np.testing.assert_array_equal(
                 a.view("u4"), b.view("u4"), err_msg=f"{step} {name}"
             )
@@ -208,7 +217,8 @@ def compare_rows(
         fused_update=fused,
         batched=batched,
         peaks=peaks,
-        bitwise=not batched,
+        bitwise=not batched or wide,
+        wide=wide,
         guards=True,
     )
 
@@ -292,6 +302,7 @@ if __name__ == "__main__":
     )
     p.add_argument("--shared-dots", action="store_true")
     p.add_argument("--capacity", type=int, choices=(64, 256), default=64)
+    p.add_argument("--wide-history", action="store_true")
     p.add_argument("--batched-history", action="store_true")
     p.add_argument("--fused-update", action="store_true")
     p.add_argument("--history-columns", action="store_true")
@@ -306,15 +317,18 @@ if __name__ == "__main__":
                 args.history_columns,
                 args.fused_update,
                 args.batched_history,
+                args.wide_history,
                 bool(args.model or args.paired),
             )
         )
         > 1
     ):
         p.error("Choose one standalone kernel comparison")
-    if args.capacity != 64 and not (args.fused_update or args.batched_history):
+    if args.capacity != 64 and not (
+        args.fused_update or args.batched_history or args.wide_history
+    ):
         p.error(
-            "Use --fused-update or --batched-history for the 256-position kernel test"
+            "Use --fused-update, --wide-history or --batched-history for the 256-position kernel test"
         )
     if bool(args.model) != bool(args.refs):
         p.error("Supply model and CPU references together")
@@ -331,6 +345,7 @@ if __name__ == "__main__":
                 columns=args.history_columns,
                 fused=args.fused_update,
                 batched=args.batched_history,
+                wide=args.wide_history,
                 cap=args.capacity,
             )
             if args.paired
@@ -338,6 +353,7 @@ if __name__ == "__main__":
             or args.history_columns
             or args.fused_update
             or args.batched_history
+            or args.wide_history
             else validate(args.device)
         )
     )

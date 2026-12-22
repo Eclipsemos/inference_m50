@@ -255,7 +255,94 @@ def _fma_row(c):
             c.fma(8 + col, 16 + a, 25)
 
 
-def _update_columns(c, batched):
+def _scale_dots(c):
+    """The even hart scales the shared dot pairs once, newest first."""
+    from inference.xh2_te_codegen import _issue
+    from inference.xh2_te import _barrier
+
+    c.add(20, 0, 17)
+    c.add(9, 0, 18)
+    c.add(21, 0, 15)
+    c.i("csrrs", 28, 0, 0xCF2)
+    c.i("andi", 28, 28, 1)
+    skip = len(c.words)
+    c.words.extend([0, 0])
+    c.load(26, 13)
+    with c.countdown(21):
+        c.add(20, -1056)
+        c.i("ld", 27, 20, 1024)
+        c.i("ld", 26, 9, 0)
+        c.fp("bits", 23, 27)
+        c.fp("bits", 24, 26)
+        c.i("srli", 26, 26, 32)
+        c.fp("bits", 25, 26)
+        c.fp("mul", 24, 24, 26)
+        c.fp("mul", 25, 25, 26)
+        c.fp("mul", 26, 26, 23)
+        c.store(24, 9, 0)
+        c.store(25, 9, 4)
+        c.add(9, 8)
+    c.words[skip] = _branch(28, 0, 4 * (len(c.words) - skip))
+    c.words[skip + 1] = _branch(21, 0, 4 * (len(c.words) - skip - 1)) & ~(1 << 12)
+    c.words.extend(_issue(_barrier(), {}))
+
+
+def _wide_update(c):
+    from .qwen35_wide import out4
+
+    c.word(112 << 25 | 30 << 15 | 8 << 7 | 83, "fp_raw")
+    _scale_dots(c)
+    # Keep the Q.K bits in x8 across the stripes. Each 12-column pass
+    # leaves f24..27 for deltas and f28..29 for the scaled coefficients.
+    for n, count in [(12, 4), (8, 2)]:
+        with c.loop(6, count):
+            for j in range(2 * n):
+                c.fp("bits", j, 0)
+            c.add(22, 0, 19)
+            c.add(9, 0, 18)
+            c.add(21, 0, 15)
+            skip = len(c.words)
+            c.words.append(0)
+            with c.countdown(21):
+                c.add(22, -1056)
+                c.i("ld", 26, 9, 0)
+                regs = (23, 24, 25, 29, 30, 31)[: n // 2]
+                for j, r in enumerate(regs):
+                    c.i("ld", r, 22, 8 * j)
+                c.fp("bits", 28, 26)
+                c.i("srli", 26, 26, 32)
+                c.fp("bits", 29, 26)
+                for j, r in enumerate(regs):
+                    f = 24 + 2 * (j % 2)
+                    c.fp("bits", f, r)
+                    c.i("srli", r, r, 32)
+                    c.fp("bits", f + 1, r)
+                    for i in range(2):
+                        c.fma(2 * j + i, f + i, 28)
+                        c.fma(n + 2 * j + i, f + i, 29)
+                c.add(9, 8)
+            c.words[skip] = _branch(21, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
+            c.load(31, 14)
+            c.fp("bits", 30, 8)
+            c.const(29, 128**-0.5)
+            for i in range(0, n, 4):
+                _pairs(c, 12, 24, 26)
+                c.add(12, 16)
+                for j in range(4):
+                    c.fp("sub", 24 + j, 24 + j, i + j)
+                for j in range(4):
+                    c.fp("mul", 24 + j, 24 + j, 31)
+                out4(c, 19, (24, 25, 26, 27))
+                for j in range(4):
+                    c.fp("mul", 24 + j, 24 + j, 30)
+                for j in range(4):
+                    c.fp("add", 24 + j, n + i + j, 24 + j)
+                for j in range(4):
+                    c.fp("mul", 24 + j, 24 + j, 29)
+                out4(c, 16, (24, 25, 26, 27))
+
+
+def _update_columns(c, batched, wide=False):
     """Fuse the rank-one update into the loop over stripes of eight columns."""
     from .qwen35_wide import out4
 
@@ -269,6 +356,9 @@ def _update_columns(c, batched):
             c.fp("add", 30, 30, 8 + j)
         c.add(10, 16)
         c.add(11, 16)
+    if wide:
+        _wide_update(c)
+        return
     c.load(29, 13)
     c.const(28, 1)
     c.load(31, 14)
@@ -359,7 +449,7 @@ def _last_dot(c):
     c.words[solo + 1] = _branch(29, 0, 4 * (len(c.words) - solo - 1)) & ~(1 << 12)
 
 
-def _shared_prefix(c, capacity, columns, fused, batched=False):
+def _shared_prefix(c, capacity, columns, fused, batched=False, wide=False):
     """Each hart computes alternating pairs of inner products for its head."""
     from inference.xh2_te_codegen import WORKSPACE_OFFSET
 
@@ -388,7 +478,7 @@ def _shared_prefix(c, capacity, columns, fused, batched=False):
         _batch_prefix(c)
     else:
         _pair_prefix(c)
-    _finish_prefix(c, columns, fused, batched)
+    _finish_prefix(c, columns, fused, batched, wide)
 
 
 def _pair_prefix(c):
@@ -405,7 +495,7 @@ def _pair_prefix(c):
     c.words[skip] = _branch(21, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
 
 
-def _finish_prefix(c, columns, fused, batched):
+def _finish_prefix(c, columns, fused, batched, wide):
     from inference.xh2_te import _barrier
     from inference.xh2_te_codegen import _issue
 
@@ -417,7 +507,7 @@ def _finish_prefix(c, columns, fused, batched):
     # completion sequence for the kernel exit, once per invocation.
     c.words.extend(_issue(_barrier(), {}))
     if fused:
-        _update_columns(c, batched)
+        _update_columns(c, batched, wide)
         return
     c.load(1, 13)
     c.add(20, 0, 17)
@@ -447,8 +537,17 @@ def _finish_prefix(c, columns, fused, batched):
 
 
 def history(
-    capacity, *, paired=True, shared=False, columns=False, fused=False, batched=False
+    capacity,
+    *,
+    paired=True,
+    shared=False,
+    columns=False,
+    fused=False,
+    batched=False,
+    wide=False,
 ):
+    if wide and not batched:
+        raise ValueError("Wide update requires batched history")
     if type(capacity) is not int or not 1 <= capacity <= 256:
         raise ValueError("Expected 1..256 history rows")
     if shared and not paired:
@@ -509,7 +608,7 @@ def history(
         )
     c.add(19, 512)
     if fused:
-        _shared_prefix(c, capacity, columns, True, batched)
+        _shared_prefix(c, capacity, columns, True, batched, wide)
     else:
         _unfused(c, capacity, paired, shared, columns)
     offset = 4 * (len(c.words) - guard)
@@ -608,6 +707,7 @@ def upgrade(
     columns=False,
     fused=False,
     batched=False,
+    wide=False,
 ):
     p = programs[0]
     old = recurrent(unroll=8, block=4)
@@ -618,6 +718,7 @@ def upgrade(
         columns=columns,
         fused=fused,
         batched=batched,
+        wide=wide,
     )
     if sum(s.data == old for s in p.steps) != 18:
         raise ValueError("History requires all 18 scheduled delta kernels")

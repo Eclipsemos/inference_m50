@@ -29,7 +29,7 @@ python3 -m conversion.qwen35 run m141-08.xh2 "$MODEL/tokenizer.json" \
   --device-greedy --split-rms --te-controls --batched-history
 ```
 
-[批量计算历史内积](../reports/qwen35/m11.md#m1133-批量计算历史内积)可在单卡 `run` 或独立服务中用 `--batched-history` 启用。它包含 `--history`，会改变 FP32 舍入。原型曾出现设备超时，默认关闭。保留原有计算顺序时，将示例中的 `--batched-history` 换成 `--history`。
+[批量计算历史内积](../reports/qwen35/m11.md#m1133-批量计算历史内积)可在单卡 `run` 或独立服务中用 `--batched-history` 启用。它包含 `--history`，会改变 FP32 舍入。M11.35 在此模式下自动[共享衰减系数](../reports/qwen35/m11.md#m1135-共享衰减系数与扩大历史更新列数)，无需重新编译模型。原型曾出现设备超时，默认关闭。保留原有计算顺序时，将示例中的 `--batched-history` 换成 `--history`。
 
 对于 M10、M11.4、M11.14 和 M11.31 的 0.8B 包，在 `run` 或独立服务命令后增加 `--linked` 可试用[一次提交的解码图](../reports/qwen35/m11.md)。该选项包含并行注意力，单卡使用。与官方 GGUF 共卡时请注意报告中的加载顺序限制。
 
