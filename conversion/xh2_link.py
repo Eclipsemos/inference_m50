@@ -29,6 +29,7 @@ _PARALLEL = {
     "qwen35_qkv_norm",
     "qwen35_delta_four",
     "qwen35_delta_pairs",
+    "qwen35_history",
     "qwen35_rms_pairs",
     "parallel_swiglu",
     "qwen35_te_swiglu",

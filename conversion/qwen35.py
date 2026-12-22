@@ -412,6 +412,7 @@ class TextModel:
         wide=None,
         resident=None,
         linear_wide=None,
+        history=False,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -439,6 +440,11 @@ class TextModel:
             or (chunk_size > 1 and not self.fused)
         ):
             raise ValueError("Invalid prefill chunk size or program")
+        self.history = history
+        if history:
+            from .qwen35_history import upgrade as expand_history
+
+            programs = expand_history(programs, self.capacity)
         self.paired = linked if paired is None else paired
         if self.paired:
             from .qwen35_pairs import upgrade
@@ -602,6 +608,11 @@ if __name__ == "__main__":
     run.add_argument("--count", type=int, default=4)
     run.add_argument("--group-size", type=int)
     run.add_argument("--linked", action="store_true")
+    run.add_argument(
+        "--history",
+        action="store_true",
+        help="Use linked short-context delta history (changes FP32 rounding)",
+    )
     run.add_argument("--parallel-attention", action="store_true")
     args = parser.parse_args()
     if args.action == "compile":
@@ -635,11 +646,16 @@ if __name__ == "__main__":
 
         tok = Tokenizer.from_file(str(args.tokenizer))
         programs = load(args.path)
+        args.linked |= args.history
         if args.parallel_attention or args.linked:
             programs = parallel_attention(programs)
         if args.second_device is None:
             model = TextModel(
-                programs, args.device, group_size=args.group_size, linked=args.linked
+                programs,
+                args.device,
+                group_size=args.group_size,
+                linked=args.linked,
+                history=args.history,
             )
         else:
             from .qwen35_split import SplitModel

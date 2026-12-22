@@ -1,0 +1,189 @@
+"""Short-context Gated DeltaNet via the exact rank-one expansion in real arithmetic.
+
+Each stored row holds K, beta * (V - prediction), decay and seven pad
+floats. Walk rows backwards, multiplying intervening decays (including
+the current one). No division, truncation or host-side state update.
+The changed FP32 reduction order makes this path opt-in.
+"""
+
+from dataclasses import replace
+from .graph import plan
+from .qwen35_kernels import recurrent
+from .qwen35_kernels import Kernel, tensor, parallel, partition
+from inference.xh2_vector import _branch
+
+
+def _pairs(c, base, f, x):
+    for j in range(2):
+        c.i("ld", x + j, base, j * 8)
+    for j in range(2):
+        c.fp("bits", f + 2 * j, x + j)
+        c.i("srli", x + j, x + j, 32)
+        c.fp("bits", f + 2 * j + 1, x + j)
+
+
+def _sum4(c, a):
+    c.fp("add", a, a, a + 1)
+    c.fp("add", a + 2, a + 2, a + 3)
+    c.fp("add", a, a, a + 2)
+
+
+def history(capacity):
+    if type(capacity) is not int or not 1 <= capacity <= 256:
+        raise ValueError("Expected 1..256 history rows")
+    shape = (16, 128)
+    c = Kernel(
+        [
+            tensor("q", shape),
+            tensor("k", shape),
+            tensor("v", shape),
+            tensor("decay", (16,)),
+            tensor("beta", (1, 16)),
+            tensor("position", (1,), "int32"),
+        ],
+        [tensor("y", shape), tensor("delta_state", (16, capacity, 264))],
+    )
+    # Two harts per head, each computes 64 values, both sum all keys.
+    for ptr in (12, 16):
+        partition(c, ptr, 256)
+    c.i("lw", 15, 15, 0)
+    c.li(6, capacity)
+    guard = len(c.words)
+    c.words.append(0)
+    c.i("andi", 27, 28, 1)
+    c.i("srli", 28, 28, 1)
+    for ptr, width in [(10, 512), (11, 512), (13, 4), (14, 4), (17, capacity * 1056)]:
+        c.li(29, width)
+        c.r("mul", 29, 29, 28)
+        c.r("add", ptr, ptr, 29)
+    c.li(29, 256)
+    c.r("mul", 27, 27, 29)
+    c.li(6, 1056)
+    c.r("mul", 6, 15, 6)
+    c.r("add", 17, 17, 6)
+    c.load(1, 13)
+    c.load(2, 14)
+    c.const(3, 128**-0.5)
+    c.const(0, 0)
+    # Write K and d; only hart 0 in each pair writes the decay.
+    c.words.append(_branch(27, 0, 8))
+    c.store(1, 17, 1024)
+    c.r("add", 19, 17, 27)
+    c.r("add", 18, 11, 27)
+    for i in range(32):
+        c.i("ld", 20, 18, 8 * i)
+        off = 8 * i
+        c.word(
+            (off >> 5) << 25 | 20 << 20 | 19 << 15 | 3 << 12 | (off & 31) << 7 | 0x23,
+            "sd",
+        )
+    c.add(19, 512)
+    # Each hart writes one disjoint half of the new delta. Output used as scratch for weighted Q.
+    for i in range(32):
+        off = i * 8
+        for base in (19, 16):
+            c.word(
+                (off >> 5) << 25 | base << 15 | 3 << 12 | (off & 31) << 7 | 0x23, "sd"
+            )
+    c.add(20, 0, 17)
+    c.add(21, 0, 15)
+    c.add(22, 0, 19)
+    # x20 and x22 walk K and delta in lockstep. f1 carries the cumulative
+    # decay. f2 and f3 retain beta and the query scale until the last loop.
+    skip = len(c.words)
+    c.words.append(0)
+    with c.countdown(21):
+        c.add(20, -1056)
+        c.add(22, -1056)
+        c.add(23, 0, 20)
+        c.add(24, 0, 11)
+        c.add(25, 0, 10)
+        # Compute the two coefficients (K_old dot K, K_old dot Q).
+        for j in range(8):
+            c.fp("add", 4 + j, 0, 0)
+        with c.loop(7, 32):
+            for j in range(3):
+                _pairs(c, 23 + j, 12 + 4 * j, 26 + 2 * j)
+            for j in range(4):
+                c.fp("mul", 16 + j, 12 + j, 16 + j)
+                c.fp("mul", 20 + j, 12 + j, 20 + j)
+            for j in range(8):
+                c.fp("add", 4 + j, 4 + j, 16 + j)
+            for ptr in (23, 24, 25):
+                c.add(ptr, 16)
+        for a in (4, 8):
+            _sum4(c, a)
+            c.fp("mul", a, a, 1)
+        c.load(5, 20, 1024)
+        c.fp("mul", 1, 1, 5)
+        # Accumulate delta_old times both coefficients.
+        c.add(23, 0, 19)
+        c.add(24, 0, 16)
+        c.add(25, 0, 22)
+        with c.loop(7, 16):
+            for j in range(3):
+                _pairs(c, 23 + j, 12 + 4 * j, 26 + 2 * j)
+            for j in range(4):
+                c.fp("mul", 24 + j, 20 + j, 4)
+                c.fp("mul", 20 + j, 20 + j, 8)
+            for j in range(4):
+                c.fp("add", 12 + j, 12 + j, 24 + j)
+                c.fp("add", 16 + j, 16 + j, 20 + j)
+                c.store(12 + j, 23, 4 * j)
+                c.store(16 + j, 24, 4 * j)
+            for ptr in (23, 24, 25):
+                c.add(ptr, 16)
+    c.words[skip] = _branch(15, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
+    # Add the current rank-one update, then scale the output.
+    c.const(4, 0)
+    with c.loop(7, 32):
+        _pairs(c, 10, 8, 26)
+        _pairs(c, 11, 12, 28)
+        for j in range(4):
+            c.fp("mul", 8 + j, 8 + j, 12 + j)
+        for j in range(4):
+            c.fp("add", 4, 4, 8 + j)
+        c.add(10, 16)
+        c.add(11, 16)
+    with c.loop(7, 16):
+        for j, ptr in enumerate((12, 19, 16)):
+            _pairs(c, ptr, 8 + 4 * j, 26 + 2 * j)
+        for j in range(4):
+            c.fp("sub", 8 + j, 8 + j, 12 + j)
+        for j in range(4):
+            c.fp("mul", 8 + j, 8 + j, 2)
+        for j in range(4):
+            c.store(8 + j, 19, 4 * j)
+            c.fp("mul", 8 + j, 8 + j, 4)
+        for j in range(4):
+            c.fp("add", 16 + j, 16 + j, 8 + j)
+        for j in range(4):
+            c.fp("mul", 16 + j, 16 + j, 3)
+            c.store(16 + j, 16, 4 * j)
+        for ptr in (12, 16, 19):
+            c.add(ptr, 16)
+    c.words[guard] = (_branch(15, 6, 4 * (len(c.words) - guard)) & ~(7 << 12)) | (
+        7 << 12
+    )
+    return parallel(c, "qwen35_history")
+
+
+def upgrade(programs, capacity):
+    p = programs[0]
+    old = recurrent(unroll=8, block=4)
+    new = history(capacity)
+    if sum(s.data == old for s in p.steps) != 18:
+        raise ValueError("History requires all 18 scheduled delta kernels")
+    steps = [
+        replace(s, data=new, inputs=(*s.inputs, "position")) if s.data == old else s
+        for s in p.steps
+    ]
+    layout = plan(
+        steps,
+        p.constants,
+        p.outputs,
+        separate_tiles=p.plan.get("separate_tiles", False),
+    )
+    if any(layout[k] != p.plan[k] for k in ("cache", "feeds", "allocation")):
+        raise ValueError("History changed the graph interface")
+    return {0: replace(p, steps=steps, plan=layout)}

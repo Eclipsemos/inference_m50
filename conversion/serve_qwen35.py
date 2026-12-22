@@ -67,9 +67,11 @@ def parse(body, chat, tokenizer, capacity, model_id=MODEL):
 
 
 class Worker:
-    def __init__(self, programs, device, entries, linked=False):
+    def __init__(self, programs, device, entries, linked=False, history=False):
         self.device = device
-        self.model = TextModel(programs, device, chunk_size=4, linked=linked)
+        self.model = TextModel(
+            programs, device, chunk_size=4, linked=linked, history=history
+        )
         self.model.bind()
         self.cache = PrefixCache(self.model, entries)
 
@@ -220,7 +222,16 @@ class Handler(BaseHTTPRequestHandler):
         )
 
 
-def build(model, tokenizer, devices, port, entries=2, parallel=False, linked=False):
+def build(
+    model,
+    tokenizer,
+    devices,
+    port,
+    entries=2,
+    parallel=False,
+    linked=False,
+    history=False,
+):
     from tokenizers import Tokenizer
 
     if not devices or len(set(devices)) != len(devices):
@@ -232,9 +243,10 @@ def build(model, tokenizer, devices, port, entries=2, parallel=False, linked=Fal
     ):
         raise ValueError("Check Qwen3.5 tokenizer")
     programs = load(model)
+    linked = linked or history
     if parallel or linked:
         programs = parallel_attention(programs)
-    workers = [Worker(programs, d, entries, linked) for d in devices]
+    workers = [Worker(programs, d, entries, linked, history) for d in devices]
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.model_id = {1024: MODEL, 2048: "qwen3.5-2b-xh2"}[
         programs[0].constants[TABLE].shape[1]
@@ -255,6 +267,11 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=18068)
     parser.add_argument("--entries", type=int, default=2)
     parser.add_argument("--linked", action="store_true")
+    parser.add_argument(
+        "--history",
+        action="store_true",
+        help="Use linked short-context delta history (changes FP32 rounding)",
+    )
     parser.add_argument("--parallel-attention", action="store_true")
     args = parser.parse_args()
     with build(
@@ -265,6 +282,7 @@ if __name__ == "__main__":
         args.entries,
         args.parallel_attention,
         args.linked,
+        args.history,
     ) as service:
         print(
             f"Serving {service.model_id} on http://127.0.0.1:{service.server_port}",
