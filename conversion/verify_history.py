@@ -95,7 +95,14 @@ def run(path, device, refs):
     specs = []
     for enabled in (False, True):
         before = rt.free_bytes(device)
-        m = TextModel(programs, device, chunk_size=4, linked=True, history=enabled)
+        m = TextModel(
+            programs,
+            device,
+            chunk_size=4,
+            linked=True,
+            history=enabled,
+            link_prefill=False,
+        )
         m.bind()
         models.append(m)
         specs.append(

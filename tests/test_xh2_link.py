@@ -50,6 +50,40 @@ class LinkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 xl.link(blobs)
 
+    def test_prefix_selection(self):
+        from conversion.block import Pipeline
+
+        pipe = Pipeline([], None, {}, {})
+        pipe.modules = [Mock(), Mock(), Mock()]
+        pipe.linked = Mock()
+        prefix = Mock()
+        pipe.prefixes[2] = prefix
+        pipe.run({}, skip_tail=2)
+        prefix.run.assert_called_once_with()
+        pipe.linked.run.assert_not_called()
+        pipe.run({})
+        pipe.linked.run.assert_called_once_with()
+        pipe.run({}, skip_tail=1)
+        pipe.modules[0].run.assert_called_once_with(sync=True)
+        pipe.modules[2].run.assert_not_called()
+        with self.assertRaises(ValueError):
+            pipe.run({}, skip_tail=3)
+
+    def test_chunk_inputs(self):
+        from conversion.qwen35_prefill import Prefill
+
+        chunk = Prefill.__new__(Prefill)
+        chunk.chunk = 4
+        chunk.linked = Mock()
+        mod = Mock()
+        chunk.feeds = {("position", 3): (mod, "position")}
+        chunk.run([{"position": i} for i in range(4)])
+        mod.set_input.assert_called_once_with("position", 3)
+        chunk.linked.run.assert_called_once_with()
+        with self.assertRaises(ValueError):
+            chunk.run([])
+        chunk.linked.run.assert_called_once_with()
+
     def test_rebinding(self):
         plan = xl.Linked.__new__(xl.Linked)
         plan.device = Mock()

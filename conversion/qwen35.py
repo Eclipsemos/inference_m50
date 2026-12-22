@@ -413,6 +413,7 @@ class TextModel:
         resident=None,
         linear_wide=None,
         history=False,
+        link_prefill=None,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -466,6 +467,9 @@ class TextModel:
 
             programs = upgrade_linear(programs)
         self.linked = linked
+        self.link_prefill = linked if link_prefill is None else link_prefill
+        if self.link_prefill and not linked:
+            raise ValueError("Linked prefill requires linked decoding")
         self.chunk_size = chunk_size
         self.chunk = None
         default_group = MAX_GROUP_SIZE if self.fused else 1
@@ -489,7 +493,11 @@ class TextModel:
             from .qwen35_prefill import Prefill
 
             self.chunk = Prefill(
-                self.session, self.tail, self.group_size, self.chunk_size
+                self.session,
+                self.tail,
+                self.group_size,
+                self.chunk_size,
+                linked=self.link_prefill,
             )
 
         pipe = self.session.pipelines[0]
@@ -498,6 +506,13 @@ class TextModel:
 
             pipe.linked = Linked(
                 [s.data for s in self.session.variants[0].steps], pipe.modules
+            )
+        if self.link_prefill and self.tail not in pipe.prefixes:
+            from .xh2_link import Linked
+
+            pipe.prefixes[self.tail] = Linked(
+                [s.data for s in self.session.variants[0].steps[: -self.tail]],
+                pipe.modules[: -self.tail],
             )
 
     @staticmethod

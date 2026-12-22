@@ -113,7 +113,7 @@ def expand(steps, chunk=CHUNK):
 
 
 class Prefill:
-    def __init__(self, session, tail, group_size, chunk=CHUNK):
+    def __init__(self, session, tail, group_size, chunk=CHUNK, *, linked=False):
         if type(chunk) is not int or chunk not in CHUNKS:
             raise ValueError("Invalid chunk size")
         self.chunk = chunk
@@ -126,6 +126,8 @@ class Prefill:
         wide_results = {}
         self.feeds = {}
         modules = []
+        blobs = []
+        self.linked = None
         lanes_used = []
         kernels = {s.data: m for s, m in zip(p.steps, pipe.modules, strict=True)}
         # The four lanes have the decoder's original activation lifetimes.
@@ -199,7 +201,14 @@ class Prefill:
                     lanes[name, i] = mod.get_dev_output(arg)
             mod._prepare()
             modules.append(mod)
+            blobs.append(data)
             lanes_used.append(i)
+        # Only four-position batches fit a single link table on all supported
+        # schedules. Larger and partial batches retain grouped submissions.
+        if linked and chunk == CHUNK and len(modules) <= 4096:
+            from .xh2_link import Linked
+
+            self.linked = Linked(blobs, modules)
         self.groups = list(launch_groups(modules, group_size))
         self.prepared = True
         self.partial = {
@@ -222,5 +231,8 @@ class Prefill:
         for (name, i), (mod, arg) in self.feeds.items():
             if i < len(rows):
                 mod.set_input(arg, rows[i][name])
+        if self.linked is not None and len(rows) == self.chunk:
+            self.linked.run()
+            return
         for group in self.partial.get(len(rows), self.groups):
             rt.run_group(group, prepared=self.prepared)

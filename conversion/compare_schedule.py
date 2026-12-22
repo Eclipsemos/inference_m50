@@ -57,8 +57,12 @@ def run(
     wide=False,
     pin=False,
     linear_wide=False,
+    link_prefill=False,
+    history=False,
 ):
-    layout = layout or wide or pin or linear_wide
+    if history and not link_prefill:
+        raise ValueError("History comparison requires linked prefill")
+    layout = layout or wide or pin or linear_wide or link_prefill
     if n < 2 or rounds < 2:
         raise ValueError("Expected at least two tokens and rounds")
     models = []
@@ -77,9 +81,11 @@ def run(
             chunk_size=chunk,
             linked=layout or pairs_only or (bool(models) and linked),
             paired=layout or (bool(models) and pairs_only),
-            wide=linear_wide or pin or (bool(models) and wide),
-            resident=linear_wide or (pin and bool(models)),
-            linear_wide=linear_wide and bool(models),
+            wide=link_prefill or linear_wide or pin or (bool(models) and wide),
+            resident=link_prefill or linear_wide or (pin and bool(models)),
+            linear_wide=link_prefill or (linear_wide and bool(models)),
+            link_prefill=link_prefill and bool(models),
+            history=history,
         )
         model.bind()
         prepared = bool(models) or not cold_baseline
@@ -99,6 +105,8 @@ def run(
                 wide=model.wide,
                 pinned_operands=model.resident,
                 linear_wide=model.linear_wide,
+                history=model.history,
+                link_prefill=model.link_prefill,
                 prepared=prepared,
                 steps=p.plan["steps"],
                 width=p.constants[TABLE].shape[1],
@@ -173,6 +181,12 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare wide convolution and BF16 control projections",
     )
+    p.add_argument(
+        "--link-prefill",
+        action="store_true",
+        help="Compare grouped vs linked prefill on linked decoders",
+    )
+    p.add_argument("--history", action="store_true")
     p.add_argument("--linked", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
@@ -198,6 +212,8 @@ if __name__ == "__main__":
         wide=args.wide,
         pin=args.pin,
         linear_wide=args.linear_wide,
+        link_prefill=args.link_prefill,
+        history=args.history,
     )
     after = rt.free_bytes(args.device)
     if before != after:
