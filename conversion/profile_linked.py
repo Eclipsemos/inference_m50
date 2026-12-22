@@ -144,6 +144,7 @@ def run(path, device, *, segmented=False):
         grouped_attention=segmented,
         residual_sums=False,
         grouped_packs=False,
+        stream_projections=False,
         interleaved=segmented,
     )
     m.bind()

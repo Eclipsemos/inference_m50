@@ -7,7 +7,7 @@ import struct
 
 from .xh2_isa import Instruction, PACKETS, F3, SYSTEM, decode
 from .xh2_te import Address, N, LARGE, program
-from .xh2_vector import IO_OFFSET, _emit
+from .xh2_vector import IO_OFFSET, _emit, _branch
 
 WORKSPACE_OFFSET = 296
 PAGE = 2048
@@ -15,10 +15,11 @@ PAGE_REGS = (28, 29, 30, 7, 8, 9, 10, 11, 12, 13, 18, 19)
 
 
 def _jump(offset, rd=0):
-    if offset % 4 or not 0 < offset < 1 << 20:
+    if offset % 4 or not offset or not -(1 << 20) <= offset < 1 << 20:
         raise ValueError("Dispatch target out of range")
     word = (
-        ((offset >> 1 & 1023) << 21)
+        ((offset >> 20 & 1) << 31)
+        | ((offset >> 1 & 1023) << 21)
         | ((offset >> 11 & 1) << 20)
         | (offset & 0xFF000)
         | (rd << 7)
@@ -258,6 +259,70 @@ def _strided(words, plan, constants):
         spare.extend(tmp)
 
 
+def _stream_projection(words, plan, constants, hart, count):
+    """Use one A conversion and prefetch the next B during the second K half.
+
+    x3 points into the linked IO table, x4 holds the next binding. The
+    direct schedule needs no workspace address, leaving x17 for the loop.
+    x2 remains the shared routine's return address.
+    """
+    from .xh2_te import _sync, _load_halves, _paired_groups
+
+    if hart % 4:
+        _strided(words, plan, constants)
+        return
+    core, tile = hart // 16, hart // 4 % 4
+    route = (core << 25) + (tile << 23)
+    signal = 0x8000000 + route
+    sync = list(_sync(core, tile))
+    loads = list(_load_halves(core, tile, core, 8))
+    begin = plan.index(loads[0])
+    first = list(_paired_groups(core, tile, 0, 8, 4))
+    second = list(_paired_groups(core, tile, 1, 8, 4))
+    launch = [*loads, *sync, (64, signal + 11 + core)]
+    before = [*first, (60, 7), (60, 0x163), *sync]
+    done = [(64, signal + 9), (60, 7), (64, (signal if core else route) + 10), *sync]
+    end = plan.index((60, 0xE5)) + 1
+    store = plan[end - 2 : end]
+    if (
+        plan[begin:end] != [*launch, *before, *second, *done, *store]
+        or store[0][0] != 0
+        or any(isinstance(v, Address) and v.index == 3 for row in plan for v in row)
+    ):
+        raise ValueError("Unexpected staged projection schedule")
+    # The inter-core entry and exit events are issued once for the group.
+    # Each iteration still waits for all consumers of the first half before
+    # overwriting it, and completes the current store before changing Y.
+    _strided(words, plan[: begin + len(launch)], constants)
+    words.append(_emit(Instruction("addi", 17, 0, None, count - 1)))
+    loop = len(words)
+    _strided(words, before, constants)
+    words.extend(
+        [
+            _emit(Instruction("ld", 4, 3, None, 8)),
+            _emit(Instruction("ld", 15, 4, None, 8)),
+            _emit(Instruction("srli", 15, 15, None, 6)),
+        ]
+    )
+    _strided(words, [loads[0], *second, (60, 7), *sync, *store], constants)
+    words.extend(
+        [
+            _emit(Instruction("ld", 16, 4, None, 16)),
+            _emit(Instruction("srli", 16, 16, None, 6)),
+        ]
+    )
+    _strided(words, [*loads[1:], *sync], constants)
+    words.extend(
+        [
+            _emit(Instruction("addi", 3, 3, None, 8)),
+            _emit(Instruction("addi", 17, 17, None, -1)),
+            _branch(17, 0, 8) & ~(1 << 12),
+        ]
+    )
+    words.append(_jump(4 * (loop - len(words))))
+    _strided(words, plan[begin + len(launch) :], constants)
+
+
 def _lower(words, plan, constants, symbols, hart):
     # A hart exits at SYSTEM 0xfc0. Its shared slab routine follows that exit.
     calls = []
@@ -301,8 +366,24 @@ def assemble(
     burst=False,
     split_cores=False,
     staged=False,
+    projections=1,
 ):
     """Include function offsets so the ELF inspector can resolve calls."""
+    if (
+        type(projections) is not int
+        or projections not in (1, 2, 4, 8)
+        or (
+            projections > 1
+            and (
+                not staged
+                or not strided
+                or rows != 4
+                or direct_cols != 2048
+                or split_cores
+            )
+        )
+    ):
+        raise ValueError("Expected a linked group of full-width staged products")
     if strided and not resident:
         raise ValueError("Strided operands require resident mode")
     if resident and not formatted:
@@ -362,7 +443,9 @@ def assemble(
             symbols.append((4 * len(words), f"hart_{hart}"))
         pos = dispatch + hart * 3 + 2
         words[pos] = _jump(4 * (len(words) - pos))
-        if strided:
+        if projections > 1:
+            _stream_projection(words, plan, constants, hart, projections)
+        elif strided:
             _strided(words, plan, constants)
         elif resident:
             _resident(words, plan, constants)

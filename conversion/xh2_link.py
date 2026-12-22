@@ -129,7 +129,7 @@ def _independent(left, right):
     return separate(a[-1], b) and separate(b[-1], a[:-1])
 
 
-def _split_code(data, *, split=True, staged=False):
+def _split_code(data, *, split=True, staged=False, projections=1):
     from .qwen35_layout import product
     from .graph import _layout
     from inference.xh2_te_codegen import assemble
@@ -163,6 +163,7 @@ def _split_code(data, *, split=True, staged=False):
         burst=True,
         split_cores=split,
         staged=staged,
+        projections=projections,
     )[0]
     return np.frombuffer(image, "<u4")
 
@@ -179,6 +180,33 @@ def find_pairs(blobs, modules, *, staged=False):
         if candidates[data] is not None and _independent(modules[i], modules[i + 1]):
             pairs[i] = candidates[data]
     return pairs
+
+
+def find_streams(blobs, modules):
+    """Group consecutive full-width projections with one shared activation."""
+    from .qwen35_layout import product
+
+    target = product(2048, resident=True, strided=True, burst=True)
+    streams = {}
+    i = 0
+    while i < len(blobs):
+        if blobs[i] != target:
+            i += 1
+            continue
+        source = modules[i].get_dev_input("a").buffer().ipu
+        count = 1
+        while count < 8 and i + count < len(blobs) and blobs[i + count] == target:
+            mod = modules[i + count]
+            if mod.get_dev_input("a").buffer().ipu != source or not all(
+                _independent(prev, mod) for prev in modules[i : i + count]
+            ):
+                break
+            count += 1
+        size = 1 << (count.bit_length() - 1)
+        if size > 1:
+            streams[i] = size
+        i += size
+    return streams
 
 
 def _call(distance):
@@ -201,11 +229,33 @@ def _routine(body):
     return words[3:].tobytes() + bytes(-len(body) % 8)
 
 
-def link(blobs, *, pairs=None, reuse=False, staged=False):
+def link(blobs, *, pairs=None, reuse=False, staged=False, streams=None):
     """Insert one extra table lookup after each IO load. Preserve 8-byte alignment."""
     if not 1 <= len(blobs) <= 4096:
         raise ValueError("Invalid linked sequence length")
     pairs = pairs or {}
+    streams = streams or {}
+    skip = set()
+    if streams:
+        from .qwen35_layout import product
+
+        target = product(2048, resident=True, strided=True, burst=True)
+        for i, n in sorted(streams.items()):
+            if (
+                not staged
+                or type(n) is not int
+                or n not in (2, 4, 8)
+                or type(i) is not int
+                or i < 0
+                or i + n > len(blobs)
+                or i in skip
+                or any(
+                    blobs[j] != target or j in pairs or j - 1 in pairs
+                    for j in range(i, i + n)
+                )
+            ):
+                raise ValueError("Invalid staged projection group")
+            skip.update(range(i + 1, i + n))
     parts = []
     cache = {}
     routines = {}
@@ -222,21 +272,24 @@ def link(blobs, *, pairs=None, reuse=False, staged=False):
             for chunk in (1, 4)
         }
         counts = Counter(
-            (data, i in pairs)
+            (data, i in pairs, streams.get(i, 1))
             for i, data in enumerate(blobs)
-            if i - 1 not in pairs and i + 1 + (i in pairs) < len(blobs)
+            if i not in skip
+            and i - 1 not in pairs
+            and i + streams.get(i, 1) + (i in pairs) < len(blobs)
         )
     for i, data in enumerate(blobs):
-        if i - 1 in pairs:
+        if i - 1 in pairs or i in skip:
             continue
+        count = streams.get(i, 1)
         dual = i in pairs
-        more = i + 1 + dual < len(blobs)
-        shared = reuse and more and data in allowed and counts[data, dual] > 1
-        key = data, more and not shared, dual
+        more = i + count + dual < len(blobs)
+        shared = reuse and more and data in allowed and counts[data, dual, count] > 1
+        key = data, more and not shared, dual, count
         if key not in cache:
             image = pairs.get(i)
             if staged and not dual:
-                image = _split_code(data, split=False, staged=True)
+                image = _split_code(data, split=False, staged=True, projections=count)
             cache[key] = (
                 _terminate(image, key[1])
                 if image is not None
@@ -255,6 +308,15 @@ def link(blobs, *, pairs=None, reuse=False, staged=False):
             )
         offset = 8 * i
         hi = (offset + 2048) & ~4095
+        # x3 keeps the address of this group's first table entry.
+        access = (
+            (
+                _emit(Instruction("addi", 3, 6, None, offset - hi)),
+                _emit(Instruction("ld", 6, 3, None, 0)),
+            )
+            if count > 1
+            else (_emit(Instruction("ld", 6, 6, None, offset - hi)), 0x13)
+        )
         header = (
             body[:12]
             + select
@@ -262,8 +324,7 @@ def link(blobs, *, pairs=None, reuse=False, staged=False):
                 "<4I",
                 _emit(Instruction("lui", 31, imm=hi)),
                 _emit(Instruction("add", 6, 6, 31)),
-                _emit(Instruction("ld", 6, 6, None, offset - hi)),
-                0x13,
+                *access,
             )
         )
         parts.append(header)
@@ -298,6 +359,7 @@ class Linked:
         dual=False,
         reuse=False,
         staged=False,
+        stream_projections=False,
         timeout_us=8_000_000,
     ):
         if not modules or len(blobs) != len(modules):
@@ -317,8 +379,12 @@ class Linked:
             self.bindings.append((mod, mod.io))
         pairs = find_pairs(blobs, modules, staged=staged) if dual else {}
         self.pairs = len(pairs)
+        self.streams = (
+            find_streams(blobs, modules) if staged and stream_projections else {}
+        )
         code = rt._upload(
-            self.device, link(blobs, pairs=pairs, reuse=reuse, staged=staged)
+            self.device,
+            link(blobs, pairs=pairs, reuse=reuse, staged=staged, streams=self.streams),
         )
         self.io = rt._table(self.device, [io for mod, io in self.bindings])
         packet = rt.parameters(
@@ -366,7 +432,16 @@ def _segments(count, pairs, width=240):
 class Segmented:
     """One ordered driver group of shorter kernels for batched greedy decode."""
 
-    def __init__(self, blobs, modules, *, dual=False, reuse=False, staged=False):
+    def __init__(
+        self,
+        blobs,
+        modules,
+        *,
+        dual=False,
+        reuse=False,
+        staged=False,
+        stream_projections=False,
+    ):
         if not 1 <= len(blobs) <= 4096 or len(blobs) != len(modules):
             raise ValueError("Expected a complete linked sequence")
         if any(m.manager is not modules[0].manager for m in modules):
@@ -380,6 +455,7 @@ class Segmented:
                 dual=dual,
                 reuse=reuse,
                 staged=staged,
+                stream_projections=stream_projections,
                 timeout_us=8_000_000 // len(segments),
             )
             for s in segments

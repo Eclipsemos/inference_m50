@@ -141,7 +141,14 @@ def shards(steps):
 
 class Greedy:
     def __init__(
-        self, session, *, linker=Linked, dual=False, reuse=False, staged=False
+        self,
+        session,
+        *,
+        linker=Linked,
+        dual=False,
+        reuse=False,
+        staged=False,
+        stream_projections=False,
     ):
         steps = session.variants[0].steps
         parts = shards(steps)
@@ -168,6 +175,7 @@ class Greedy:
             **({"dual": True} if dual else {}),
             **({"reuse": True} if reuse else {}),
             **({"staged": True} if staged else {}),
+            **({"stream_projections": True} if stream_projections else {}),
         )
 
     def run(self):

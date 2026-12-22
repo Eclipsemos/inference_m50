@@ -80,10 +80,12 @@ def run(
     grouped_attention=False,
     residual_sums=False,
     grouped_packs=False,
+    stream_projections=False,
 ):
-    if (residual_sums or grouped_packs) and not split_rms:
+    packed = grouped_packs or stream_projections
+    if (residual_sums or packed) and not split_rms:
         raise ValueError("Fused residuals require --split-rms")
-    grouped = grouped_attention or residual_sums or grouped_packs
+    grouped = grouped_attention or residual_sums or packed
     activated = interleaved or grouped
     batched = wide_io or wide_history or activated
     if batched and not history:
@@ -110,6 +112,7 @@ def run(
         grouped_attention,
         residual_sums,
         grouped_packs,
+        stream_projections,
     )
     if sum(comparisons) > 1:
         raise ValueError("Compare one change at a time")
@@ -153,11 +156,12 @@ def run(
             wide_io=activated or wide_history or (wide_io and bool(models)),
             wide_history=activated or (wide_history and bool(models)),
             interleaved=grouped or (interleaved and bool(models)),
-            grouped_attention=grouped_packs
+            grouped_attention=packed
             or residual_sums
             or (grouped_attention and bool(models)),
-            residual_sums=grouped_packs or (residual_sums and bool(models)),
-            grouped_packs=grouped_packs and bool(models),
+            residual_sums=packed or (residual_sums and bool(models)),
+            grouped_packs=stream_projections or (grouped_packs and bool(models)),
+            stream_projections=stream_projections and bool(models),
         )
         model = TextModel(
             programs,
@@ -205,12 +209,14 @@ def run(
             and len(executed.steps) != len(models[0].session.variants[0].steps) - 72
         ):
             raise ValueError("Expected 24 groups of four MLP packing steps")
+        if stream_projections and bool(pipe.linked.streams) != bool(models):
+            raise ValueError("Expected shared-input projections only in candidate")
         if shared_scores and model.shared_scores != bool(models):
             raise ValueError("Expected a change in attention schedule")
         if (
             paired_run
             and not residual_sums
-            and not grouped_packs
+            and not packed
             and not staged
             and not shared_scores
             and not cache_checks
@@ -260,6 +266,9 @@ def run(
                 if model.linked
                 else 0,
                 **variants,
+                streamed_products=list(pipe.linked.streams.values())
+                if model.linked
+                else [],
                 link_prefill=model.link_prefill,
                 strided=paired_run or (strided and bool(len(models) > 1)),
                 burst=paired_run and (not burst or len(models) > 1),
@@ -444,6 +453,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Group four MLP packing steps with one synchronization",
     )
+    p.add_argument(
+        "--stream-projections",
+        action="store_true",
+        help="Compare pipelined projections sharing an activation",
+    )
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument(
         "--cold-baseline",
@@ -490,6 +504,7 @@ if __name__ == "__main__":
         grouped_attention=args.grouped_attention,
         residual_sums=args.residual_sums,
         grouped_packs=args.grouped_packs,
+        stream_projections=args.stream_projections,
         split_rms=args.split_rms,
     )
     after = rt.free_bytes(args.device)

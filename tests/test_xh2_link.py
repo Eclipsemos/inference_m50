@@ -103,6 +103,45 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(np.count_nonzero(w == xl._EXIT), 32)
         self.assertLess(len(image), len(xl.link([d, d])))
 
+    def test_projection_streams(self):
+        from conversion.qwen35_layout import product as formatted
+
+        def mod(a, b, y):
+            def region(start):
+                return SimpleNamespace(
+                    info=SimpleNamespace(size=64),
+                    buffer=lambda: SimpleNamespace(ipu=start),
+                )
+
+            return SimpleNamespace(
+                inputs=("a", "b"),
+                get_dev_input={"a": region(a), "b": region(b)}.__getitem__,
+                get_dev_output=lambda k: region(y),
+            )
+
+        d = formatted(2048, resident=True, strided=True, burst=True)
+        mods = [mod(0, 128 * i + 64, 128 * i + 128) for i in range(14)]
+        self.assertEqual(xl.find_streams([d] * 14, mods), {0: 8, 8: 4, 12: 2})
+        for m in (
+            mod(64, 256, 320),
+            mod(0, 128, 320),
+            mod(0, 256, 160),
+            mod(0, 256, 64),
+        ):
+            self.assertEqual(xl.find_streams([d] * 2, [mods[0], m]), {})
+        self.assertEqual(xl.find_streams([d, formatted(2048)], mods[:2]), {})
+        for groups in ({0: 3}, {0: 8}, {0: 2, 1: 2}, {-1: 2}):
+            with self.assertRaises(ValueError):
+                xl.link([d] * 4, staged=True, streams=groups)
+        with self.assertRaises(ValueError):
+            xl.link([d] * 2, streams={0: 2})
+        prefix = [lookup(128, 1024)] * 256
+        off = len(xl.link(prefix))
+        image = xl.link(prefix + [d] * 4, staged=True, streams={256: 4})
+        ops = [decode(int(w)) for w in np.frombuffer(image, "<u4", 7, offset=off)]
+        self.assertEqual(ops[3].imm + ops[5].imm, 2048)
+        self.assertEqual((ops[5].rd, ops[6].rs1, ops[6].imm), (3, 3, 0))
+
     def test_shared_body(self):
         from conversion.qwen35_layout import product as formatted
 

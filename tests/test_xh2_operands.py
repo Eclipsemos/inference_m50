@@ -7,21 +7,40 @@ from conversion.qwen35_layout import product
 from conversion.graph import _layout
 
 
-def replay(words, const):
+def replay(words, const, count=1):
     mem = {v: k for k, v in const.items()}
     regs = {0: 0, 14: 123456, 15: 654321, 16: 111111, 17: 222222}
     for j in range((len(mem) + 255) // 256):
         regs[PAGE_REGS[j]] = j * 2048
     result = []
     args = []
-    for w in words:
-        op, d, a, b, i = cg.decode(w)
+    regs[3] = 1 << 20
+    for j in range(1, count):
+        table = (2 << 20) + j * 64
+        mem[regs[3] + 8 * j] = table
+        mem[table + 8] = (654321 + 100000 * j) * 64
+        mem[table + 16] = (111111 + 10000 * j) * 64
+    pc = 0
+    budget = len(words) * count
+    while 0 <= pc < len(words):
+        if budget <= 0:
+            raise ValueError("Non-terminating projection loop")
+        budget -= 1
+        op, d, a, b, i = cg.decode(words[pc])
+        pc += 1
         if op == "ld":
             regs[d] = mem[regs[a] + i]
         elif op == "addi":
             regs[d] = regs[a] + i
         elif op == "add":
             regs[d] = regs[a] + regs[b]
+        elif op == "srli":
+            regs[d] = regs[a] >> i
+        elif op == "beq":
+            if regs[a] == regs[b]:
+                pc += i // 4 - 1
+        elif op == "jal" and d == 0:
+            pc += i // 4 - 1
         elif op == "custom":
             args.append(regs[a])
             if b is not None:
@@ -82,6 +101,61 @@ class OperandTests(unittest.TestCase):
                         return sum(cg.decode(i).op == "ld" for i in seq)
 
                     self.assertLess(loads(after), loads(before) // 2)
+
+    def test_streamed_operands(self):
+        opts = dict(
+            rows=4,
+            local_rows=True,
+            trim_rows=True,
+            prepacked=True,
+            direct_cols=2048,
+            formatted=True,
+            burst=True,
+            staged=True,
+        )
+        plans = [list(cg.program(h, **opts)) for h in range(32)]
+        pool = cg._strided_pool(plans)
+        for count in (2, 4, 8):
+            for h, plan in enumerate(plans):
+                words = []
+                cg._stream_projection(words, plan, pool, h, count)
+                actual = replay(words, pool, count)
+
+                def packets(rows, kind):
+                    return [
+                        tuple(x % (1 << 64) for x in row)
+                        for row in rows
+                        if row[0] == kind
+                    ]
+
+                # Resolve each projection's physical bindings independently.
+                expected = []
+                for j in range(count):
+                    base = (123456, 654321 + 100000 * j, 111111 + 10000 * j)
+                    expected.extend(
+                        tuple(
+                            v.addend + base[v.index] if isinstance(v, Address) else v
+                            for v in row
+                        )
+                        for row in plan
+                        if not j
+                        or (row[0] != 68 and (row[0] != 4 or row[4].index != 0))
+                    )
+                for op in (0, 4, 8, 44, 68, 72):
+                    self.assertEqual(packets(actual, op), packets(expected, op))
+                for event in (0x162, 0x163, 7, 0xE5):
+                    self.assertEqual(
+                        actual.count((60, event)), expected.count((60, event))
+                    )
+                self.assertEqual(actual.count((0xFC0,)), 1)
+        for kw in (
+            dict(projections=3),
+            dict(projections=2, rows=16),
+            dict(projections=2, direct_cols=1024),
+            dict(projections=2, staged=False),
+        ):
+            with self.assertRaises(ValueError):
+                cg.assemble(2048, resident=True, strided=True, **(opts | kw))
 
     def test_staged_transfers(self):
         from conversion.xh2_link import link
