@@ -20,7 +20,18 @@ python3 -m conversion.qwen35 run "$PACKAGE" "$MODEL/tokenizer.json" \
 
 可用 `python3 -m conversion.qwen35_head m114-08.xh2 -o m124b-08.xh2` 生成可选的[混合精度词表包](../reports/qwen35/m11.md#m1114-混合精度词表)。该包会改变部分词元分数。
 
-对于 M10、M11.4 和 M11.14 的 0.8B 包，在 `run` 或独立服务命令后增加 `--linked` 可试用[一次提交的解码图](../reports/qwen35/m11.md)。该选项包含并行注意力，单卡使用。与官方 GGUF 共卡时请注意报告中的加载顺序限制。
+继续压缩输出投影时，直接从 M11.4 包生成 [M11.31](../reports/qwen35/m11.md#m1131-缩小混合精度词表)。在上面的 0.8B 模型目录和分词器环境下运行以下命令。这个版本在八步 CPU 参考上的最大 RMSE 为 0.02901，接近 0.03 的上限。
+
+```bash
+python3 -m conversion.qwen35_head m114-08.xh2 --compact -o m141-08.xh2
+python3 -m conversion.qwen35 run m141-08.xh2 "$MODEL/tokenizer.json" \
+  'The capital of France is' --device 0 --count 32 \
+  --device-greedy --split-rms --te-controls --batched-history
+```
+
+[批量计算历史内积](../reports/qwen35/m11.md#m1133-批量计算历史内积)可在单卡 `run` 或独立服务中用 `--batched-history` 启用。它包含 `--history`，会改变 FP32 舍入。原型曾出现设备超时，默认关闭。保留原有计算顺序时，将示例中的 `--batched-history` 换成 `--history`。
+
+对于 M10、M11.4、M11.14 和 M11.31 的 0.8B 包，在 `run` 或独立服务命令后增加 `--linked` 可试用[一次提交的解码图](../reports/qwen35/m11.md)。该选项包含并行注意力，单卡使用。与官方 GGUF 共卡时请注意报告中的加载顺序限制。
 
 短提示可用 `--history` 自动启用链接解码和[增量历史](../reports/qwen35/m11.md#m118-短上下文增量历史)。此项限制编译容量不超过 256，浮点舍入会变，运行时间随当前位置增长。长请求请使用 `--linked`。
 

@@ -105,6 +105,12 @@ class Kernel:
             "fp_memory_raw",
         )
 
+    def fma(self, d, a, b):
+        """Accumulate a*b into d with one FP32 rounding."""
+        if any(type(r) is not int or not 0 <= r < 32 for r in (d, a, b)):
+            raise ValueError("Invalid FP register")
+        self.word(d << 27 | b << 20 | a << 15 | 7 << 12 | d << 7 | 0x43, "fp_raw")
+
     def fp(self, op, d, a, b=0):
         f, t = {
             "add": (0, 7),

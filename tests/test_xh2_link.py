@@ -13,6 +13,43 @@ from inference.xh2_isa import decode
 
 
 class LinkTests(unittest.TestCase):
+    def test_segmented(self):
+        from unittest.mock import patch
+
+        slices = list(xl._segments(1022, {239, 480, 618}))
+        self.assertEqual(
+            slices,
+            [
+                slice(0, 241),
+                slice(241, 482),
+                slice(482, 722),
+                slice(722, 962),
+                slice(962, 1022),
+            ],
+        )
+        mod = Mock()
+        a, b = Mock(pairs=0), Mock(pairs=0)
+        with patch.object(xl, "Linked", side_effect=[a, b]) as build:
+            plan = xl.Segmented([b"d"] * 241, [mod] * 241)
+            self.assertEqual(
+                [len(call.args[0]) for call in build.call_args_list], [240, 1]
+            )
+            self.assertEqual(
+                sum(call.kwargs["timeout_us"] for call in build.call_args_list),
+                8_000_000,
+            )
+        b.check.side_effect = ValueError("changed")
+        with self.assertRaises(ValueError):
+            plan.run()
+        a.device.submit_prepared.assert_not_called()
+        b.check.side_effect = None
+        plan.run()
+        a.device.submit_prepared.assert_called_once_with([a.launch, b.launch])
+        with self.assertRaises(ValueError):
+            xl.Segmented([b"a", b"b"], [mod, Mock()])
+        with self.assertRaises(ValueError):
+            xl.Segmented([], [])
+
     def test_relocation(self):
         single = lookup(128, 1024)
         te = product(512)

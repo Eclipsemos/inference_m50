@@ -13,6 +13,39 @@ from conversion.qwen35_kernels import parallel
 
 
 class HistoryTests(unittest.TestCase):
+    def test_fused_multiply_add(self):
+        from inference.xh2_isa import decode
+
+        c = Kernel([tensor("x", (4,))], [tensor("y", (4,))])
+        for d, a, b in ((0, 0, 0), (31, 13, 23), (8, 24, 20)):
+            c.fma(d, a, b)
+            word = c.words[-1]
+            self.assertEqual(word & 127, 0x43)
+            self.assertEqual([(word >> s) & 31 for s in (7, 15, 20, 27)], [d, a, b, d])
+            self.assertEqual(decode(word).op, "fp_raw")
+            for bad in (word | 1 << 25, word ^ 1 << 12):
+                with self.assertRaises(ValueError):
+                    decode(bad)
+        for r in (-1, 32, True):
+            with self.assertRaises(ValueError):
+                c.fma(1, 2, r)
+
+    def test_batched_history(self):
+        from conversion.xh2_link import _section
+
+        with self.assertRaises(ValueError):
+            history(64, shared=True, columns=True, batched=True)
+        for cap in (1, 7, 15, 16, 17, 64, 256):
+            opts = dict(shared=True, columns=True, fused=True)
+            old = history(cap, **opts)
+            data = history(cap, batched=True, **opts)
+            self.assertEqual(_layout(old), _layout(data))
+            self.assertNotEqual(old, data)
+            self.assertTrue(link([data, data]))
+            words = _section(data)[1]
+            self.assertEqual(np.count_nonzero((words & 127) == 0x43), 16 + 32 + 64 + 16)
+            self.assertFalse(np.any((_section(old)[1] & 127) == 0x43))
+
     def test_kernel(self):
         inputs, outputs = _layout(recurrent(unroll=8, block=4))
         for cap in (1, 31, 256):

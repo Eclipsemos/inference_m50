@@ -77,6 +77,7 @@ class Worker:
         device_greedy=False,
         split_rms=False,
         te_controls=False,
+        batched_history=False,
     ):
         self.device = device
         self.model = TextModel(
@@ -87,6 +88,7 @@ class Worker:
             history=history,
             split_rms=split_rms,
             te_controls=te_controls,
+            batched_history=batched_history,
         )
         self.model.bind()
         self.device_greedy = device_greedy
@@ -256,6 +258,7 @@ def build(
     device_greedy=False,
     split_rms=False,
     te_controls=False,
+    batched_history=False,
 ):
     from tokenizers import Tokenizer
 
@@ -268,12 +271,21 @@ def build(
     ):
         raise ValueError("Check Qwen3.5 tokenizer")
     programs = load(model)
+    history = history or batched_history
     linked = linked or history or device_greedy or split_rms or te_controls
     if parallel or linked:
         programs = parallel_attention(programs)
     workers = [
         Worker(
-            programs, d, entries, linked, history, device_greedy, split_rms, te_controls
+            programs,
+            d,
+            entries,
+            linked,
+            history,
+            device_greedy,
+            split_rms,
+            te_controls,
+            batched_history,
         )
         for d in devices
     ]
@@ -306,6 +318,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Use G32E8 DeltaNet controls (0.8B, changes rounding)",
     )
+    parser.add_argument(
+        "--batched-history",
+        action="store_true",
+        help="Use fused multiply-add in DeltaNet history (changes FP32 rounding)",
+    )
     parser.add_argument("--linked", action="store_true")
     parser.add_argument("--device-greedy", action="store_true")
     parser.add_argument(
@@ -327,6 +344,7 @@ if __name__ == "__main__":
         args.device_greedy,
         args.split_rms,
         args.te_controls,
+        args.batched_history,
     ) as service:
         print(
             f"Serving {service.model_id} on http://127.0.0.1:{service.server_port}",

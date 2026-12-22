@@ -52,11 +52,12 @@ def trace(model, token):
         cpu = process_time_ns() - cpu
     if (
         counts["execute"] != 1
-        or counts["launch"] != 1
+        or counts["launch"]
+        != (len(model.greedy.linked.launches) if model.batched_history else 1)
         or counts["download_bytes"] != 4
         or len(nodes) != 1
     ):
-        raise ValueError("Expected one linked device call and one token")
+        raise ValueError("Expected one execution group and one token")
     return dict(
         position=position,
         token=output,
@@ -68,13 +69,14 @@ def trace(model, token):
     )
 
 
-def run(path, device):
+def run(path, device, *, batched_history=False):
     m = TextModel(
         parallel_attention(load(path)),
         device,
         chunk_size=4,
         linked=True,
         history=True,
+        batched_history=batched_history,
         split_rms=True,
         te_controls=True,
     )
@@ -102,7 +104,13 @@ def run(path, device):
         r["token"] for r in b["samples"]
     ]:
         raise ValueError("Non-repeatable decode")
-    return dict(model=path.name, ids=prompt, device=device, runs=[a, b])
+    return dict(
+        model=path.name,
+        ids=prompt,
+        device=device,
+        runs=[a, b],
+        batched_history=batched_history,
+    )
 
 
 if __name__ == "__main__":
@@ -110,9 +118,10 @@ if __name__ == "__main__":
     p.add_argument("path", type=Path)
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
+    p.add_argument("--batched-history", action="store_true")
     args = p.parse_args()
     before = rt.free_bytes(args.device)
-    row = run(args.path, args.device)
+    row = run(args.path, args.device, batched_history=args.batched_history)
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Device memory changed")

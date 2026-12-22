@@ -90,17 +90,21 @@ def validate(device):
     )
 
 
-def compare_rows(device, *, shared=False, columns=False, fused=False, cap=64):
+def compare_rows(
+    device, *, shared=False, columns=False, fused=False, batched=False, cap=64
+):
     from statistics import median
     from .xh2_link import Linked
 
+    fused = fused or batched
     data = [
         history(
             cap,
             paired=shared or columns or fused or i,
             shared=columns or fused or (shared and i),
             columns=fused or (columns and i),
-            fused=fused and i,
+            fused=batched or (fused and i),
+            batched=batched and i,
         )
         for i in (False, True)
     ]
@@ -116,6 +120,28 @@ def compare_rows(device, *, shared=False, columns=False, fused=False, cap=64):
     seq = [Linked([d] * 6, [m] * 6) for d, m in zip(data, mods)]
     for m in mods:
         m.get_dev_output("delta_state").set_zero()
+    peaks = {}
+
+    def check(name, step):
+        a, b = [m.get_output(name).numpy() for m in mods]
+        if not (np.isfinite(a).all() and np.isfinite(b).all()):
+            raise ValueError(f"Nonfinite output at {step} {name}")
+        if not batched:
+            np.testing.assert_array_equal(
+                a.view("u4"), b.view("u4"), err_msg=f"{step} {name}"
+            )
+            return
+        peak = float(np.max(np.abs(a - b)))
+        peaks[name] = max(peaks.get(name, 0.0), peak)
+        limit = 1e-6 if name == "y" else 3e-6
+        if peak > limit:
+            raise ValueError(f"Excess error {peak} at {step} {name}")
+        if name == "delta_state":
+            for region in (slice(0, 128), slice(256, None)):
+                np.testing.assert_array_equal(
+                    a[..., region].view("u4"), b[..., region].view("u4")
+                )
+
     rng = np.random.default_rng(125)
     rows = []
     for i in range(cap):
@@ -144,10 +170,7 @@ def compare_rows(device, *, shared=False, columns=False, fused=False, cap=64):
                         f"First invocation timed out at position {i}, variant {j}"
                     ) from e
             for name in mods[0].outputs:
-                a, b = [m.get_output(name).numpy() for m in mods]
-                np.testing.assert_array_equal(
-                    a.view("u4"), b.view("u4"), err_msg=f"first {i} {name}"
-                )
+                check(name, f"first {i}")
         times = [[], []]
         for r in range(
             6
@@ -164,11 +187,7 @@ def compare_rows(device, *, shared=False, columns=False, fused=False, cap=64):
                     ) from e
                 times[j].append((now() - a) / 6e6)
         for name in mods[0].outputs:
-            a, b = [m.get_output(name).numpy() for m in mods]
-            np.testing.assert_equal(np.isfinite(a).all(), True)
-            np.testing.assert_array_equal(
-                a.view("u4"), b.view("u4"), err_msg=f"{i} {name}"
-            )
+            check(name, i)
         if len(times[0]) > 1:
             row = dict(pos=i, ms=[median(t[1:]) for t in times])
             rows.append(row)
@@ -187,7 +206,9 @@ def compare_rows(device, *, shared=False, columns=False, fused=False, cap=64):
         shared_dots=shared or columns or fused,
         history_columns=columns or fused,
         fused_update=fused,
-        bitwise=True,
+        batched=batched,
+        peaks=peaks,
+        bitwise=not batched,
         guards=True,
     )
 
@@ -271,6 +292,7 @@ if __name__ == "__main__":
     )
     p.add_argument("--shared-dots", action="store_true")
     p.add_argument("--capacity", type=int, choices=(64, 256), default=64)
+    p.add_argument("--batched-history", action="store_true")
     p.add_argument("--fused-update", action="store_true")
     p.add_argument("--history-columns", action="store_true")
     p.add_argument("--tokens", type=int, default=6)
@@ -283,14 +305,17 @@ if __name__ == "__main__":
                 args.shared_dots,
                 args.history_columns,
                 args.fused_update,
+                args.batched_history,
                 bool(args.model or args.paired),
             )
         )
         > 1
     ):
         p.error("Choose one standalone kernel comparison")
-    if args.capacity != 64 and not args.fused_update:
-        p.error("Use --fused-update for the 256-position kernel test")
+    if args.capacity != 64 and not (args.fused_update or args.batched_history):
+        p.error(
+            "Use --fused-update or --batched-history for the 256-position kernel test"
+        )
     if bool(args.model) != bool(args.refs):
         p.error("Supply model and CPU references together")
     if args.tokens < 2:
@@ -305,12 +330,14 @@ if __name__ == "__main__":
                 shared=args.shared_dots,
                 columns=args.history_columns,
                 fused=args.fused_update,
+                batched=args.batched_history,
                 cap=args.capacity,
             )
             if args.paired
             or args.shared_dots
             or args.history_columns
             or args.fused_update
+            or args.batched_history
             else validate(args.device)
         )
     )

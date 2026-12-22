@@ -131,6 +131,7 @@ def project(
     split_rms=False,
     te_controls=False,
     paired_conv=False,
+    batched_history=False,
 ):
     if independent:
         programs = parallel_attention(load(path))
@@ -145,6 +146,7 @@ def project(
             split_rms=split_rms,
             te_controls=te_controls,
             paired_conv=paired_conv,
+            batched_history=batched_history,
         )
         model.bind()
         if device_greedy:
@@ -248,7 +250,9 @@ def run(
     split_rms=False,
     te_controls=False,
     paired_conv=False,
+    batched_history=False,
 ):
+    history = history or batched_history
     linked = (
         linked or history or device_greedy or split_rms or te_controls or paired_conv
     )
@@ -273,6 +277,7 @@ def run(
                 split_rms=split_rms,
                 te_controls=te_controls,
                 paired_conv=paired_conv,
+                batched_history=batched_history,
             )
         ) as url:
             resident = [rt.free_bytes(d) for d in (0, 1)]
@@ -309,6 +314,7 @@ def run(
             split_rms=split_rms,
             te_controls=te_controls,
             paired_conv=paired_conv,
+            batched_history=batched_history,
         ),
         free_before=before,
         rounds=rounds,
@@ -336,6 +342,7 @@ if __name__ == "__main__":
         help="Experimental paired stores, may time out on device",
     )
     p.add_argument("--split-rms", action="store_true")
+    p.add_argument("--batched-history", action="store_true")
     p.add_argument("--history", action="store_true")
     p.add_argument("--device-greedy", action="store_true")
     p.add_argument("--port", type=int, default=18079)
@@ -356,6 +363,7 @@ if __name__ == "__main__":
         split_rms=args.split_rms,
         te_controls=args.te_controls,
         paired_conv=args.paired_conv,
+        batched_history=args.batched_history,
         device_greedy=args.device_greedy,
     )
     with args.o.open("x") as f:

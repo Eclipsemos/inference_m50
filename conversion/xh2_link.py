@@ -289,7 +289,16 @@ def link(blobs, *, pairs=None, reuse=False, staged=False):
 class Linked:
     """Synchronous launch for a fixed graph. Reject stale addresses before execution."""
 
-    def __init__(self, blobs, modules, *, dual=False, reuse=False, staged=False):
+    def __init__(
+        self,
+        blobs,
+        modules,
+        *,
+        dual=False,
+        reuse=False,
+        staged=False,
+        timeout_us=8_000_000,
+    ):
         if not modules or len(blobs) != len(modules):
             raise ValueError("Mismatched linked modules")
         first = modules[0]
@@ -319,9 +328,9 @@ class Linked:
             0,
             0,
         )
-        self.launch = rt.driver.Launch(code, packet, 2, 8_000_000)
+        self.launch = rt.driver.Launch(code, packet, 2, timeout_us)
 
-    def run(self):
+    def check(self):
         if self.manager.workspace is not self.workspace:
             raise ValueError("Linked Qwen workspace changed")
         epoch = rt._link_epoch
@@ -336,4 +345,50 @@ class Linked:
                 if type(mod) is not rt.Module or type(mod.stream) is not rt.Stream:
                     cacheable = False
             self._checked = epoch if cacheable else None
+
+    def run(self):
+        self.check()
         self.device.submit_prepared([self.launch])
+
+
+def _segments(count, pairs, width=240):
+    """Keep both halves of a split projection in one linked kernel."""
+    start = 0
+    while start < count:
+        end = min(count, start + width)
+        if end - 1 in pairs:
+            end += 1
+        yield slice(start, end)
+        start = end
+
+
+class Segmented:
+    """One ordered driver group of shorter kernels for batched greedy decode."""
+
+    def __init__(self, blobs, modules, *, dual=False, reuse=False, staged=False):
+        if not 1 <= len(blobs) <= 4096 or len(blobs) != len(modules):
+            raise ValueError("Expected a complete linked sequence")
+        if any(m.manager is not modules[0].manager for m in modules):
+            raise ValueError("Expected shared device and workspace")
+        pairs = find_pairs(blobs, modules, staged=staged) if dual else {}
+        segments = list(_segments(len(blobs), pairs))
+        self.parts = [
+            Linked(
+                blobs[s],
+                modules[s],
+                dual=dual,
+                reuse=reuse,
+                staged=staged,
+                timeout_us=8_000_000 // len(segments),
+            )
+            for s in segments
+        ]
+        self.pairs = sum(p.pairs for p in self.parts)
+        if self.pairs != len(pairs):
+            raise ValueError("Changed paired projections")
+        self.launches = [p.launch for p in self.parts]
+
+    def run(self):
+        for part in self.parts:
+            part.check()
+        self.parts[0].device.submit_prepared(self.launches)

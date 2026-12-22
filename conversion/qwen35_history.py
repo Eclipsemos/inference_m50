@@ -155,7 +155,107 @@ def _column_row(c, off, decay):
             c.fp("add", 8 + col, 8 + col, 16 + a)
 
 
-def _update_columns(c):
+def _unpack(c, reg, f):
+    for k in range(2):
+        c.fp("bits", f + 2 * k, reg + k)
+        c.i("srli", reg + k, reg + k, 32)
+        c.fp("bits", f + 2 * k + 1, reg + k)
+
+
+def _dot_batch(c, pairs):
+    """Share one K and Q stripe across 2, 4 or 8 history rows.
+
+    Sibling harts own alternating pairs. x20 addresses the newest assigned
+    row, x9 the corresponding coefficient slot. x5 is free after loading the
+    workspace. Keep sixteen FP32 accumulators live, splitting each dot into
+    fewer partial sums for larger batches.
+    """
+    partials = 4 // pairs
+    ptrs = (23, 8, 6, 3)[:pairs]
+    c.add(23, 0, 20)
+    c.add(24, 0, 11)
+    c.add(25, 0, 10)
+    c.li(29, 4 * 1056)
+    for prev, ptr in zip(ptrs, ptrs[1:]):
+        c.r("sub", ptr, prev, 29)
+    for j in range(16):
+        c.fp("bits", j, 0)
+
+    def load_pair(index):
+        # Alternate groups of four integer registers to prefetch the next pair.
+        base = 26 if index % 2 else 30
+        for r in range(2):
+            reg = base if not r else (28 if index % 2 else 4)
+            for k in range(2):
+                c.i("ld", reg + k, ptrs[index], 8 * k - r * 1056)
+
+    with c.loop(7, 32):
+        for reg, ptr in ((26, 24), (28, 25)):
+            for i in range(2):
+                c.i("ld", reg + i, ptr, i * 8)
+        load_pair(0)
+        _unpack(c, 26, 16)
+        _unpack(c, 28, 20)
+        for j in range(pairs):
+            if j + 1 < pairs:
+                load_pair(j + 1)
+            for t, r in enumerate((26, 28) if j % 2 else (30, 4)):
+                _unpack(c, r, 24)
+                for i in range(4):
+                    for a in range(2):
+                        dst = (4 * j + 2 * t + a) * partials + i % partials
+                        c.fma(dst, 24 + i, 16 + 4 * a + i)
+        for ptr in (*ptrs, 24, 25):
+            c.add(ptr, 16)
+
+    for j in range(4 * pairs):
+        acc = j * partials
+        if partials == 4:
+            _sum4(c, acc)
+        elif partials == 2:
+            c.fp("add", acc, acc, acc + 1)
+        c.store(acc, 9, (j // 4) * 32 + j % 4 * 4)
+    c.add(9, 32 * pairs)
+    c.li(29, 4 * 1056 * pairs)
+    c.r("sub", 20, 20, 29)
+
+
+def _batch_prefix(c):
+    # x21 counts pairs for this hart. The shorter tails never access a spare row.
+    for shift in (2, 1, 0):
+        c.i("srli", 22, 21, shift)
+        c.i("andi", 21, 21, (1 << shift) - 1)
+        skip = len(c.words)
+        c.words.append(0)
+        with c.countdown(22):
+            _dot_batch(c, 1 << shift)
+        c.words[skip] = _branch(22, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
+
+
+def _fma_row(c):
+    # Read the eight delta values while the two shared coefficients arrive.
+    c.add(22, -1056)
+    c.add(20, -1056)
+    c.i("ld", 27, 20, 1024)
+    c.i("ld", 26, 9, 0)
+    for j in range(4):
+        c.i("ld", 28 + j, 22, 8 * j)
+    c.fp("bits", 23, 27)
+    c.fp("bits", 24, 26)
+    c.i("srli", 26, 26, 32)
+    c.fp("bits", 25, 26)
+    c.fp("mul", 24, 24, 26)
+    c.fp("mul", 25, 25, 26)
+    c.fp("mul", 26, 26, 23)
+    for j in range(2):
+        _unpack(c, 28 + 2 * j, 16)
+        for a in range(4):
+            col = 4 * j + a
+            c.fma(col, 16 + a, 24)
+            c.fma(8 + col, 16 + a, 25)
+
+
+def _update_columns(c, batched):
     """Fuse the rank-one update into the loop over stripes of eight columns."""
     from .qwen35_wide import out4
 
@@ -178,13 +278,16 @@ def _update_columns(c):
             c.fp("bits", j, 0)
         c.fp("mul", 26, 29, 28)
         c.add(20, 0, 17)
-        c.add(22, 32, 19)
+        c.add(22, 0 if batched else 32, 19)
         c.add(9, 0, 18)
         c.add(21, 0, 15)
         skip = len(c.words)
         c.words.append(0)
         with c.countdown(21):
-            _column_row(c, 0, 23)
+            if batched:
+                _fma_row(c)
+            else:
+                _column_row(c, 0, 23)
             c.add(9, 8)
         c.words[skip] = _branch(21, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
         for i in (0, 4):
@@ -256,11 +359,9 @@ def _last_dot(c):
     c.words[solo + 1] = _branch(29, 0, 4 * (len(c.words) - solo - 1)) & ~(1 << 12)
 
 
-def _shared_prefix(c, capacity, columns, fused):
+def _shared_prefix(c, capacity, columns, fused, batched=False):
     """Each hart computes alternating pairs of inner products for its head."""
     from inference.xh2_te_codegen import WORKSPACE_OFFSET
-    from inference.xh2_te import _barrier
-    from inference.xh2_te_codegen import _issue
 
     # x18 starts at the newest pair. Each record contains K.K and Q.K
     # for two rows. x13 points at the original decay, x14 at beta.
@@ -283,6 +384,14 @@ def _shared_prefix(c, capacity, columns, fused):
     c.add(21, 1)
     c.r("sub", 21, 21, 27)
     c.i("srli", 21, 21, 1)
+    if batched:
+        _batch_prefix(c)
+    else:
+        _pair_prefix(c)
+    _finish_prefix(c, columns, fused, batched)
+
+
+def _pair_prefix(c):
     skip = len(c.words)
     c.words.append(0)
     with c.countdown(21):
@@ -294,6 +403,12 @@ def _shared_prefix(c, capacity, columns, fused):
         c.li(29, 4224)
         c.r("sub", 20, 20, 29)
     c.words[skip] = _branch(21, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
+
+
+def _finish_prefix(c, columns, fused, batched):
+    from inference.xh2_te import _barrier
+    from inference.xh2_te_codegen import _issue
+
     # Both harts of each head share a tile. Finish all writes, including
     # the final unpaired producer, before either hart consumes its record.
     if fused:
@@ -302,7 +417,7 @@ def _shared_prefix(c, capacity, columns, fused):
     # completion sequence for the kernel exit, once per invocation.
     c.words.extend(_issue(_barrier(), {}))
     if fused:
-        _update_columns(c)
+        _update_columns(c, batched)
         return
     c.load(1, 13)
     c.add(20, 0, 17)
@@ -331,11 +446,15 @@ def _shared_prefix(c, capacity, columns, fused):
     c.i("andi", 21, 15, 1)
 
 
-def history(capacity, *, paired=True, shared=False, columns=False, fused=False):
+def history(
+    capacity, *, paired=True, shared=False, columns=False, fused=False, batched=False
+):
     if type(capacity) is not int or not 1 <= capacity <= 256:
         raise ValueError("Expected 1..256 history rows")
     if shared and not paired:
         raise ValueError("Shared dots require paired history")
+    if batched and not fused:
+        raise ValueError("Batched dots require fused history")
     if fused and not columns:
         raise ValueError("Fused update requires column accumulation")
     if columns and not shared:
@@ -390,7 +509,7 @@ def history(capacity, *, paired=True, shared=False, columns=False, fused=False):
         )
     c.add(19, 512)
     if fused:
-        _shared_prefix(c, capacity, columns, True)
+        _shared_prefix(c, capacity, columns, True, batched)
     else:
         _unfused(c, capacity, paired, shared, columns)
     offset = 4 * (len(c.words) - guard)
@@ -481,11 +600,25 @@ def _unfused(c, capacity, paired, shared, columns):
 
 
 def upgrade(
-    programs, capacity, *, paired=True, shared=False, columns=False, fused=False
+    programs,
+    capacity,
+    *,
+    paired=True,
+    shared=False,
+    columns=False,
+    fused=False,
+    batched=False,
 ):
     p = programs[0]
     old = recurrent(unroll=8, block=4)
-    new = history(capacity, paired=paired, shared=shared, columns=columns, fused=fused)
+    new = history(
+        capacity,
+        paired=paired,
+        shared=shared,
+        columns=columns,
+        fused=fused,
+        batched=batched,
+    )
     if sum(s.data == old for s in p.steps) != 18:
         raise ValueError("History requires all 18 scheduled delta kernels")
     steps = [

@@ -152,6 +152,8 @@ def decode(x):
         return Instruction("fence.i")
     # Preserve the word for the less studied FP/vector families. No inferred
     # integer operands or propagated constants across these instructions.
+    if opcode == 0x43 and t == 7 and (x >> 25) & 3 == 0:
+        return Instruction("fp_raw", imm=x)  # fmadd.s with dynamic rounding
     if opcode == 0x53 and (
         (f, t, b) in _FP
         or (t == 7 and f in (0, 4, 8, 12, 104))

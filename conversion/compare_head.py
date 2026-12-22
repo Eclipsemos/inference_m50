@@ -1,4 +1,4 @@
-"""Compare two vocabulary heads on fixed histories and alternating greedy requests."""
+"""Compare decoder variants on fixed histories and alternating greedy requests."""
 
 from argparse import ArgumentParser
 from pathlib import Path
@@ -56,9 +56,24 @@ def check(models, ids, n, *, head_only=True, compact=False):
     return dict(ids=ids, results=results)
 
 
-def run(paths, tokenizer, device, *, split_rms=False, compact=False, refs=()):
+def run(
+    paths,
+    tokenizer,
+    device,
+    *,
+    split_rms=False,
+    compact=False,
+    batched_history=False,
+    refs=(),
+):
     from tokenizers import Tokenizer
 
+    if batched_history and (
+        compact or split_rms or not refs or paths[0].resolve() != paths[1].resolve()
+    ):
+        raise ValueError(
+            "Batched history comparison requires the same package twice and CPU references"
+        )
     if compact and (split_rms or not refs):
         raise ValueError("Compact comparison requires CPU references and fixed RMSNorm")
     tok = Tokenizer.from_file(str(tokenizer))
@@ -67,7 +82,8 @@ def run(paths, tokenizer, device, *, split_rms=False, compact=False, refs=()):
     if split_rms and paths[0].resolve() != paths[1].resolve():
         raise ValueError("Use the same package twice to compare RMSNorm")
     for path in paths:
-        split = compact or (split_rms and bool(models))
+        split = compact or batched_history or (split_rms and bool(models))
+        batched = batched_history and bool(models)
         free = rt.free_bytes(device)
         m = TextModel(
             parallel_attention(load(path)),
@@ -76,7 +92,8 @@ def run(paths, tokenizer, device, *, split_rms=False, compact=False, refs=()):
             linked=True,
             history=True,
             split_rms=split,
-            te_controls=compact,
+            te_controls=compact or batched_history,
+            batched_history=batched,
         )
         m.bind()
         m.bind_greedy()
@@ -84,6 +101,7 @@ def run(paths, tokenizer, device, *, split_rms=False, compact=False, refs=()):
         specs.append(
             dict(
                 name=path.name,
+                batched_history=batched,
                 split_rms=split,
                 bytes=path.stat().st_size,
                 resident=free - rt.free_bytes(device),
@@ -92,7 +110,7 @@ def run(paths, tokenizer, device, *, split_rms=False, compact=False, refs=()):
         )
         sample(m, PROMPTS[0], 2, True)
     pairs = []
-    n = 32 if compact else 8
+    n = 32 if compact or batched_history else 8
     references = [compare(models[1], path) for path in refs]
     for row in references:
         expected = [r["expected"] for r in row["results"]]
@@ -105,14 +123,20 @@ def run(paths, tokenizer, device, *, split_rms=False, compact=False, refs=()):
             for i in (first, 1 - first):
                 values[i] = sample(models[i], ids, n, True)
             if (
-                not split_rms
+                not (split_rms or batched_history)
                 and values[0]["tokens"] == values[1]["tokens"]
                 and values[0]["state"] != values[1]["state"]
             ):
                 raise ValueError("State changed on an identical history")
             pairs.append(dict(first=first, original=values[0], scheduled=values[1]))
     cases = [
-        check(models, tok.encode(t).ids, 4, head_only=not split_rms, compact=compact)
+        check(
+            models,
+            tok.encode(t).ids,
+            4,
+            head_only=not (split_rms or batched_history),
+            compact=compact,
+        )
         for t in CASES
     ]
     return dict(
@@ -140,6 +164,7 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare M11.14 and compact with striped RMSNorm and TE controls on both",
     )
+    p.add_argument("--batched-history", action="store_true")
     p.add_argument("--refs", nargs="+", type=Path, default=[])
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
@@ -151,6 +176,7 @@ if __name__ == "__main__":
         a.device,
         split_rms=a.split_rms,
         compact=a.compact,
+        batched_history=a.batched_history,
         refs=a.refs,
     )
     after = rt.free_bytes(a.device)

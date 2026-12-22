@@ -429,6 +429,7 @@ class TextModel:
         reuse_code=True,
         paired_conv=False,
         staged=True,
+        batched_history=False,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -470,6 +471,9 @@ class TextModel:
             or (chunk_size > 1 and not self.fused)
         ):
             raise ValueError("Invalid prefill chunk size or program")
+        if batched_history and not history:
+            raise ValueError("Batched history requires history")
+        self.batched_history = batched_history
         self.history = history
         if history:
             from .qwen35_history import upgrade as expand_history
@@ -480,6 +484,7 @@ class TextModel:
                 shared=shared_dots,
                 columns=shared_dots and history_columns,
                 fused=shared_dots and history_columns and fused_update,
+                batched=batched_history,
             )
         self.paired = linked if paired is None else paired
         if self.paired:
@@ -617,10 +622,15 @@ class TextModel:
             raise ValueError("Device greedy selection requires linked wide decoding")
         if self.greedy is None:
             from .qwen35_greedy import Greedy
+            from .xh2_link import Linked, Segmented
 
             self.bind(chunks=False)
             self.greedy = Greedy(
-                self.session, dual=self.dual, reuse=self.reuse_code, staged=self.staged
+                self.session,
+                linker=Segmented if self.batched_history else Linked,
+                dual=self.dual,
+                reuse=self.reuse_code,
+                staged=self.staged,
             )
 
     def next_token(self, token):
@@ -716,6 +726,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Use G32E8 DeltaNet controls (0.8B, changes rounding)",
     )
+    run.add_argument(
+        "--batched-history",
+        action="store_true",
+        help="Use FP32 fused multiply-add for short history (changes rounding)",
+    )
     run.add_argument("--linked", action="store_true")
     run.add_argument("--device-greedy", action="store_true")
     run.add_argument(
@@ -756,6 +771,7 @@ if __name__ == "__main__":
 
         tok = Tokenizer.from_file(str(args.tokenizer))
         programs = load(args.path)
+        args.history |= args.batched_history
         args.linked |= (
             args.history or args.device_greedy or args.split_rms or args.te_controls
         )
@@ -768,6 +784,7 @@ if __name__ == "__main__":
                 group_size=args.group_size,
                 linked=args.linked,
                 history=args.history,
+                batched_history=args.batched_history,
                 split_rms=args.split_rms,
                 te_controls=args.te_controls,
             )
