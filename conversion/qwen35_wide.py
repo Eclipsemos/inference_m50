@@ -242,9 +242,13 @@ def tile(
         if residual:
             from .qwen35_history import _pairs
 
-            # Each stripe starts on a 16-byte boundary. The final projection
-            # has released x23/x24 and the four partial sums live in f0..3.
-            _pairs(c, 10 + count, 8, 23)
+            # Only the 1024-wide, uncombined RMS path improved in full decode.
+            # Each stripe is 16-byte aligned and x23/x24 are free after reduce4.
+            if sums and not combine:
+                _pairs(c, 10 + count, 8, 23)
+            else:
+                for j in range(4):
+                    c.load(8 + j, 10 + count, j * 4)
             for j in range(4):
                 c.fp("add", j, 8 + j, j)
             c.add(10 + count, 16)

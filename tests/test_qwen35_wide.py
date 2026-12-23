@@ -168,7 +168,15 @@ class WideTests(unittest.TestCase):
                     for op in ops
                     if op.op == "ld" and op.rs1 == 10 + count
                 ]
-                self.assertEqual(loads, [(23, 0), (24, 8)])
+                self.assertEqual(loads, [] if combined else [(23, 0), (24, 8)])
+                scalar_reads = [
+                    op.imm >> 20
+                    for op in ops
+                    if op.op == "fp_memory_raw"
+                    and op.imm & 127 == 7
+                    and op.imm >> 15 & 31 == 10 + count
+                ]
+                self.assertEqual(scalar_reads, [0, 4, 8, 12] if combined else [])
 
     def test_projection_variants(self):
         for n, count, residual in [(128, 1, False), (1024, 2, True), (2048, 6, True)]:
