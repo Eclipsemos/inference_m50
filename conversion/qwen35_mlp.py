@@ -14,7 +14,7 @@ from .qwen35_te import (
     _stripes,
 )
 from .qwen35_wide import out4, paired_four
-from .qwen35_gate import _peak4, second_band
+from .qwen35_gate import _peak4, _prefetch_gate, second_band
 from .qwen35_swiglu import _two_inputs, swiglu
 from .pointwise import activation4, exp_setup
 
@@ -79,15 +79,18 @@ def mlp_pack(*, row=0, chunk=1, paired=False, combine=False):
         exp_setup(c)
         c.li(22, 2 * N)
         c.li(21, 0x37800000)  # peak floor 2**-16
-        with c.loop(7, 16):
-            if paired:
-                paired_four(c, 10, 12)
-                paired_four(c, 11, 26)
-            else:
-                _two_inputs(c, 10, 11)
-            activation4(c, "swiglu")
-            _peak4(c)
-            out4(c, 19, (12, 13, 14, 15))
+        if chunk == 1 and not paired and not combine:
+            _prefetch_gate(c, mlp=True)
+        else:
+            with c.loop(7, 16):
+                if paired:
+                    paired_four(c, 10, 12)
+                    paired_four(c, 11, 26)
+                else:
+                    _two_inputs(c, 10, 11)
+                activation4(c, "swiglu")
+                _peak4(c)
+                out4(c, 19, (12, 13, 14, 15))
         c.fp("float", 9, 18)
         c.add(19, -4 * GROUP)
         c.add(10, 0, 19)

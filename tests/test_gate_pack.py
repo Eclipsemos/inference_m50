@@ -103,3 +103,39 @@ class PackedGateTests(unittest.TestCase):
             self.assertIsNone(next(seq)[1])
             for i in range(k):
                 self.assertEqual(next(seq), (new, i, normalized_gate(chunk=k, row=i)))
+
+    def test_prefetch_matches_first_prefill_position(self):
+        """Compare all per-hart accesses, including the padded MLP tail."""
+        import struct
+        from collections import Counter
+        from conversion.qwen35_gate import normalized_gate
+        from conversion.qwen35_mlp import mlp_pack
+        from conversion.trace_matmul import walk, BASE, PARAM, IO, SCHED
+        from conversion.xh2_link import _section
+        from inference.xh2_packet import parameters
+
+        def accesses(blob):
+            image = _section(blob)[1].tobytes()
+            ins, outs = _layout(blob)
+            n = len(ins) + len(outs)
+            table = [0x1100000000 + j * (1 << 24) for j in range(n)]
+            segments = [
+                (PARAM, parameters(SCHED, 0, IO, n)),
+                (IO, struct.pack(f"<{n}Q", *table)),
+                (BASE, image),
+            ]
+            events = Counter()
+
+            def record(addr, size, write):
+                events[hart, addr, size, write] += 1
+                return 0
+
+            for hart in range(32):
+                list(walk(image, hart, segments, access=record))
+            return events
+
+        for builder, count in ((mlp_pack, 12288), (normalized_gate, 8192)):
+            with self.subTest(kernel=builder.__name__):
+                actual = accesses(builder())
+                self.assertEqual(sum(actual.values()), count)
+                self.assertEqual(actual, accesses(builder(chunk=4, row=0)))

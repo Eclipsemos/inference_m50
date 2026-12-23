@@ -51,7 +51,64 @@ def gate_pack(op, *, row=0, chunk=1, paired=False, combine=False):
     return _pack(c, op, row, paired, combine)
 
 
-def _pack(c, op, row, paired, combine):
+def _read_product(c, ptr, first):
+    """Hold four rows in consecutive registers while SiLU runs."""
+    c.add(20, 0, ptr)
+    for j in range(4):
+        c.i("ld", first + j, 20, 0)
+        if j < 3:
+            c.r("add", 20, 20, 22)
+    c.add(ptr, 8)
+
+
+def _reduce_product(c, dst, first):
+    from .qwen35_wide import _unpack4, _combine4
+
+    for j in range(4):
+        c.add(23 + j, 0, first + j)
+    lanes = (
+        (1, 2, 3, dst),
+        (4, 5, 7, dst + 1),
+        (8, 9, 10, dst + 2),
+        (11, 30, 31, dst + 3),
+    )
+    _unpack4(c, lanes)
+    _combine4(c, lanes)
+
+
+def _prefetch_gate(c, *, mlp):
+    """x14..17 carry the next gate. Fetch the multiplier only at loop entry."""
+    c.li(22, 2 * N)
+    _read_product(c, 10, 14)
+    with c.loop(7, GROUP // 4):
+        if mlp:
+            _read_product(c, 11, 27)
+        else:
+            for j in range(2):
+                c.i("ld", 27 + j, 11, 8 * j)
+            c.add(11, 16)
+        _reduce_product(c, 12, 14)
+        if mlp:
+            _reduce_product(c, 26, 27)
+        else:
+            for j in range(4):
+                c.fp("add", 12 + j, 0, 12 + j)
+            for j in range(2):
+                c.fp("bits", 26 + 2 * j, 27 + j)
+                c.i("srli", 27 + j, 27 + j, 32)
+                c.fp("bits", 27 + 2 * j, 27 + j)
+        # The last iteration must not touch the adjacent stripe.
+        c.li(6, 1)
+        skip = len(c.words)
+        c.words.append(0)
+        _read_product(c, 10, 14)
+        c.words[skip] = _branch(7, 6, 4 * (len(c.words) - skip)) & ~(1 << 12)
+        activation4(c, "swiglu")
+        _peak4(c)
+        out4(c, 19, (12, 13, 14, 15))
+
+
+def _pack(c, op, row, paired, combine, *, prefetch=False):
     projected = op == "swiglu"
     # Harts 0..15 fill tile 0. Harts 16..31 fill tile 1.
     if combine:
@@ -69,22 +126,25 @@ def _pack(c, op, row, paired, combine):
     c.const(6, 1 / 64)
     exp_setup(c)
     c.li(21, 0x37800000)  # FP32 2**-16, the packer's peak floor.
-    with c.loop(7, GROUP // 4):
-        if paired:
-            c.li(22, 2 * N)
-            paired_four(c, 10, 12)
-        elif projected:
-            reconstruct4(c, 10)
-            for i, f in enumerate((4, 11, 15, 29)):
-                c.fp("add", 12 + i, 0, f)
-        else:
-            _pairs(c, 10, 12, 16)
-            c.add(10, 16)
-        _pairs(c, 11, 26, 14)
-        c.add(11, 16)
-        activation4(c, op)
-        _peak4(c)
-        out4(c, 19, (12, 13, 14, 15))
+    if prefetch:
+        _prefetch_gate(c, mlp=False)
+    else:
+        with c.loop(7, GROUP // 4):
+            if paired:
+                c.li(22, 2 * N)
+                paired_four(c, 10, 12)
+            elif projected:
+                reconstruct4(c, 10)
+                for i, f in enumerate((4, 11, 15, 29)):
+                    c.fp("add", 12 + i, 0, f)
+            else:
+                _pairs(c, 10, 12, 16)
+                c.add(10, 16)
+            _pairs(c, 11, 26, 14)
+            c.add(11, 16)
+            activation4(c, op)
+            _peak4(c)
+            out4(c, 19, (12, 13, 14, 15))
     c.add(10, -4 * GROUP, 19)
     c.add(11, 0, 12)
     for j in (2,) if combine else (2, 5, 7):
@@ -139,7 +199,14 @@ def normalized_gate(*, row=0, chunk=1, paired=False, combine=False):
         c.li(6, 4 * N)
         c.r("add", 10, 10, 6)
     partition(c, 10, 128)
-    return _pack(c, "swiglu", row, paired, combine)
+    return _pack(
+        c,
+        "swiglu",
+        row,
+        paired,
+        combine,
+        prefetch=chunk == 1 and not paired and not combine,
+    )
 
 
 def fuse_norm(programs):
