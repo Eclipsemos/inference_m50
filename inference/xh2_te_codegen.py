@@ -405,6 +405,7 @@ def assemble(
     projections=1,
     trim_mlp=False,
     worker=(),
+    relative_worker=False,
 ):
     """Include function offsets so the ELF inspector can resolve calls."""
     if (
@@ -497,6 +498,8 @@ def assemble(
         )
     symbols = []
     calls = []
+    if relative_worker and not worker:
+        raise ValueError("Missing relative selection worker")
     if worker and (projections not in (4, 8) or trim_mlp):
         raise ValueError("Expected a full vocabulary stream")
     for hart, plan in enumerate(plans):
@@ -517,6 +520,10 @@ def assemble(
                 plan[8]
             ] or plan[8][0] != 64:
                 raise ValueError("Unexpected idle lane epilogue")
+            if relative_worker:
+                # Save the caller's shard base on idle lanes before loading
+                # the stripe index into x4. These lanes do not use workspace.
+                words.append(_emit(Instruction("addi", 17, 4, None, 0)))
             for stripe in (hart // 4 * 4 + hart % 4 - 1, hart // 4 * 4 + hart % 4 + 1):
                 words.append(_emit(Instruction("addi", 4, 0, None, stripe)))
                 calls.append(len(words))

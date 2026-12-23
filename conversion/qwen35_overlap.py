@@ -18,6 +18,21 @@ def workers(start, paired):
     return tuple(body)
 
 
+@lru_cache(None)
+def relative_worker():
+    """Select a local ID, then add the shard base from x17 at the final store."""
+    body = workers(0, True)
+    if body[-1] != (27 << 20 | 14 << 15 | 2 << 12 | 0x23):
+        raise ValueError("Expected paired selection to store the ID from x27")
+    return (*body[:-1], _emit(Instruction("add", 27, 27, 17)), body[-1])
+
+
+@lru_cache(None)
+def paired_offsets():
+    """Only recognize complete aligned paired shards, with no EOS exclusion."""
+    return {workers(start, True): start for start in range(0, 245760, sum(SIZES))}
+
+
 def schedule(blobs, modules, streams):
     def spans(mod):
         for items, get in (

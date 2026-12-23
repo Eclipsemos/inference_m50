@@ -72,6 +72,73 @@ class OverlapTests(unittest.TestCase):
                 )
                 self.assertTrue(data)
 
+    def test_repeated_paired_workers(self):
+        import struct
+        from conversion.trace_matmul import BASE, PARAM, SCHED, IO, RELOCATED, walk
+        from conversion.qwen35_overlap import paired_offsets, relative_worker
+        from inference.xh2_packet import parameters
+
+        self.assertEqual(len(paired_offsets()), 15)
+        self.assertNotIn(workers(16384, False), paired_offsets())
+        self.assertNotIn(workers(1, True), paired_offsets())
+        self.assertTrue(all(decode(w).rd not in (2, 17) for w in relative_worker()))
+        d = product(2048, resident=True, strided=True, burst=True)
+        table = IO + 4096
+        for n in (4, 8):
+            blobs, descriptors = [], []
+            streams, jobs = {}, {}
+            for i, start in enumerate((0, 16384, 229376)):
+                blobs.append(top(SIZES, start, paired=True))
+                jobs[len(blobs)] = workers(start, True)
+                streams[len(blobs)] = n
+                base = 0x1400000000 + i * 0x1000000
+                descriptors.append(
+                    struct.pack("<5Q", *(base + 0x20000 * j for j in range(5)))
+                )
+                blobs.extend([d] * n)
+                for j in range(n):
+                    offset = 0x1000000 * (n * i + j)
+                    descriptors.append(
+                        struct.pack("<3Q", *(r + offset for r in RELOCATED[:3]))
+                    )
+            options = dict(streams=streams, workers=jobs, indexed=True, staged=True)
+            self.assertEqual(
+                link(blobs, **options), link(blobs, share_selection=True, **options)
+            )
+            old, new = [
+                link(blobs, reuse=True, share_selection=flag, **options)
+                for flag in (False, True)
+            ]
+            self.assertLess(len(new), len(old))
+            segments = [
+                (PARAM, parameters(SCHED, RELOCATED[3], IO, len(blobs))),
+                (
+                    IO,
+                    b"".join(
+                        struct.pack("<Q", table + 64 * j) for j in range(len(blobs))
+                    ),
+                ),
+                *((table + 64 * j, desc) for j, desc in enumerate(descriptors)),
+            ]
+
+            def trace(image, hart):
+                visits = []
+
+                def record(addr, size, write):
+                    visits.append((addr, size, write))
+                    return 0
+
+                cmds = [
+                    r[1:]
+                    for r in walk(
+                        image, hart, [*segments, (BASE, image)], access=record
+                    )
+                ]
+                return cmds, visits
+
+            for h in range(32):
+                self.assertEqual(trace(old, h), trace(new, h))
+
     def test_alias(self):
         def mod(a, b):
             def tensor(addr):

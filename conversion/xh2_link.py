@@ -193,7 +193,14 @@ def _independent(left, right):
 
 
 def _split_code(
-    data, *, split=True, staged=False, projections=1, trim_mlp=False, worker=()
+    data,
+    *,
+    split=True,
+    staged=False,
+    projections=1,
+    trim_mlp=False,
+    worker=(),
+    relative_worker=False,
 ):
     from .qwen35_layout import product
     from .graph import _layout
@@ -231,6 +238,7 @@ def _split_code(
         projections=projections,
         trim_mlp=trim_mlp,
         worker=worker,
+        relative_worker=relative_worker,
     )[0]
     return np.frombuffer(image, "<u4")
 
@@ -380,6 +388,7 @@ def link(
     trimmed=(),
     indexed=False,
     workers=None,
+    share_selection=False,
     trace_cycles=False,
 ):
     """Insert one extra table lookup after each IO load. Preserve 8-byte alignment."""
@@ -411,6 +420,11 @@ def link(
                 raise ValueError("Invalid staged projection group")
             skip.update(range(i + 1, i + n))
     workers = workers or {}
+    offsets = {}
+    if share_selection and reuse and workers:
+        from .qwen35_overlap import paired_offsets, relative_worker
+
+        offsets = paired_offsets()
     for i in workers:
         if (
             i <= 0
@@ -457,14 +471,18 @@ def link(
         dual = i in pairs
         more = i + count + dual < len(blobs)
         trim = i in trimmed
+        worker = workers.get(i, ())
+        start = offsets.get(worker) if more else None
+        if start is not None:
+            worker = relative_worker()
         shared = (
             reuse
             and more
             and data in allowed
             and counts[data, dual, count, trim] > 1
-            and i not in workers
+            and (i not in workers or start is not None)
         )
-        key = data, more and not shared, dual, count, trim, workers.get(i, ())
+        key = data, more and not shared, dual, count, trim, worker, start is not None
         if key not in cache:
             image = pairs.get(i)
             if staged and not dual:
@@ -474,7 +492,8 @@ def link(
                     staged=True,
                     projections=count,
                     trim_mlp=trim,
-                    worker=workers.get(i, ()),
+                    worker=worker,
+                    relative_worker=start is not None,
                 )
             cache[key] = (
                 _terminate(_indexed_dispatch(image) if indexed else image, key[1])
@@ -514,6 +533,9 @@ def link(
                 *access,
             )
         )
+        if start is not None:
+            # Shards begin at multiples of 16384. Keep the call aligned.
+            header += struct.pack("<II", _emit(Instruction("lui", 4, imm=start)), 0x13)
         parts.append(header)
         pos += len(header)
         if shared:
@@ -549,6 +571,7 @@ class Linked:
         stream_projections=False,
         stream_mlp=False,
         trim_mlp=False,
+        share_selection=False,
         indexed=False,
         timeout_us=8_000_000,
         trace_cycles=False,
@@ -592,6 +615,7 @@ class Linked:
             link(
                 blobs,
                 workers=workers,
+                share_selection=share_selection,
                 pairs=pairs,
                 reuse=reuse,
                 staged=staged,
@@ -675,6 +699,7 @@ class Segmented:
         stream_projections=False,
         stream_mlp=False,
         trim_mlp=False,
+        share_selection=False,
         indexed=False,
         trace_cycles=False,
     ):
@@ -702,6 +727,7 @@ class Segmented:
                 stream_projections=stream_projections,
                 stream_mlp=stream_mlp,
                 trim_mlp=trim_mlp,
+                share_selection=share_selection,
                 indexed=indexed,
                 timeout_us=8_000_000 // len(segments),
                 trace_cycles=trace_cycles,
