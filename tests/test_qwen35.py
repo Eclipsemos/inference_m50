@@ -246,6 +246,11 @@ class TensorEngine(unittest.TestCase):
             plans.append(m.session.variants[0].plan)
             self.assertEqual(len(pipe.modules), 749)
             self.assertEqual(len(m.greedy.linked.launches), 7)
+            if attention:
+                from conversion.projection_bytes import projections
+
+                record = json.loads((BASE.parent / "m168/weights.jsonl").read_text())
+                self.assertEqual(projections(m), record["compiled"])
 
             def count(graph):
                 graph.check()

@@ -157,6 +157,19 @@ class OperandTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cg.assemble(2048, resident=True, strided=True, **(opts | kw))
 
+    def test_projection_bytes(self):
+        from conversion.projection_bytes import transfers
+
+        mib = 1 << 20
+        self.assertEqual(transfers(32, False), (mib, mib // 2))
+        self.assertEqual(transfers(512, False), (2 * mib, mib))
+        self.assertEqual(transfers(512, True), (mib, mib))
+        self.assertEqual(transfers(1024, True), (2 * mib, 2 * mib))
+        self.assertEqual(transfers(1536, False), (3 * mib, 3 * mib))
+        self.assertEqual(transfers(2048, False), (4 * mib, 4 * mib))
+        with self.assertRaises(ValueError):
+            transfers(2048, True)
+
     def test_staged_transfers(self):
         from conversion.xh2_link import link
 
