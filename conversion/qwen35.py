@@ -399,6 +399,49 @@ def parallel_attention(programs):
     return {0: Program(steps, p.constants, p.outputs, p.plan, p.blocks)}
 
 
+class _DecodeInputs:
+    """One contiguous upload for single-position linked decoding."""
+
+    def __init__(self, device, capacity):
+        self.table = rotary_table(capacity, 64, 0, 1e7)
+        self.host = np.zeros(384, np.uint8)
+        self.words = self.host.view(np.int32)
+        self.phase = self.host[128:].view(np.float32).reshape(32, 2)
+        self.region = device.allocate(self.host.nbytes)
+        self.regions = {
+            "token": self.region.slice(0, 4),
+            "position": self.region.slice(64, 4),
+            "phase": self.region.slice(128, 256),
+        }
+
+    def bind(self, pipe):
+        if pipe.feeds.keys() != self.regions.keys():
+            raise ValueError("Expected token, position and phase feeds")
+        self.modules = []
+        for name, (mod, arg) in pipe.feeds.items():
+            tensor = mod.get_dev_input(arg)
+            info = tensor.info
+            shape, dtype = (
+                ((1, 32, 2), np.float32) if name == "phase" else ((1,), np.int32)
+            )
+            if (
+                tensor.buffer() is not self.regions[name]
+                or info.shape != shape
+                or info.dtype != dtype
+                or not info.is_contiguous()
+            ):
+                raise ValueError("Unexpected single-position input layout")
+            self.modules.append(mod)
+
+    def upload(self, token, position):
+        for mod in self.modules:
+            mod.sync()
+        self.words[0] = token
+        self.words[16] = position
+        self.phase[:] = self.table[position]
+        self.region.copy_from_host(self.host)
+
+
 class TextModel:
     def __init__(
         self,
@@ -444,6 +487,7 @@ class TextModel:
         stream_projections=True,
         stream_mlp=True,
         trim_mlp=True,
+        packed_inputs=True,
         packed_norm=True,
         projected_conv=True,
         packed_gate=True,
@@ -602,6 +646,8 @@ class TextModel:
             and (vp_history if tiled_scores is None else tiled_scores)
             else None
         )
+        self.packed_inputs = linked and packed_inputs
+        self.decode_inputs = None
         self.greedy = None
         self.linked = linked
         self.link_prefill = linked if link_prefill is None else link_prefill
@@ -625,7 +671,19 @@ class TextModel:
 
     def bind(self, *, chunks=True):
         if 0 not in self.session.pipelines:
-            self.session.pipelines[0] = self.session._bind(self.session.variants[0])
+            inputs = (
+                _DecodeInputs(self.session.option.manager.device, self.capacity)
+                if self.packed_inputs
+                else None
+            )
+            pipe = self.session._bind(
+                self.session.variants[0],
+                feed_regions=inputs.regions if inputs else None,
+            )
+            if inputs is not None:
+                inputs.bind(pipe)
+            self.decode_inputs = inputs
+            self.session.pipelines[0] = pipe
         if chunks and self.chunk_size > 1 and self.chunk is None:
             from .qwen35_prefill import Prefill
 
@@ -740,10 +798,13 @@ class TextModel:
         ):
             raise ValueError("Invalid token or context exhausted")
         self.bind_greedy()
-        pipe = self.session.pipelines[0]
-        for name, value in self._feeds(token, self.position).items():
-            mod, arg = pipe.feeds[name]
-            mod.set_input(arg, value)
+        if self.decode_inputs is not None:
+            self.decode_inputs.upload(token, self.position)
+        else:
+            pipe = self.session.pipelines[0]
+            for name, value in self._feeds(token, self.position).items():
+                mod, arg = pipe.feeds[name]
+                mod.set_input(arg, value)
         output = self.greedy.run(self.position)
         self.position += 1
         return output

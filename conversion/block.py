@@ -175,7 +175,9 @@ def view(tensor, info):
 class Pipeline:
     """Bind adjacent kernels to shared device tensors and execute synchronously."""
 
-    def __init__(self, steps, option, constants, state, *, slots=None):
+    def __init__(
+        self, steps, option, constants, state, *, slots=None, feed_regions=None
+    ):
         self.modules = []
         self.prepared = True
         self.linked = None
@@ -196,6 +198,8 @@ class Pipeline:
                         mod.set_input(arg, constants[name])
                         state[name] = mod.get_dev_input(arg)
                     else:
+                        if feed_regions is not None:
+                            mod.set_dev_input(arg, rt.Tensor(info, feed_regions[name]))
                         self.feeds[name] = (mod, arg)
                 self.values[name] = mod.get_dev_input(arg)
             for (arg, info), name in zip(

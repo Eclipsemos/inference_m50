@@ -90,12 +90,17 @@ def run(
     tiled_scores=False,
     vp_attention=False,
     trim_mlp=False,
+    packed_inputs=False,
     device_greedy=False,
 ):
-    if trim_mlp:
-        if vp_attention or tiled_scores or not device_greedy:
+    same_attention = trim_mlp or packed_inputs
+    if same_attention:
+        if (
+            sum((trim_mlp, packed_inputs, vp_attention, tiled_scores)) != 1
+            or not device_greedy
+        ):
             raise ValueError(
-                "Trimmed MLP comparison requires --device-greedy and sets VP attention on both sides"
+                "Select one schedule change with --device-greedy. Both paths use VP attention"
             )
         vp_history = True
     if vp_attention:
@@ -218,10 +223,11 @@ def run(
             stream_mlp=half or (stream_mlp and bool(models)),
             half_history=half,
             vp_history=vp_history
-            and (trim_mlp or vp_attention or tiled_scores or bool(models)),
-            vp_update=vp_attention or trim_mlp,
-            vp_attention=trim_mlp or (vp_attention and bool(models)),
-            trim_mlp=trim_mlp and bool(models),
+            and (same_attention or vp_attention or tiled_scores or bool(models)),
+            vp_update=vp_attention or same_attention,
+            vp_attention=same_attention or (vp_attention and bool(models)),
+            trim_mlp=packed_inputs or (trim_mlp and bool(models)),
+            packed_inputs=packed_inputs and bool(models),
             tiled_scores=(vp_attention and not models)
             or (tiled_scores and bool(models)),
             packed_norm=vp_history
@@ -404,10 +410,14 @@ def run(
     for model in models:
         if device_greedy:
             model.bind_greedy()
-            if trim_mlp and sum(len(p.trimmed) for p in model.greedy.linked.parts) != (
-                24 if model is models[1] else 0
+            if same_attention and sum(
+                len(p.trimmed) for p in model.greedy.linked.parts
+            ) != (24 if packed_inputs or model is models[1] else 0):
+                raise ValueError("Unexpected trimmed MLP quartet count")
+            if packed_inputs and (model.decode_inputs is not None) != (
+                model is models[1]
             ):
-                raise ValueError("Expected 24 trimmed MLP quartets in candidate only")
+                raise ValueError("Expected one input upload in candidate only")
             if vp_attention and (model.greedy.tiled is not None) != (
                 model is models[0]
             ):
@@ -450,11 +460,20 @@ def run(
                         )
             for key in (
                 ("tokens",)
-                if vp_history and not tiled_scores and not trim_mlp
+                if vp_history and not tiled_scores and not same_attention
                 else keys
             ):
                 if values[0][key] != values[1][key]:
-                    raise ValueError(f"Different {key} at round {r}, prompt {j}")
+                    detail = ""
+                    if key == "state":
+                        a, b = values[0][key], values[1][key]
+                        changed = sorted(
+                            k for k in a.keys() | b.keys() if a.get(k) != b.get(k)
+                        )
+                        detail = f", changed {changed}, original {a}, scheduled {b}"
+                    raise ValueError(
+                        f"Different {key} at round {r}, prompt {j}{detail}"
+                    )
             pairs.append(dict(first=first, original=values[0], scheduled=values[1]))
     return dict(
         device=device,
@@ -648,6 +667,11 @@ if __name__ == "__main__":
         help="Compare scalar and experimental VP history with FP16 storage. Requires --history --split-rms --refs",
     )
     p.add_argument(
+        "--packed-inputs",
+        action="store_true",
+        help="Compare three uploads with one per greedy step after trimming MLP projections",
+    )
+    p.add_argument(
         "--trim-mlp",
         action="store_true",
         help="Compare padded and trimmed MLP streams with VP attention and VP updates on both sides",
@@ -725,6 +749,7 @@ if __name__ == "__main__":
         tiled_scores=args.tiled_scores,
         vp_attention=args.vp_attention,
         trim_mlp=args.trim_mlp,
+        packed_inputs=args.packed_inputs,
         device_greedy=args.device_greedy,
         split_rms=args.split_rms,
     )

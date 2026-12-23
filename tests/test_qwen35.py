@@ -237,12 +237,42 @@ class TensorEngine(unittest.TestCase):
                 vp_history=vp,
                 vp_update=attention,
                 vp_attention=attention,
+                packed_inputs=vp,
                 split_rms=True,
                 te_controls=True,
             )
             m.bind()
             m.bind_greedy()
             pipe = m.session.pipelines[0]
+            self.assertEqual(m.decode_inputs is not None, vp)
+            if vp:
+                frame = m.decode_inputs
+                for name, offset in (("token", 0), ("position", 64), ("phase", 128)):
+                    self.assertEqual(
+                        pipe.values[name].buffer().ipu, frame.region.ipu + offset
+                    )
+                with (
+                    patch.object(frame.region, "copy_from_host") as upload,
+                    patch.object(m.greedy, "run", return_value=42),
+                ):
+                    for pos in (0, 23, 24, 255):
+                        m.position = pos
+                        token = VOCAB - 1 - pos
+                        self.assertEqual(m.next_token(token), 42)
+                        upload.assert_called_once_with(frame.host)
+                        upload.reset_mock()
+                        expected = m._feeds(token, pos)
+                        self.assertEqual(frame.words[0], token)
+                        self.assertEqual(frame.words[16], pos)
+                        np.testing.assert_array_equal(frame.phase, expected["phase"][0])
+                    with self.assertRaises(ValueError):
+                        m.next_token(1)
+                    upload.assert_not_called()
+                with (
+                    patch.dict(pipe.feeds, extra=(None, None)),
+                    self.assertRaises(ValueError),
+                ):
+                    frame.bind(pipe)
             plans.append(m.session.variants[0].plan)
             self.assertEqual(len(pipe.modules), 749)
             self.assertEqual(len(m.greedy.linked.launches), 7)

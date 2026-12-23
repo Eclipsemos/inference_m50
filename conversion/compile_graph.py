@@ -191,7 +191,7 @@ class Session:
             if key in self.state:
                 self.state[key].set_zero()
 
-    def _bind(self, p):
+    def _bind(self, p, *, feed_regions=None):
         # One aligned arena per active variant. Only dead activations can alias.
         sizes = p.plan["slots"]
         offsets = np.cumsum([0] + [(n + 63) & ~63 for n in sizes]).tolist()
@@ -200,7 +200,14 @@ class Session:
             name: arena.slice(offsets[a["slot"]], a["size"])
             for name, a in p.plan["allocation"].items()
         }
-        return Pipeline(p.steps, self.option, p.constants, self.state, slots=slots)
+        return Pipeline(
+            p.steps,
+            self.option,
+            p.constants,
+            self.state,
+            slots=slots,
+            feed_regions=feed_regions,
+        )
 
     def run(self, **inputs):
         if not inputs:

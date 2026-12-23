@@ -41,6 +41,8 @@ python3 -m conversion.qwen35 run m141-08.xh2 "$MODEL/tokenizer.json" \
 
 [M11.59](../reports/qwen35/m11.md#m1159-跳过前馈投影的填充列) 在单位置链接执行时默认跳过符合条件的前馈投影填充列。已有包可直接使用。用 `TextModel(..., trim_mlp=False)` 恢复原调度，用 `conversion.projection_bytes --padded-mlp` 复核旧版权重请求量。
 
+[M11.60](../reports/qwen35/m11.md#m1160-合并解码输入上传) 在链接图的设备选词路径中，把 token、位置和旋转位置编码合并成一次上传。传 `TextModel(..., packed_inputs=False)` 可恢复三次上传。完整词表和分块预填充沿用各自的输入流程。
+
 对于 M10、M11.4、M11.14 和 M11.31 的 0.8B 包，在 `run` 或独立服务命令后增加 `--linked` 可试用[一次提交的解码图](../reports/qwen35/m11.md)。该选项包含并行注意力，单卡使用。与官方 GGUF 共卡时请注意报告中的加载顺序限制。
 
 短提示可用 `--history` 自动启用链接解码和[增量历史](../reports/qwen35/m11.md#m118-短上下文增量历史)。此项限制编译容量不超过 256，浮点舍入会变，运行时间随当前位置增长。长请求请使用 `--linked`。
