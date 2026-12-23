@@ -40,6 +40,16 @@ python3 -m conversion.qwen35 run m242-08.xh2 "$MODEL/tokenizer.json" \
   --device-greedy --split-rms --te-controls --early-vp
 ```
 
+复现 [M11.141](../reports/qwen35/m11.md#m11141-按词表分片调整-gptq-阻尼) 可复用上面的校准数据。`--shard-damp` 仅在启用 GPTQ 时生效，可为 `--shards` 选中的不同分片分别指定一次，范围为 (0, 1]。未指定的分片沿用 0.55。
+
+```bash
+OPENBLAS_NUM_THREADS=1 python3 -m conversion.qwen35_calibrated m141-08.xh2 m177cal.npy \
+  --gptq --shards 5 6 7 --shard-damp 5 0.05 -o paired567-d005.xh2
+python3 -m conversion.qwen35 run paired567-d005.xh2 "$MODEL/tokenizer.json" \
+  'The capital of France is' --device 0 --count 32 \
+  --device-greedy --split-rms --te-controls --early-vp --ring-conv
+```
+
 在 0.8B 单卡包上，`conversion.qwen35 run`、`conversion.serve_qwen35` 和 `conversion.compare_m50` 支持 `--ring-conv`。它会启用链接执行，在 18 层卷积中循环覆盖最旧的历史值，预填充和解码共用当前位置。历史张量大小不变，物理顺序不同。切换时请新建会话，不要跨布局恢复原始缓存。详见[卷积历史实测](../reports/qwen35/m11.md#m11125-循环更新卷积历史)。
 
 0.8B 模型的链接执行默认将持久缓存分配在连续的设备内存中，每次重置都完整清零。若卡上无法分配这么大的连续空间，Python 接口可用 `TextModel(..., packed_cache=False)` 恢复逐张量分配。详见[首 token 对照](../reports/qwen35/m11.md#m11116-一次清零全部解码缓存)。

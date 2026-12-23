@@ -61,13 +61,28 @@ def gather():
     return parallel(c, "qwen35_te_pack")
 
 
-def compensate(table, calibration, shards):
+def _damping(shards, overrides):
+    """Validate all overrides before allocating the first quantized tile."""
+    values = {}
+    for shard, damp in overrides:
+        if type(shard) is not int or shard not in shards or shard in values:
+            raise ValueError(
+                "Expected a distinct additional shard for each damping override"
+            )
+        if type(damp) not in (float, int) or not 0 < damp <= 1:
+            raise ValueError("Expected damping in (0, 1]")
+        values[shard] = damp
+    return values
+
+
+def compensate(table, calibration, shards, *, damping=()):
     """Rebuild every reordered output tile, using GPTQ with fixed G32 groups."""
     from .qwen35_gptq_head import validate
     from .qwen35_paired_mlp import quant, pack as pack_tile
     from .qwen35 import fp32
 
     validate(shards)
+    overrides = _damping(shards, damping)
     if table.shape != (VOCAB, WIDTH) or table.dtype != np.int16:
         raise ValueError("Expected the 0.8B embedding table")
     perm = order(calibration)
@@ -76,7 +91,7 @@ def compensate(table, calibration, shards):
         for j in range(4):
             row = (shard * 8 + 2 * j) * N
             values = fp32(table[row : row + 2 * N, perm])
-            q = quant(values, rows, damp=0.55)
+            q = quant(values, rows, damp=overrides.get(shard, 0.55))
             yield f"logits.b{row}_0", pack_tile(q[:N], q[N:])
 
 
@@ -190,12 +205,29 @@ if __name__ == "__main__":
         default=(7,),
         help="Additional full residual shards to pair",
     )
+    parser.add_argument(
+        "--shard-damp",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("SHARD", "DAMP"),
+        help="Override GPTQ damping for one additional shard (default 0.55). Repeat for distinct shards.",
+    )
     a = parser.parse_args()
+    if a.shard_damp and not a.gptq:
+        parser.error("--shard-damp requires --gptq")
+    try:
+        damping = [(int(i), float(d)) for i, d in a.shard_damp]
+        _damping(a.shards, damping)
+    except ValueError as error:
+        parser.error(str(error))
     if a.o.exists():
         parser.error("Expected a new output path")
     programs = load(a.path)
     x = np.load(a.rows, allow_pickle=False)
     packed = (
-        dict(compensate(programs[0].constants[TABLE], x, a.shards)) if a.gptq else None
+        dict(compensate(programs[0].constants[TABLE], x, a.shards, damping=damping))
+        if a.gptq
+        else None
     )
     save(upgrade(programs, x, packed=packed, shards=a.shards), a.o)

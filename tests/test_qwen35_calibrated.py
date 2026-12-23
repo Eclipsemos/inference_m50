@@ -68,6 +68,36 @@ class CalibrationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             next(compensate(table, x, (1,)))
 
+    def test_shard_damping(self):
+        from unittest.mock import patch
+        from conversion.qwen35_calibrated import compensate
+
+        x = np.ones((2, 1024), "f")
+        table = np.broadcast_to(np.int16(0), (248320, 1024))
+        with (
+            patch(
+                "conversion.qwen35_paired_mlp.quant", return_value=np.empty((4096, 1))
+            ) as quant,
+            patch("conversion.qwen35_paired_mlp.pack", return_value=None),
+        ):
+            keys = list(dict(compensate(table, x, (5, 6, 7), damping=[(5, 0.05)])))
+            self.assertEqual(len(keys), 56)
+            for key, call in zip(keys, quant.call_args_list, strict=True):
+                shard = int(key.split(".b")[1].split("_")[0]) // 16384
+                self.assertEqual(call.kwargs["damp"], 0.05 if shard == 5 else 0.55)
+        for invalid in (
+            [(5, 0.1), (5, 0.2)],
+            [(1, 0.1)],
+            [(0, 1)],
+            [(5, 0)],
+            [(5, float("nan"))],
+            [(5, 1.1)],
+            [(5, True)],
+            [(5.0, 0.1)],
+        ):
+            with self.assertRaises(ValueError):
+                next(compensate(table, x, (5, 6, 7), damping=invalid))
+
     def test_multilingual_histories(self):
         from conversion.verify_head_history import history
 
