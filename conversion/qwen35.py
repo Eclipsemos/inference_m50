@@ -493,6 +493,7 @@ class TextModel:
         projected_conv=True,
         packed_gate=True,
         packed_mlp=True,
+        row_head=False,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -633,6 +634,17 @@ class TextModel:
             from .qwen35_mlp import fuse as fuse_mlp
 
             programs = fuse_mlp(programs)
+        if row_head:
+            from .qwen35_row import upgrade as upgrade_head
+
+            if not (linked and self.wide and self.resident):
+                raise ValueError(
+                    "Single-row head requires linked wide resident decoding"
+                )
+            programs = upgrade_head(programs)
+            self.tail = len(programs[0].steps) - next(
+                i for i, s in enumerate(programs[0].steps) if s.outputs == ("final",)
+            )
         self.dual = dual
         self.reuse_code = reuse_code
         self.staged = staged
@@ -898,6 +910,7 @@ if __name__ == "__main__":
         help="Use FP32 fused multiply-add for short history (changes rounding)",
     )
     run.add_argument("--linked", action="store_true")
+    run.add_argument("--row-head", action="store_true")
     run.add_argument("--device-greedy", action="store_true")
     run.add_argument(
         "--history",
@@ -965,7 +978,11 @@ if __name__ == "__main__":
         args.batched_history |= args.half_history
         args.history |= args.batched_history
         args.linked |= (
-            args.history or args.device_greedy or args.split_rms or args.te_controls
+            args.history
+            or args.row_head
+            or args.device_greedy
+            or args.split_rms
+            or args.te_controls
         )
         if args.parallel_attention or args.linked:
             programs = parallel_attention(programs)
@@ -981,6 +998,7 @@ if __name__ == "__main__":
                 vp_history=args.vp_history,
                 vp_update=args.vp_update,
                 vp_attention=args.vp_attention,
+                row_head=args.row_head,
                 split_rms=args.split_rms,
                 te_controls=args.te_controls,
             )

@@ -6,6 +6,8 @@ from .xh2_link import Linked
 from .qwen35_wide import join
 from .qwen35_head import paired_join, reduce2, stripe, SIZES
 from .qwen35_te import concatenate
+from .qwen35_row import expand, LARGE
+from .xh2_row import _row
 from .graph import _layout
 from .qwen35_wide import reduce4
 from .qwen35_te import _rows, N
@@ -19,7 +21,7 @@ def _branch_if(c, a, b, off, kind="bge"):
 
 
 @lru_cache(None, typed=True)
-def top(sizes, start, *, paired=False):
+def top(sizes, start, *, paired=False, row=False):
     """Keep one ordered FP32 key and absolute token ID per hart."""
     if (
         type(start) is not int
@@ -31,6 +33,10 @@ def top(sizes, start, *, paired=False):
         raise ValueError("Invalid vocabulary shard")
     if paired and sizes != SIZES:
         raise ValueError("Expected a full paired shard")
+    if row and (paired or sizes != SIZES):
+        raise ValueError("Expected one complete single-row shard")
+    if row:
+        return _row_top(start)
     ports = sizes[::2] if paired else sizes
     c = Kernel(
         [_rows(f"y{i}", n, 0, 1) for i, n in enumerate(ports)],
@@ -80,6 +86,49 @@ def top(sizes, start, *, paired=False):
     return parallel(c, "qwen35_top")
 
 
+def _row_top(start):
+    """Compare signed FP16 keys, widening only the winning value on each hart."""
+    c = Kernel([_row("y", LARGE)], [tensor("best", (32, 2), "int32")])
+    partition(c, 11, 8)
+    partition(c, 10, LARGE // 16)
+    c.i("srli", 19, 29, 1)
+    c.li(7, start)
+    c.r("add", 19, 19, 7)
+    c.li(30, -32768)
+    c.li(8, -31743)
+    c.li(9, 31744)
+    c.add(21, 0, 30)
+    with c.loop(6, LARGE // 256):
+        regs = (*range(12, 19), 20)
+        for j, r in enumerate(regs):
+            c.word((2 * j) << 20 | 10 << 15 | 1 << 12 | r << 7 | 3, "lh")
+        c.add(10, 16)
+        for j, r in enumerate(regs):
+            _branch_if(c, r, 0, 8)
+            c.r("sub", r, 30, r)
+            _branch_if(c, r, 8, 8)
+            c.add(r, 0, 9)
+            _branch_if(c, 21, r, 12)
+            c.add(21, 0, r)
+            c.add(27, j, 19)
+        c.add(19, 8)
+    # Non-finite keys (including positive NaNs) must propagate to select.
+    _branch_if(c, 21, 9, 8, "blt")
+    c.add(21, 0, 9)
+    _branch_if(c, 21, 0, 8)
+    c.r("sub", 21, 30, 21)
+    c.word(122 << 25 | 21 << 15 | 11 << 7 | 83, "fp_raw")
+    c.word(32 << 25 | 2 << 20 | 11 << 15 | 7 << 12 | 11 << 7 | 83, "fp_raw")
+    c.word(112 << 25 | 11 << 15 | 21 << 7 | 83, "fp_raw")
+    c.li(30, -2147483648)
+    _branch_if(c, 21, 0, 8)
+    c.r("sub", 21, 30, 21)
+    c.store_word(21, 11)
+    c.add(11, 4)
+    c.store_word(27, 11)
+    return parallel(c, "qwen35_top")
+
+
 def select(groups):
     """Reduce stripes in arbitrary order, breaking ties by smaller ID."""
     if type(groups) is not int or not 1 <= groups <= 16:
@@ -111,7 +160,7 @@ def shards(steps):
     for i, s in enumerate(steps):
         if s.outputs[0].startswith("logits.y"):
             sizes = tuple(info.shape[-1] for _, info in _layout(s.data)[0])
-            if s.data == paired_join():
+            if s.data in (paired_join(), expand()):
                 sizes = SIZES
             elif s.data != join(sizes):
                 raise ValueError("Expected wide projection joins")
@@ -163,7 +212,9 @@ class Greedy:
         buf = self.last.get_dev_input("best").buffer()
         start = 0
         for j, (i, s, sizes) in enumerate(parts):
-            blobs[i] = top(sizes, start, paired=s.data == paired_join())
+            blobs[i] = top(
+                sizes, start, paired=s.data == paired_join(), row=s.data == expand()
+            )
             mod = rt.load_bytes(blobs[i], session.option)
             for arg in mod.inputs:
                 mod.set_dev_input(arg, modules[i].get_dev_input(arg))

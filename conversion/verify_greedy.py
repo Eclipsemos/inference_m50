@@ -17,13 +17,15 @@ from .verify_qwen35 import compare
 from .xh2_link import Linked
 
 
-def kernels(device, sizes, start, *, paired=False):
+def kernels(device, sizes, start, *, paired=False, row=False):
     from .qwen35_head import paired_join
+
+    from .qwen35_row import expand
 
     option = rt.Option(device)
     blobs = [
-        paired_join() if paired else join(sizes),
-        top(sizes, start, paired=paired),
+        expand() if row else paired_join() if paired else join(sizes),
+        top(sizes, start, paired=paired, row=row),
         select(1),
     ]
     base, m, s = [rt.load_bytes(blob, option) for blob in blobs]
@@ -57,6 +59,8 @@ def kernels(device, sizes, start, *, paired=False):
                 x.fill(0)
                 if i == 0:
                     x[0, 0, -1] = 1
+                    if row:
+                        x[0, 0, 512] = 1
                 if i == 1:
                     x[0, 0, 0] = 1
             if mode in ("nan", "-inf", "inf") and i == 0:

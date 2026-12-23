@@ -134,6 +134,7 @@ def run(
     vp_history=False,
     vp_update=False,
     vp_attention=False,
+    row_head=False,
 ):
     vp_history = vp_history or vp_update or vp_attention
     half_history = half_history or vp_history
@@ -149,6 +150,7 @@ def run(
         vp_history=vp_history,
         vp_update=vp_update,
         vp_attention=vp_attention,
+        row_head=row_head,
         split_rms=True,
         te_controls=True,
     )
@@ -186,6 +188,7 @@ def run(
         vp_history=vp_history,
         vp_update=vp_update,
         vp_attention=vp_attention,
+        row_head=row_head,
     )
 
 
@@ -220,12 +223,15 @@ if __name__ == "__main__":
         action="store_true",
         help="Use VP weighted histories with 256-row capacity",
     )
+    p.add_argument(
+        "--row-head", action="store_true", help="Use W8A16 for paired vocabulary shards"
+    )
     args = p.parse_args()
     args.vp_history |= args.vp_update or args.vp_attention
     if args.replay_trace and (
-        args.vp_history or args.half_history or args.batched_history
+        args.row_head or args.vp_history or args.half_history or args.batched_history
     ):
-        p.error("History options only apply to independent packages")
+        p.error("History and vocabulary options only apply to independent packages")
     before = rt.free_bytes(args.device)
     row = (
         replay_gguf(args.path, args.device, json.loads(args.replay_trace.read_text()))
@@ -238,6 +244,7 @@ if __name__ == "__main__":
             vp_history=args.vp_history,
             vp_update=args.vp_update,
             vp_attention=args.vp_attention,
+            row_head=args.row_head,
         )
     )
     after = rt.free_bytes(args.device)

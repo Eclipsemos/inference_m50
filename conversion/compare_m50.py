@@ -136,6 +136,7 @@ def project(
     vp_history=False,
     vp_update=False,
     vp_attention=False,
+    row_head=False,
 ):
     if independent:
         programs = parallel_attention(load(path))
@@ -155,6 +156,7 @@ def project(
             vp_history=vp_history,
             vp_update=vp_update,
             vp_attention=vp_attention,
+            row_head=row_head,
         )
         model.bind()
         if device_greedy:
@@ -263,15 +265,24 @@ def run(
     vp_history=False,
     vp_update=False,
     vp_attention=False,
+    row_head=False,
 ):
     vp_history = vp_history or vp_update or vp_attention
+    if row_head and gguf_only:
+        raise ValueError("Single-row head requires a compiled package")
     if vp_history and gguf_only:
         raise ValueError("VP history requires a compiled package")
     half_history = half_history or vp_history
     batched_history = batched_history or half_history
     history = history or batched_history
     linked = (
-        linked or history or device_greedy or split_rms or te_controls or paired_conv
+        linked
+        or row_head
+        or history
+        or device_greedy
+        or split_rms
+        or te_controls
+        or paired_conv
     )
     if rounds < 1 or not 2 <= n <= 64:
         raise ValueError("Invalid trial length")
@@ -299,6 +310,7 @@ def run(
                 vp_history=vp_history,
                 vp_update=vp_update,
                 vp_attention=vp_attention,
+                row_head=row_head,
             )
         ) as url:
             resident = [rt.free_bytes(d) for d in (0, 1)]
@@ -340,6 +352,7 @@ def run(
             vp_history=vp_history,
             vp_update=vp_update,
             vp_attention=vp_attention,
+            row_head=row_head,
         ),
         free_before=before,
         rounds=rounds,
@@ -394,6 +407,9 @@ if __name__ == "__main__":
         action="store_true",
         help="Use VP weighted histories with 256-row capacity",
     )
+    p.add_argument(
+        "--row-head", action="store_true", help="Use W8A16 for paired vocabulary shards"
+    )
     args = p.parse_args()
     args.vp_history |= args.vp_update or args.vp_attention
     row = run(
@@ -414,6 +430,7 @@ if __name__ == "__main__":
         vp_history=args.vp_history,
         vp_update=args.vp_update,
         vp_attention=args.vp_attention,
+        row_head=args.row_head,
         device_greedy=args.device_greedy,
     )
     with args.o.open("x") as f:

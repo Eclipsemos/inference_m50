@@ -92,12 +92,16 @@ def run(
     trim_mlp=False,
     packed_inputs=False,
     indexed=False,
+    row_head=False,
     device_greedy=False,
 ):
-    same_attention = trim_mlp or packed_inputs or indexed
+    same_attention = trim_mlp or packed_inputs or indexed or row_head
     if same_attention:
         if (
-            sum((trim_mlp, packed_inputs, indexed, vp_attention, tiled_scores)) != 1
+            sum(
+                (trim_mlp, packed_inputs, indexed, row_head, vp_attention, tiled_scores)
+            )
+            != 1
             or not device_greedy
         ):
             raise ValueError(
@@ -227,9 +231,13 @@ def run(
             and (same_attention or vp_attention or tiled_scores or bool(models)),
             vp_update=vp_attention or same_attention,
             vp_attention=same_attention or (vp_attention and bool(models)),
-            trim_mlp=indexed or packed_inputs or (trim_mlp and bool(models)),
-            packed_inputs=indexed or (packed_inputs and bool(models)),
-            indexed=indexed and bool(models),
+            trim_mlp=row_head
+            or indexed
+            or packed_inputs
+            or (trim_mlp and bool(models)),
+            packed_inputs=row_head or indexed or (packed_inputs and bool(models)),
+            indexed=row_head or (indexed and bool(models)),
+            row_head=row_head and bool(models),
             tiled_scores=(vp_attention and not models)
             or (tiled_scores and bool(models)),
             packed_norm=vp_history
@@ -387,7 +395,7 @@ def run(
                 prepared=prepared,
                 steps=executed.plan["steps"],
                 width=p.constants[TABLE].shape[1],
-                constant_bytes=p.plan["constant_bytes"],
+                constant_bytes=executed.plan["constant_bytes"],
                 arena_bytes=executed.plan["arena_bytes"],
                 resident=before - rt.free_bytes(device),
             )
@@ -414,7 +422,9 @@ def run(
             model.bind_greedy()
             if same_attention and sum(
                 len(p.trimmed) for p in model.greedy.linked.parts
-            ) != (24 if indexed or packed_inputs or model is models[1] else 0):
+            ) != (
+                24 if row_head or indexed or packed_inputs or model is models[1] else 0
+            ):
                 raise ValueError("Unexpected trimmed MLP quartet count")
             if packed_inputs and (model.decode_inputs is not None) != (
                 model is models[1]
@@ -669,6 +679,11 @@ if __name__ == "__main__":
         help="Compare scalar and experimental VP history with FP16 storage. Requires --history --split-rms --refs",
     )
     p.add_argument(
+        "--row-head",
+        action="store_true",
+        help="Compare paired and W8A16 vocabulary shards",
+    )
+    p.add_argument(
         "--indexed",
         action="store_true",
         help="Compare linear and indexed dispatch on linked kernels with packed inputs",
@@ -758,6 +773,7 @@ if __name__ == "__main__":
         trim_mlp=args.trim_mlp,
         packed_inputs=args.packed_inputs,
         indexed=args.indexed,
+        row_head=args.row_head,
         device_greedy=args.device_greedy,
         split_rms=args.split_rms,
     )

@@ -377,6 +377,7 @@ def link(
     pos = 0
     if reuse:
         from .qwen35_layout import product
+        from .xh2_row import product as row_product
         from collections import Counter
 
         # Restrict sharing to the exact code generators with a free x2.
@@ -385,6 +386,7 @@ def link(
             for n in (512, 1024, 1536, 2048)
             for chunk in (1, 4)
         }
+        allowed.add(row_product(16384))
         counts = Counter(
             (data, i in pairs, streams.get(i, 1), i in trimmed)
             for i, data in enumerate(blobs)
