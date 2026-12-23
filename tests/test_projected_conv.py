@@ -118,6 +118,31 @@ class ProjectedConvTests(unittest.TestCase):
                     next(seq), (q.steps[-1], i, normalized_conv(chunk=k, row=i))
                 )
 
+    def test_ring_prefill(self):
+        from conversion.qwen35_conv import normalized_conv
+
+        for paired in (False, True):
+            n = 2 if paired else 3
+            steps = program()[0].steps[:n]
+            args = tuple(s.outputs[0] for s in steps) + ("weight", "position")
+            outputs = ("q", "k", "v", "history")
+            s = Step(normalized_conv(paired=paired, ring=True), args, outputs)
+            seq = expand([*steps, s], 4)
+            for _ in range(n):
+                next(seq)
+            for row in range(4):
+                self.assertEqual(
+                    next(seq),
+                    (
+                        s,
+                        row,
+                        normalized_conv(paired=paired, ring=True, chunk=4, row=row),
+                    ),
+                )
+            wrong = Step(s.data, args[:-1], outputs)
+            with self.assertRaises(ValueError):
+                list(expand([*steps, wrong], 4))
+
     def test_head_partition(self):
         import struct
         from collections import Counter
@@ -158,3 +183,59 @@ class ProjectedConvTests(unittest.TestCase):
                 for off in range(0, info.size, 8)
             )
             self.assertEqual(writes, expected)
+
+    def test_ring_writes_only_oldest_slot(self):
+        import struct
+        from collections import Counter
+        from conversion.qwen35_conv import normalized_conv
+        from conversion.trace_matmul import walk, BASE, PARAM, IO, SCHED
+        from conversion.xh2_link import _section
+        from inference.xh2_packet import parameters
+
+        base = 0x1100000000
+        pitch = 1 << 24
+        for paired in (True, False):
+            blob = normalized_conv(paired=paired, ring=True)
+            ins, outs = _layout(blob)
+            self.assertEqual(ins[-1][0], "position")
+            image = _section(blob)[1].tobytes()
+            count = len(ins) + len(outs)
+            segments = [
+                (PARAM, parameters(SCHED, 0x1500000000, IO, count)),
+                (
+                    IO,
+                    struct.pack(
+                        f"<{count}Q", *[base + j * pitch for j in range(count)]
+                    ),
+                ),
+                (BASE, image),
+            ]
+            for pos in (0, 127, 254, 255):
+                writes = Counter()
+                reads = Counter()
+
+                def record(addr, n, write):
+                    j, off = divmod(addr - base, pitch)
+                    self.assertIn(j, range(count))
+                    self.assertLessEqual(off + n, (ins + outs)[j][1].size)
+                    if j == len(ins) - 1:
+                        self.assertFalse(write)
+                        self.assertEqual((off, n), (0, 4))
+                        return pos
+                    if write:
+                        self.assertGreaterEqual(j, len(ins))
+                        writes[j, off] += 1
+                    elif j == count - 1:
+                        reads[off] += 1
+                    return 0
+
+                for h in range(32):
+                    list(walk(image, h, segments, access=record))
+                self.assertEqual(reads, Counter(range(0, 6144 * 12, 8)))
+                expected = Counter(
+                    (j, off)
+                    for j, (_, info) in enumerate(outs, len(ins))
+                    for off in range(0, info.size, 8)
+                    if j != count - 1 or off // 16 % 3 == pos % 3
+                )
+                self.assertEqual(writes, expected)

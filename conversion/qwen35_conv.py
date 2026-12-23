@@ -3,7 +3,7 @@
 from functools import lru_cache
 import numpy as np
 
-from .qwen35_kernels import Kernel, partition, parallel, tensor
+from .qwen35_kernels import Kernel, partition, parallel, tensor, _sd
 from .qwen35_te import N, _rows, _offset
 from .qwen35_wide import _shift_history, out4
 from .pointwise import activation4, exp_setup
@@ -121,19 +121,40 @@ def fuse(programs):
     return {0: replace(p, steps=steps, constants=weights, plan=layout)}
 
 
-def _stripe(c, paired):
+def _ring_pointers(c):
+    """x28 is the oldest slot. Rotate the three 16-byte addresses once per stripe."""
+    from inference.xh2_vector import _branch
+
+    c.add(10, 16, 13)
+    c.add(27, 32, 13)
+    c.add(29, 0, 13)
+    for i in (1, 2):
+        c.li(6, i)
+        c.words.append(_branch(28, 6, 16))
+        c.add(13, i * 16, 29)
+        c.add(10, (i + 1) % 3 * 16, 29)
+        c.add(27, (i + 2) % 3 * 16, 29)
+
+
+def _stripe(c, paired, *, ring=False):
     """Process 64 channels. x3 reads projections, x11 weights, x12 output, x13 state."""
     with c.loop(7, 16):
         for j in range(6):
-            c.i("ld", 14 + j, 13, 8 * j)
+            if ring:
+                c.i("ld", 14 + j, (13, 10, 27)[j // 2], 8 * (j % 2))
+            else:
+                c.i("ld", 14 + j, 13, 8 * j)
         _state_pair(c, 3, paired)
         for j in range(2):
-            _shift_history(c, start=14 + 3 * j, current=20 + j, offset=24 * j)
+            if ring:
+                _sd(c, 20 + j, 13, 8 * j)
+            else:
+                _shift_history(c, start=14 + 3 * j, current=20 + j, offset=24 * j)
         for t in range(4):
             c.i("ld", 22 + t, 11, 8 * t)
         for t in range(4):
             for i in range(4):
-                index = 3 * i + t if t < 3 else 12 + i
+                index = 4 * t + i if ring or t == 3 else 3 * i + t
                 reg = 14 + index // 2
                 if index % 2:
                     c.i("srli", 30, reg, 32)
@@ -156,10 +177,13 @@ def _stripe(c, paired):
         out4(c, 12, (12, 13, 14, 15))
         c.add(11, 32)
         c.add(13, 48)
+        if ring:
+            c.add(10, 48)
+            c.add(27, 48)
 
 
 @lru_cache(None, typed=True)
-def normalized_conv(*, row=0, chunk=1, paired=False):
+def normalized_conv(*, row=0, chunk=1, paired=False, ring=False):
     """Convolve one complete Q or K head per hart and a 64-channel V stripe."""
     from inference.xh2_vector import _branch
     from .qwen35_fused import _normalize
@@ -170,6 +194,7 @@ def normalized_conv(*, row=0, chunk=1, paired=False):
         [
             *[_rows(f"y{i}", N, row, chunk) for i in range(products)],
             tensor("w", (1536, 4, 4), "int16"),
+            *([tensor("position", (1,), "int32")] if ring else []),
         ],
         [
             *(tensor(k, (16, 128)) for k in ("q", "k", "v")),
@@ -178,6 +203,11 @@ def normalized_conv(*, row=0, chunk=1, paired=False):
     )
     for j in range(products):
         _offset(c, 10 + j, row)
+    if ring:
+        # Load position before moving Q, K, V and state descriptors down.
+        c.i("lw", 27, 11 + products, 0)
+        for reg in range(11 + products, 15 + products):
+            c.add(reg, 0, reg + 1)
     if paired:
         # Restore the unpaired pointer layout. K occupies rows 2/3 of Q.
         for reg in range(17, 11, -1):
@@ -215,18 +245,34 @@ def normalized_conv(*, row=0, chunk=1, paired=False):
     c.const(0, 0)
     c.const(6, 1 / 64)
     exp_setup(c)
+    if ring:
+        # floor(position / 3) for nonnegative int32 positions.
+        c.li(28, 0x55555556)
+        c.r("mul", 28, 28, 27)
+        c.i("srli", 28, 28, 32)
+        c.li(6, 3)
+        c.r("mul", 28, 28, 6)
+        c.r("sub", 28, 27, 28)
     with c.loop(8, 3):
-        _stripe(c, paired)
+        if ring:
+            _ring_pointers(c)
+        _stripe(c, paired, ring=ring)
+        if ring:
+            c.add(13, 16 * 48, 29)
         # Only after the second stripe, switch from private Q/K to V.
         c.li(6, 2)
         skip = len(c.words)
         c.words.append(0)
         c.add(3, 0, 4)
         c.add(12, 0, 5)
+        if ring:
+            c.add(10, 0, 28)
         for ptr, base, width in ((11, 1, 8), (13, 2, 12)):
             c.li(6, width * 2 * N)
             c.r("add", ptr, base, 6)
             partition(c, ptr, width * 64)
+        if ring:
+            c.add(28, 0, 10)
         c.words[skip] = _branch(8, 6, 4 * (len(c.words) - skip))
     c.li(10, scratch)
     c.add(12, 0, 9)
@@ -234,7 +280,7 @@ def normalized_conv(*, row=0, chunk=1, paired=False):
     return parallel(c, "qwen35_conv_silu")
 
 
-def fuse_norm(programs):
+def fuse_norm(programs, *, ring=False):
     """Fold a private unit-scale QKV norm into its producing convolution."""
     from collections import Counter
     from dataclasses import replace
@@ -261,8 +307,10 @@ def fuse_norm(programs):
         j = source[x]
         producer = p.steps[j]
         changes[j] = Step(
-            normalized_conv(paired=producer.data == projected_conv(paired=True)),
-            producer.inputs,
+            normalized_conv(
+                paired=producer.data == projected_conv(paired=True), ring=ring
+            ),
+            producer.inputs + (("position",) if ring else ()),
             (*s.outputs, producer.outputs[1]),
         )
         skip.add(i)

@@ -174,6 +174,7 @@ def project(
     vp_update=False,
     vp_attention=False,
     early_vp=False,
+    ring_conv=False,
     row_head=False,
     paired_mlp=None,
     paired_qkv=None,
@@ -200,6 +201,7 @@ def project(
             vp_update=vp_update,
             vp_attention=vp_attention,
             early_vp=early_vp,
+            ring_conv=ring_conv,
             row_head=row_head,
             paired_mlp=paired_mlp,
             paired_qkv=paired_qkv,
@@ -333,6 +335,7 @@ def run(
     vp_update=False,
     vp_attention=False,
     early_vp=False,
+    ring_conv=False,
     row_head=False,
     paired_mlp=None,
     paired_qkv=None,
@@ -354,6 +357,8 @@ def run(
         raise ValueError("Paired QKV requires a compiled package")
     if paired_mlp is not None and gguf_only:
         raise ValueError("Paired MLP requires a compiled package")
+    if ring_conv and gguf_only:
+        raise ValueError("Ring convolution requires a compiled package")
     if row_head and gguf_only:
         raise ValueError("Single-row head requires a compiled package")
     if vp_history and gguf_only:
@@ -363,6 +368,7 @@ def run(
     history = history or batched_history
     linked = (
         linked
+        or ring_conv
         or row_head
         or paired_mlp is not None
         or paired_qkv is not None
@@ -406,6 +412,7 @@ def run(
                 vp_update=vp_update,
                 vp_attention=vp_attention,
                 early_vp=early_vp,
+                ring_conv=ring_conv,
                 row_head=row_head,
                 paired_mlp=paired_mlp,
                 paired_qkv=paired_qkv,
@@ -457,6 +464,7 @@ def run(
             vp_update=vp_update,
             vp_attention=vp_attention,
             early_vp=early_vp,
+            ring_conv=ring_conv,
             row_head=row_head,
             paired_mlp_sha256=sha(paired_mlp) if paired_mlp is not None else None,
             paired_qkv_sha256=sha(paired_qkv) if paired_qkv is not None else None,
@@ -530,6 +538,11 @@ if __name__ == "__main__":
         help="Experimental FP16 VP dots, implies half history",
     )
     p.add_argument("--history", action="store_true")
+    p.add_argument(
+        "--ring-conv",
+        action="store_true",
+        help="Rotate the three convolution history slots on the 0.8B decoder",
+    )
     p.add_argument("--device-greedy", action="store_true")
     p.add_argument("--port", type=int, default=18079)
     p.add_argument("--rounds", type=int, default=3)
@@ -601,6 +614,7 @@ if __name__ == "__main__":
         vp_update=args.vp_update,
         vp_attention=args.vp_attention,
         early_vp=args.early_vp,
+        ring_conv=args.ring_conv,
         row_head=args.row_head,
         paired_mlp=args.paired_mlp,
         paired_qkv=args.paired_qkv,

@@ -506,6 +506,7 @@ class TextModel:
         combined=None,
         unit_norm=True,
         normalized_conv=True,
+        ring_conv=False,
         normalized_gate=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
@@ -696,7 +697,7 @@ class TextModel:
         ):
             from .qwen35_conv import fuse_norm
 
-            programs = fuse_norm(programs)
+            programs = fuse_norm(programs, ring=ring_conv)
         if (
             normalized_gate
             and packed_gate
@@ -741,6 +742,14 @@ class TextModel:
         self.packed_cache = (
             linked and packed_cache and programs[0].constants[TABLE].shape[1] == 1024
         )
+        self.ring_conv = False
+        if ring_conv:
+            from .qwen35_conv import normalized_conv as conv_blob
+
+            rings = {conv_blob(ring=True, paired=b) for b in (False, True)}
+            if sum(s.data in rings for s in programs[0].steps) != 18:
+                raise ValueError("Expected 18 normalized ring convolutions")
+            self.ring_conv = True
         self.decode_inputs = None
         self.greedy = None
         self.suppress_eos = suppress_eos
@@ -1011,6 +1020,11 @@ if __name__ == "__main__":
         type=Path,
         help="Experimental calibrated gate/up weights for this 0.8B model, changes scores",
     )
+    run.add_argument(
+        "--ring-conv",
+        action="store_true",
+        help="Rotate the three convolution history slots on the 0.8B decoder",
+    )
     run.add_argument("--device-greedy", action="store_true")
     run.add_argument(
         "--history",
@@ -1086,6 +1100,7 @@ if __name__ == "__main__":
         args.history |= args.batched_history
         args.linked |= (
             args.history
+            or args.ring_conv
             or args.row_head
             or args.paired_mlp is not None
             or args.paired_qkv is not None
@@ -1109,6 +1124,7 @@ if __name__ == "__main__":
                 vp_update=args.vp_update,
                 vp_attention=args.vp_attention,
                 early_vp=args.early_vp,
+                ring_conv=args.ring_conv,
                 row_head=args.row_head,
                 paired_mlp=args.paired_mlp,
                 paired_qkv=args.paired_qkv,

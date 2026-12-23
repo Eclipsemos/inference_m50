@@ -83,6 +83,7 @@ class Worker:
         vp_update=False,
         vp_attention=False,
         early_vp=False,
+        ring_conv=False,
     ):
         self.device = device
         self.model = TextModel(
@@ -99,6 +100,7 @@ class Worker:
             vp_update=vp_update,
             vp_attention=vp_attention,
             early_vp=early_vp,
+            ring_conv=ring_conv,
         )
         self.model.bind()
         self.device_greedy = device_greedy
@@ -274,6 +276,7 @@ def build(
     vp_update=False,
     vp_attention=False,
     early_vp=False,
+    ring_conv=False,
 ):
     from tokenizers import Tokenizer
 
@@ -292,7 +295,7 @@ def build(
     half_history = half_history or vp_history
     batched_history = batched_history or half_history
     history = history or batched_history
-    linked = linked or history or device_greedy or split_rms or te_controls
+    linked = linked or ring_conv or history or device_greedy or split_rms or te_controls
     if parallel or linked:
         programs = parallel_attention(programs)
     workers = [
@@ -311,6 +314,7 @@ def build(
             vp_update=vp_update,
             vp_attention=vp_attention,
             early_vp=early_vp,
+            ring_conv=ring_conv,
         )
         for d in devices
     ]
@@ -349,6 +353,11 @@ if __name__ == "__main__":
         help="Use fused multiply-add in DeltaNet history (changes FP32 rounding)",
     )
     parser.add_argument("--linked", action="store_true")
+    parser.add_argument(
+        "--ring-conv",
+        action="store_true",
+        help="Rotate the three convolution history slots on the 0.8B decoder",
+    )
     parser.add_argument("--device-greedy", action="store_true")
     parser.add_argument(
         "--history",
@@ -400,6 +409,7 @@ if __name__ == "__main__":
         vp_update=args.vp_update,
         vp_attention=args.vp_attention,
         early_vp=args.early_vp,
+        ring_conv=args.ring_conv,
     ) as service:
         print(
             f"Serving {service.model_id} on http://127.0.0.1:{service.server_port}",

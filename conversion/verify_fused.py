@@ -21,6 +21,12 @@ def state_digests(model):
         buf = np.empty(value.info.size, np.uint8)
         value.buffer().copy_to_host(buf)
         kind = key.rsplit(".", 1)[1]
+        if kind == "history" and getattr(model, "ring_conv", False):
+            # Compare the chronological three samples in the canonical channel order.
+            slots = buf.view("u4").reshape(-1, 3, 4)
+            buf = (
+                np.roll(slots, -(model.position % 3), axis=1).transpose(0, 2, 1).copy()
+            )
         hashes.setdefault(kind, sha256()).update(buf)
     return {k: h.hexdigest() for k, h in hashes.items()}
 

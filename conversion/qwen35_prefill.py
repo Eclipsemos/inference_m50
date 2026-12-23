@@ -142,9 +142,15 @@ def expand(steps, chunk=CHUNK):
                 options.update(sparse_write=True, wide=True)
             elif s.data == pack(*args, sparse_write=True, **options):
                 options["sparse_write"] = True
-        elif s.data in (projected_conv(paired=True), normalized_conv(paired=True)):
+        elif s.data in (
+            projected_conv(paired=True),
+            normalized_conv(paired=True),
+            normalized_conv(paired=True, ring=True),
+        ):
+            ring = s.data == normalized_conv(paired=True, ring=True)
             if (
-                len(s.inputs) != 3
+                len(s.inputs) != 3 + int(ring)
+                or (ring and s.inputs[-1] != "position")
                 or len(set(s.inputs[:2])) != 2
                 or not products.issuperset(s.inputs[:2])
                 or s.inputs[2] in products
@@ -155,15 +161,25 @@ def expand(steps, chunk=CHUNK):
             paired_values.add(s.inputs[1])
             builder = (
                 normalized_conv
-                if s.data == normalized_conv(paired=True)
+                if ring or s.data == normalized_conv(paired=True)
                 else projected_conv
             )
             args = ()
             options.update(chunk=1, paired=True)
-        elif s.data in (projected_conv(), normalized_conv()):
+            if ring:
+                options["ring"] = True
+        elif s.data in (
+            projected_conv(),
+            normalized_conv(),
+            normalized_conv(ring=True),
+        ):
             if not products.issuperset(s.inputs[:3]) or s.inputs[3] in products:
                 raise ValueError("Unexpected projected convolution inputs")
-            builder = normalized_conv if s.data == normalized_conv() else projected_conv
+            builder = projected_conv if s.data == projected_conv() else normalized_conv
+            if s.data == normalized_conv(ring=True):
+                if s.inputs[4:] != ("position",):
+                    raise ValueError("Expected ring position")
+                options["ring"] = True
             args = ()
             options["chunk"] = 1
         elif dst.endswith(".ff") and products.intersection(s.inputs):
