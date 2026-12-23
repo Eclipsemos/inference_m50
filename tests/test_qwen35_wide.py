@@ -150,6 +150,26 @@ class WideTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate4("add")
 
+    def test_residual_pair_loads(self):
+        for count, combined in ((2, False), (4, False), (1, True), (2, True)):
+            for row, chunk in ((0, 1), (3, 4)):
+                data = tile(
+                    1024,
+                    count,
+                    residual=True,
+                    sums=True,
+                    combine=combined,
+                    row=row,
+                    chunk=chunk,
+                )
+                ops = [decode(int(w)) for w in _section(data)[1]]
+                loads = [
+                    (op.rd, op.imm)
+                    for op in ops
+                    if op.op == "ld" and op.rs1 == 10 + count
+                ]
+                self.assertEqual(loads, [(23, 0), (24, 8)])
+
     def test_projection_variants(self):
         for n, count, residual in [(128, 1, False), (1024, 2, True), (2048, 6, True)]:
             old = reduce_tile(n, count, chunk=1, residual=residual)

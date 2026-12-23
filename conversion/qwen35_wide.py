@@ -240,8 +240,11 @@ def tile(
                 for j in range(4):
                     c.fp("add", j, j, 11 + 4 * j)
         if residual:
-            for j in range(4):
-                c.load(8 + j, 10 + count, j * 4)
+            from .qwen35_history import _pairs
+
+            # Each stripe starts on a 16-byte boundary. The final projection
+            # has released x23/x24 and the four partial sums live in f0..3.
+            _pairs(c, 10 + count, 8, 23)
             for j in range(4):
                 c.fp("add", j, 8 + j, j)
             c.add(10 + count, 16)
