@@ -117,7 +117,9 @@ def measure(model, candidate, rounds, count):
     )
 
 
-def benchmark(path, device, rounds, count, control, *, pair_streams=False):
+def benchmark(
+    path, device, rounds, count, control, *, pair_streams=False, packed_qk=False
+):
     model = TextModel(
         parallel_attention(load(path)),
         device,
@@ -158,12 +160,21 @@ def benchmark(path, device, rounds, count, control, *, pair_streams=False):
         stream_mlp=True,
         trim_mlp=True,
         overlap=True,
+        packed_qk=not packed_qk,
     )
     p = model.greedy.linked
-    options = dict(p.options, share_selection=not (control or pair_streams))
+    options = dict(
+        p.options, share_selection=not (control or pair_streams or packed_qk)
+    )
     if pair_streams:
         options["stream_pairs"] = True
-    candidate = ProfilePlan(p.blobs, p.modules, **options)
+    blobs = list(p.blobs)
+    if packed_qk:
+        from .qwen35_greedy import pack_queries
+
+        if pack_queries(model.session.variants[0].steps, blobs) != 18:
+            raise ValueError("Expected 18 eligible VP history kernels")
+    candidate = ProfilePlan(blobs, p.modules, **options)
     result = measure(model, candidate, rounds, count)
     if bool(result["shared_slots"]) == control:
         raise ValueError("Unexpected code difference or no eligible projection group")
@@ -185,6 +196,11 @@ if __name__ == "__main__":
         help="Compare independent pairs against buffered pairs of 1024-column projections",
     )
     variant.add_argument(
+        "--packed-qk",
+        action="store_true",
+        help="Pack FP16 history queries in the normalized convolution",
+    )
+    variant.add_argument(
         "--control",
         action="store_true",
         help="Compare identical code instead of sharing selection routines",
@@ -202,6 +218,7 @@ if __name__ == "__main__":
         args.tokens,
         args.control,
         pair_streams=args.pair_streams,
+        packed_qk=args.packed_qk,
     )
     after = rt.free_bytes(args.device)
     if before != after:
@@ -213,7 +230,10 @@ if __name__ == "__main__":
                     device=args.device,
                     chunk=4,
                     device_greedy=True,
-                    share_selection=not (args.control or args.pair_streams),
+                    share_selection=not (
+                        args.control or args.pair_streams or args.packed_qk
+                    ),
+                    compare_packed_qk=args.packed_qk,
                     compare_pair_streams=args.pair_streams,
                     program_sha256=digest,
                     free_before=before,

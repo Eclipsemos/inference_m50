@@ -252,11 +252,15 @@ def _stripe(c, paired, *, ring=False):
 
 
 @lru_cache(None, typed=True)
-def normalized_conv(*, row=0, chunk=1, paired=False, ring=False):
+def normalized_conv(*, row=0, chunk=1, paired=False, ring=False, packed_qk=False):
     """Convolve one complete Q or K head per hart and a 64-channel V stripe."""
     from inference.xh2_vector import _branch
     from .qwen35_fused import _normalize
     from .qwen35_te import STACK_TOP
+    from .qwen35_vp import workspace
+
+    if packed_qk and (not ring or chunk != 1 or paired):
+        raise ValueError("Packed queries require unpaired single-step ring convolution")
 
     products = 2 if paired else 3
     c = Kernel(
@@ -348,8 +352,20 @@ def normalized_conv(*, row=0, chunk=1, paired=False, ring=False):
         c.words[skip] = _branch(8, 6, 4 * (len(c.words) - skip))
     c.li(10, scratch)
     c.add(12, 0, 9)
-    _normalize(c, 10, 11, 12, 128, 128, 1e-6 / 128, paired=True, wide=True, unit=True)
-    return parallel(c, "qwen35_conv_silu")
+    _normalize(
+        c,
+        10,
+        11,
+        12,
+        128,
+        128,
+        1e-6 / 128,
+        paired=True,
+        wide=True,
+        unit=True,
+        packed_qk=packed_qk,
+    )
+    return parallel(c, "qwen35_conv_silu", workspace=workspace(256) if packed_qk else 0)
 
 
 def fuse_norm(programs, *, ring=False):

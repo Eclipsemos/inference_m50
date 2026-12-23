@@ -157,7 +157,25 @@ def workspace(capacity):
     return 16 * (capacity * 136 + 512)
 
 
-def dots(c, capacity, *, vp_update=False, early_vp=False):
+def query_pointer(c):
+    """Set x3 to this convolution hart's FP16 output in the shared workspace."""
+    # Restore the descriptor after V used x5. Heads 0..15 write Q in the
+    # second 256 bytes, harts 16..31 write K in the first 256 bytes.
+    c.i("csrrs", 5, 0, 0xCF3)
+    c.i("srli", 5, 5, 24)
+    c.i("ld", 3, 5, WORKSPACE_OFFSET)
+    c.i("csrrs", 28, 0, 0xCF2)
+    c.i("andi", 29, 28, 15)
+    c.li(30, workspace(256) // 16)
+    c.r("mul", 29, 29, 30)
+    c.r("add", 3, 3, 29)
+    c.i("andi", 28, 28, 16)
+    _shl(c, 28, 28, 4)
+    c.add(3, 256)
+    c.r("sub", 3, 3, 28)
+
+
+def dots(c, capacity, *, vp_update=False, early_vp=False, packed_qk=False):
     from .qwen35_history import _pairs, _compress, _current_dot, _wide_update
 
     # x17 points to the current key, x19 to this hart's delta half.
@@ -173,21 +191,33 @@ def dots(c, capacity, *, vp_update=False, early_vp=False):
     _shl(c, 27, 27, 7)
     c.r("add", 8, 18, 27)
     c.r("add", 9, 17, 27)
-    _shl(c, 27, 27, 1)
-    c.r("add", 6, 10, 27)
-    c.r("add", 21, 11, 27)
-    c.add(20, 256, 8)
-    with c.loop(7, 16):
-        # Pack K once. x23 holds the four halves that were just written
-        # to the persistent key cache. Copy them directly to the VP query.
-        _pairs(c, 21, 8, 23)
-        _pairs(c, 6, 12, 25)
-        _compress(c, 9, 8)
-        c.word(23 << 20 | 8 << 15 | 3 << 12 | 35, "sd")
-        _compress(c, 20, 12)
-        c.add(8, 8)
-        c.add(21, 16)
-        c.add(6, 16)
+    if packed_qk:
+        from .qwen35_kernels import _sd
+
+        # Q and K are already in the VP buffer. Only copy K to persistent
+        # history. Odd lanes still use the FP32 inputs for the current dot.
+        for k in (0, 8):
+            for j in range(8):
+                c.i("ld", 21 + j, 8, (j + k) * 8)
+            for j in range(8):
+                _sd(c, 21 + j, 9, (j + k) * 8)
+        c.i("csrrs", 28, 0, 0xCF2)
+    else:
+        _shl(c, 27, 27, 1)
+        c.r("add", 6, 10, 27)
+        c.r("add", 21, 11, 27)
+        c.add(20, 256, 8)
+        with c.loop(7, 16):
+            # Pack K once. x23 holds the four halves that were just written
+            # to the persistent key cache. Copy them directly to the VP query.
+            _pairs(c, 21, 8, 23)
+            _pairs(c, 6, 12, 25)
+            _compress(c, 9, 8)
+            c.word(23 << 20 | 8 << 15 | 3 << 12 | 35, "sd")
+            _compress(c, 20, 12)
+            c.add(8, 8)
+            c.add(21, 16)
+            c.add(6, 16)
     c.words.extend(_issue(_barrier(), {}))
     # Lanes 1 and 3 compute current Q.K while lane 0 issues both VP streams.
     # Valid positions use at most capacity-1 scaled pairs. The last 8 bytes

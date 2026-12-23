@@ -14,7 +14,7 @@ from inference.xh2_packet import parameters
 
 
 def check_linked(
-    test, cap, pos, hart, image, ports, repeat, *, update=False, prefix=28
+    test, cap, pos, hart, image, ports, repeat, *, update=False, prefix=28, packed=False
 ):
     # Trace the linked table indirection and the entire kernel, including
     # scalar FP memory addresses, the literal pool, and the jump to the next step.
@@ -37,6 +37,7 @@ def check_linked(
     # Exact scalar writes by this hart in a single invocation.
     writes = {}
     decay_reads = []
+    key_reads = []
 
     def reserve(start, length):
         for byte in range(start, start + length):
@@ -59,8 +60,9 @@ def check_linked(
                 )
         else:
             reserve(delta + 128 * half, 128)
-        reserve(scratch + 128 * half, 128)
-        reserve(scratch + 256 + 128 * half, 128)
+        if not packed:
+            reserve(scratch + 128 * half, 128)
+            reserve(scratch + 256 + 128 * half, 128)
         if half:
             reserve(scratch + 512 + 136 * cap - 8, 4)
         else:
@@ -93,6 +95,8 @@ def check_linked(
             and plane + 131072 <= addr < plane + 132096
         ):
             decay_reads.append((addr - plane - 131072, n))
+        elif packed and scratch <= addr < scratch + 512:
+            key_reads.append((addr - scratch, n))
         elif valid and row <= addr < row + 256:
             test.fail("VP query must reuse packed K without rereading the current key")
         elif addr == pointers[5]:
@@ -106,6 +110,11 @@ def check_linked(
 
     events = [(k, a, b) for _, k, a, b in walk(image, hart, segments, access=access)]
     test.assertFalse(any(writes.values()))
+    if packed:
+        test.assertEqual(
+            key_reads,
+            [(128 * half + 8 * i, 8) for i in range(16)] * (repeat if valid else 0),
+        )
     if update and valid and pos >= prefix:
         end = pos - pos % 4
         reads = [(i * 4, 4) for i in reversed(range(end, pos))]
@@ -192,6 +201,27 @@ def expected_pass(mask, work, state, out, pos, block=None):
 
 
 class VectorHistoryTests(unittest.TestCase):
+    def test_prepacked_keys(self):
+        from conversion.qwen35_greedy import _vp_history
+
+        data = _vp_history(True)
+        ports = [info.size for group in _layout(data) for _, info in group]
+        image = link([data], indexed=True)
+        for pos in (0, 13, 14, 127, 128, 255, 256):
+            for hart in (0, 1, 2, 3, 30, 31):
+                check_linked(
+                    self,
+                    256,
+                    pos,
+                    hart,
+                    image,
+                    ports,
+                    1,
+                    update=True,
+                    prefix=14,
+                    packed=True,
+                )
+
     def test_packets(self):
         for cap, positions in [(16, [-1, 0, 1, 15, 16]), (64, [16, 17]), (256, [255])]:
             blob = history(

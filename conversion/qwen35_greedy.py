@@ -215,6 +215,51 @@ def shards(steps):
     return list(leaves.values())
 
 
+@lru_cache(None)
+def _vp_history(packed):
+    from .qwen35_history import history
+
+    return history(
+        256,
+        shared=True,
+        columns=True,
+        fused=True,
+        batched=True,
+        wide=True,
+        half=True,
+        vp=True,
+        vp_update=True,
+        early_vp=True,
+        packed_qk=packed,
+    )
+
+
+def pack_queries(steps, blobs):
+    """Specialize matched producer/consumer pairs in the private greedy code."""
+    from .qwen35_conv import normalized_conv
+    from .qwen35_controls import controls
+    from .qwen35_layout import product
+
+    original = normalized_conv(ring=True)
+    changed = 0
+    for i, step in enumerate(steps[: len(blobs) - 3]):
+        if blobs[i] != original:
+            continue
+        # The only intervening kernels are a local-row prepacked TE product
+        # and scalar controls. Neither accesses the shared VP workspace.
+        if (
+            blobs[i + 1] != product(32, resident=True, strided=True, burst=True)
+            or blobs[i + 2] != controls()
+            or blobs[i + 3] != _vp_history(False)
+            or steps[i + 3].inputs[:3] != step.outputs[:3]
+        ):
+            continue
+        blobs[i] = normalized_conv(ring=True, packed_qk=True)
+        blobs[i + 3] = _vp_history(True)
+        changed += 1
+    return changed
+
+
 class Greedy:
     def __init__(
         self,
@@ -232,11 +277,14 @@ class Greedy:
         overlap=False,
         suppress_eos=False,
         split_attention=True,
+        packed_qk=True,
     ):
         steps = session.variants[0].steps
         parts = shards(steps)
         modules = session.pipelines[0].modules[:-3]
         blobs = [s.data for s in steps[:-3]]
+        if staged and packed_qk:
+            pack_queries(steps, blobs)
         if staged and split_attention:
             from .qwen35_combined import split_attention as split_outputs
 

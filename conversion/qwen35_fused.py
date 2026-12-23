@@ -4,7 +4,20 @@ from .qwen35_kernels import parallel, partition
 from .xh2_scalar import Kernel, tensor
 
 
-def _normalize(c, x, w, y, width, take, eps, *, paired=False, wide=False, unit=False):
+def _normalize(
+    c,
+    x,
+    w,
+    y,
+    width,
+    take,
+    eps,
+    *,
+    paired=False,
+    wide=False,
+    unit=False,
+    packed_qk=False,
+):
     # Duplicate the reduction for harts sharing a row. The order of the FP32
     # sum stays identical to the single-writer kernel, with no shared scratch.
     c.const(0, 0)
@@ -35,6 +48,11 @@ def _normalize(c, x, w, y, width, take, eps, *, paired=False, wide=False, unit=F
         c.r("mul", 29, 29, 28)
         for ptr in (x, w, y):
             c.r("add", ptr, ptr, 29)
+    if packed_qk:
+        from .qwen35_vp import query_pointer
+        from .qwen35_history import _compress
+
+        query_pointer(c)
     if wide:
         from .qwen35_history import _pairs
         from .qwen35_wide import out4
@@ -52,6 +70,8 @@ def _normalize(c, x, w, y, width, take, eps, *, paired=False, wide=False, unit=F
             for j in range(4):
                 c.fp("mul", 8 + j, 8 + j, 5 if unit else 12 + j)
             out4(c, y, (8, 9, 10, 11))
+            if packed_qk:
+                _compress(c, 3, 8, temp=20)
             c.add(x, 16)
             if not unit:
                 c.add(w, 16)

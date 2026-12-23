@@ -254,3 +254,71 @@ class ProjectedConvTests(unittest.TestCase):
                     if j != count - 1 or off // 16 % 3 == pos % 3
                 )
                 self.assertEqual(writes, expected)
+
+    def test_vp_queries(self):
+        import struct
+        from conversion.qwen35_conv import normalized_conv
+        from conversion.qwen35_vp import workspace
+        from conversion.trace_matmul import walk, BASE, PARAM, IO, SCHED
+        from conversion.xh2_link import _section
+        from inference.xh2_packet import parameters
+
+        work = 0x1500000000
+        data = normalized_conv(ring=True, packed_qk=True)
+        image = _section(data)[1].tobytes()
+        pointers = [0x1100000000 + (j << 24) for j in range(9)]
+        segments = [
+            (PARAM, parameters(SCHED, work, IO, 9)),
+            (IO, struct.pack("<9Q", *pointers)),
+            (BASE, image),
+        ]
+        for hart in range(32):
+            stores = []
+
+            def record(addr, n, write):
+                if addr >= work:
+                    self.assertTrue(write)
+                    stores.append((addr - work, n))
+                return 0
+
+            list(walk(image, hart, segments, access=record))
+            offset = (hart % 16) * (workspace(256) // 16) + (256 if hart < 16 else 0)
+            self.assertEqual(stores, [(offset + 8 * i, 8) for i in range(32)])
+
+    def test_query_pair_requires_matching_dataflow(self):
+        from conversion.qwen35_conv import normalized_conv
+        from conversion.qwen35_greedy import pack_queries, _vp_history
+        from conversion.qwen35_controls import controls
+        from conversion.qwen35_layout import product
+        from dataclasses import replace
+
+        conv = normalized_conv(ring=True)
+        ab = product(32, resident=True, strided=True, burst=True)
+        steps = [
+            Step(conv, (), ("q", "k", "v", "state")),
+            Step(ab, (), ()),
+            Step(controls(), (), ()),
+            Step(_vp_history(False), ("q", "k", "v"), ()),
+        ]
+        original = [s.data for s in steps]
+        for i in range(4):
+            bad = original.copy()
+            bad[i] = b"other"
+            before = bad.copy()
+            self.assertEqual(pack_queries(steps, bad), 0)
+            self.assertEqual(bad, before)
+        blobs = original.copy()
+        wrong = replace(steps[-1], inputs=("k", "q", "v"))
+        self.assertEqual(pack_queries([*steps[:-1], wrong], blobs), 0)
+        self.assertEqual(blobs, original)
+        self.assertEqual(pack_queries(steps, blobs), 1)
+        self.assertEqual(
+            blobs,
+            [
+                normalized_conv(ring=True, packed_qk=True),
+                ab,
+                controls(),
+                _vp_history(True),
+            ],
+        )
+        self.assertEqual([s.data for s in steps], original)

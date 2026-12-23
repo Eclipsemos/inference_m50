@@ -30,13 +30,13 @@ def _expand(c, r, f):
         )
 
 
-def _compress(c, ptr, f):
+def _compress(c, ptr, f, *, temp=0):
     """Round four values for storage. Keep the original FP32 registers live."""
-    # f0..3 are dead after the first four predictions have been consumed.
+    # History can reuse f0..3. Normalization needs its scale in f1.
     for i in range(4):
-        c.word(34 << 25 | (f + i) << 15 | 7 << 12 | i << 7 | 83, "fp_raw")
+        c.word(34 << 25 | (f + i) << 15 | 7 << 12 | (temp + i) << 7 | 83, "fp_raw")
     for i in range(4):
-        c.word(114 << 25 | i << 15 | (23 + i) << 7 | 83, "fp_raw")
+        c.word(114 << 25 | (temp + i) << 15 | (23 + i) << 7 | 83, "fp_raw")
     for r in range(23, 27):
         c.word(48 << 20 | r << 15 | 1 << 12 | r << 7 | 19, "slli")
     for i in range(3):
@@ -616,7 +616,10 @@ def history(
     vp=False,
     vp_update=False,
     early_vp=False,
+    packed_qk=False,
 ):
+    if packed_qk and not vp_update:
+        raise ValueError("Packed queries require VP update")
     stride = 544 if half else 1056
     if vp_update and (not vp or capacity != 256):
         raise ValueError("VP update requires 256 rows of VP history")
@@ -729,7 +732,7 @@ def history(
         from .qwen35_vp import dots, workspace
 
         size = workspace(capacity)
-        dots(c, capacity, vp_update=vp_update, early_vp=early_vp)
+        dots(c, capacity, vp_update=vp_update, early_vp=early_vp, packed_qk=packed_qk)
     elif fused:
         _shared_prefix(c, capacity, columns, True, batched, wide, half)
     else:
