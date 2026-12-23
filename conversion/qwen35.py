@@ -492,6 +492,7 @@ class TextModel:
         trim_mlp=True,
         packed_inputs=True,
         packed_norm=True,
+        final_sums=True,
         normalized_rope=True,
         projected_split=True,
         projected_conv=True,
@@ -634,7 +635,7 @@ class TextModel:
         if residual_sums and split_rms and self.wide:
             from .qwen35_rms import fuse_residuals
 
-            programs = fuse_residuals(programs)
+            programs = fuse_residuals(programs, final=final_sums)
         if grouped_packs and self.wide and wide_pack:
             from .qwen35_wide import group_down_packs
 

@@ -45,6 +45,7 @@ def collect(path, tokenizer, device, *, mlp=False, qkv=False, combined=False):
         linked=True,
         history=True,
         split_rms=True,
+        final_sums=False,  # Keep the calibration rows reproducible across decoder upgrades.
         te_controls=True,
         batched_history=True,
         half_history=True,

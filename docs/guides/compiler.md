@@ -29,6 +29,17 @@ python3 -m conversion.qwen35 run m141-08.xh2 "$MODEL/tokenizer.json" \
   --device-greedy --split-rms --te-controls --batched-history
 ```
 
+在容量为 256 的单卡包上，可以从 M11.31 继续生成[校准词表包](../reports/qwen35/m11.md#m11105-保留首个词表分片的精度)。先在 M50 上采集校准数据，再用 NumPy 重排权重。已有同名输出时请另选文件名。以下命令使用[提前向量计算](../reports/qwen35/m11.md#m11108-提前使用向量注意力和历史加权)，从位置 8 开始使用向量注意力，从位置 14 开始使用向量历史加权。它会改变浮点舍入，切换时要重建会话。保留原切换点时将 `--early-vp` 换成 `--vp-update --vp-attention`。向量路径的已知限制见下文。
+
+```bash
+export M50_RUNTIME=driver
+python3 -m conversion.calibrate_head m141-08.xh2 "$MODEL/tokenizer.json" -o m177cal.npy
+python3 -m conversion.qwen35_calibrated m141-08.xh2 m177cal.npy --gptq --shards 7 -o m242-08.xh2
+python3 -m conversion.qwen35 run m242-08.xh2 "$MODEL/tokenizer.json" \
+  'The capital of France is' --device 0 --count 32 \
+  --device-greedy --split-rms --te-controls --early-vp
+```
+
 单卡可选用[校准前馈压缩](../reports/qwen35/m11.md#m1168-校准前馈门控与上投影)。仅限实验，八步 CPU 对照的最大 RMSE 为 0.06368，超过 0.03 门槛。请用同一个模型包完成校准、权重生成和推理。下例同时开启两项实验向量优化，曾有设备超时记录。
 
 ```bash
@@ -61,7 +72,7 @@ python3 -m conversion.qwen35 run m141-08.xh2 "$MODEL/tokenizer.json" \
 
 短提示可用 `--history` 自动启用链接解码和[增量历史](../reports/qwen35/m11.md#m118-短上下文增量历史)。此项限制编译容量不超过 256，浮点舍入会变，运行时间随当前位置增长。长请求请使用 `--linked`。
 
-`--split-rms` 对 0.8B 的 48 处隐藏层归一化分段求和，自动启用链接解码。此项改变浮点舍入，详见[分段归一化测试](../reports/qwen35/m11.md#m1116-分段归一化)。
+`--split-rms` 对 0.8B 的 48 处隐藏层归一化分段求和，自动启用链接解码。M11.109 起，匹配四块残差投影时，末层归一化也使用分段求和。此项改变浮点舍入，详见[分段归一化测试](../reports/qwen35/m11.md#m1116-分段归一化)。
 
 `--te-controls` 在匹配的 0.8B 图中复用 QKV 的输入，让张量引擎计算线性注意力的衰减和门控投影。此选项自动启用链接解码。M11.14 包上实测增加约 34 MiB 显存，舍入和缓存数值有变化。详见[张量引擎控制投影](../reports/qwen35/m11.md#m1124-张量引擎控制投影)。
 

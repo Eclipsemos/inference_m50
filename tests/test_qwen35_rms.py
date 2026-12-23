@@ -67,6 +67,36 @@ class SplitRmsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tile(n, count, residual=residual, sums=True)
 
+    def test_final_residual(self):
+        from conversion.qwen35_rms import fuse_residuals, fuse_packing
+        from conversion.qwen35_wide import tile
+        from conversion.qwen35_te import pack
+
+        parts = tuple(f"p.te{i}" for i in range(4))
+        steps = [
+            Step(tile(1024, 4, residual=True), (*parts, "skip"), ("last",)),
+            Step(
+                rms((1, 1024), paired=True, wide=True), ("last", "weight"), ("final",)
+            ),
+            Step(
+                pack(1024, 0, chunk=1, sparse_write=True, wide=True),
+                ("final",),
+                ("logits.a0",),
+            ),
+        ]
+        out = ("logits.a0",)
+        p = {0: Program(steps, {}, out, plan(steps, {}, out), {})}
+        self.assertIs(fuse_residuals(p), p)
+        new = fuse_residuals(p, final=True)
+        self.assertEqual(len(new[0].steps), 3)
+        self.assertEqual(new[0].steps[0].outputs, ("last", "final.rms_sum"))
+        self.assertEqual(
+            new[0].steps[1],
+            Step(scale(), ("last", "weight", "final.rms_sum"), ("final",)),
+        )
+        self.assertIs(fuse_packing(new), new)
+        self.assertIs(fuse_residuals(new, final=True), new)
+
     def test_rewrite_preserves_head(self):
         data = rms((1, 1024))
         src = "embedding"

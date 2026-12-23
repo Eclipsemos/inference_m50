@@ -149,6 +149,7 @@ def fuse_packing(programs):
             and len(s.inputs) == 1
             and s.inputs == steps[-1].outputs
             and uses[s.inputs[0]] == 1
+            and s.inputs[0] != "final"
             and s.inputs[0] not in p.outputs
         ):
             steps[-1] = Step(scale_pack(), steps[-1].inputs, s.outputs)
@@ -170,13 +171,33 @@ def fuse_packing(programs):
     return {0: replace(p, steps=steps, plan=layout)}
 
 
-def fuse_residuals(programs):
+def fuse_residuals(programs, *, final=False):
     """Keep the residual tensor for the skip path and write its RMS partials too."""
     from .qwen35_wide import tile
 
     p = programs[0]
     steps = []
+    target = rms((1, WIDTH), paired=True, wide=True) if final else None
+    changed = False
     for s in p.steps:
+        if (
+            final
+            and steps
+            and s.outputs == ("final",)
+            and s.data == target
+            and steps[-1].outputs == s.inputs[:1]
+            and steps[-1].data == tile(WIDTH, 4, residual=True)
+        ):
+            # Preserve the boundary used by prefix execution. Only the
+            # residual writes extra partials, the final scale stays in the head.
+            prev = steps[-1]
+            steps[-1] = replace(
+                prev,
+                data=tile(WIDTH, 4, residual=True, sums=True),
+                outputs=(*prev.outputs, "final.rms_sum"),
+            )
+            changed = True
+            s = replace(s, data=scale(), inputs=(*s.inputs, "final.rms_sum"))
         if steps and s.data == partial():
             prev = steps[-1]
             count = len(prev.inputs) - 1
@@ -192,7 +213,7 @@ def fuse_residuals(programs):
                 )
                 continue
         steps.append(s)
-    if len(steps) == len(p.steps):
+    if not changed and len(steps) == len(p.steps):
         return programs
     layout = plan(
         steps,
