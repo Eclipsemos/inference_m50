@@ -176,6 +176,7 @@ def project(
     early_vp=False,
     two_rows=False,
     scaled_rows=False,
+    scaled_linear=False,
     ring_conv=False,
     row_head=False,
     paired_mlp=None,
@@ -205,6 +206,7 @@ def project(
             early_vp=early_vp,
             two_rows=two_rows,
             scaled_rows=scaled_rows,
+            scaled_linear=scaled_linear,
             ring_conv=ring_conv,
             row_head=row_head,
             paired_mlp=paired_mlp,
@@ -341,6 +343,7 @@ def run(
     early_vp=False,
     two_rows=False,
     scaled_rows=False,
+    scaled_linear=False,
     ring_conv=False,
     row_head=False,
     paired_mlp=None,
@@ -363,7 +366,7 @@ def run(
         raise ValueError("Paired QKV requires a compiled package")
     if paired_mlp is not None and gguf_only:
         raise ValueError("Paired MLP requires a compiled package")
-    if (two_rows or scaled_rows) and gguf_only:
+    if (two_rows or scaled_rows or scaled_linear) and gguf_only:
         raise ValueError("Two-row projections require a compiled package")
     if ring_conv and gguf_only:
         raise ValueError("Ring convolution requires a compiled package")
@@ -378,6 +381,7 @@ def run(
         linked
         or two_rows
         or scaled_rows
+        or scaled_linear
         or ring_conv
         or row_head
         or paired_mlp is not None
@@ -424,6 +428,7 @@ def run(
                 early_vp=early_vp,
                 two_rows=two_rows,
                 scaled_rows=scaled_rows,
+                scaled_linear=scaled_linear,
                 ring_conv=ring_conv,
                 row_head=row_head,
                 paired_mlp=paired_mlp,
@@ -478,6 +483,7 @@ def run(
             early_vp=early_vp,
             two_rows=two_rows,
             scaled_rows=scaled_rows,
+            scaled_linear=scaled_linear,
             ring_conv=ring_conv,
             row_head=row_head,
             paired_mlp_sha256=sha(paired_mlp) if paired_mlp is not None else None,
@@ -552,6 +558,11 @@ if __name__ == "__main__":
         help="Experimental FP16 VP dots, implies half history",
     )
     p.add_argument("--history", action="store_true")
+    p.add_argument(
+        "--scaled-linear",
+        action="store_true",
+        help="Extend scaled rows to the 18 DeltaNet layers (requires ring convolution and TE controls)",
+    )
     p.add_argument(
         "--scaled-rows",
         action="store_true",
@@ -640,6 +651,7 @@ if __name__ == "__main__":
         early_vp=args.early_vp,
         two_rows=args.two_rows,
         scaled_rows=args.scaled_rows,
+        scaled_linear=args.scaled_linear,
         ring_conv=args.ring_conv,
         row_head=args.row_head,
         paired_mlp=args.paired_mlp,

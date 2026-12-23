@@ -47,6 +47,10 @@ def expand(steps, chunk=CHUNK):
         scale_pack(two_rows=True, scaled_rows=True): (scale_pack, ()),
         mlp_pack(two_rows=True, scaled_rows=True): (mlp_pack, ()),
         normalized_gate(two_rows=True, scaled_rows=True): (normalized_gate, ()),
+        normalized_gate(two_rows=True, scaled_rows=True, folded=True): (
+            normalized_gate,
+            (),
+        ),
         gate_pack("sigmoid_mul", two_rows=True, scaled_rows=True): (
             gate_pack,
             ("sigmoid_mul",),
@@ -98,6 +102,10 @@ def expand(steps, chunk=CHUNK):
             if builder is normalized_gate and s.inputs[0] not in products:
                 raise ValueError("Unexpected folded gate input")
             options.update(chunk=1, two_rows=True, scaled_rows=True)
+            if builder is normalized_gate and s.data == normalized_gate(
+                **options, folded=True
+            ):
+                options["folded"] = True
         elif outs[0][0] == "te_padded" and ".ca" in dst:
             builder, args = (
                 compact_te.pack,
@@ -190,11 +198,14 @@ def expand(steps, chunk=CHUNK):
             projected_conv(),
             normalized_conv(),
             normalized_conv(ring=True),
+            normalized_conv(ring=True, folded=True),
         ):
             if not products.issuperset(s.inputs[:3]) or s.inputs[3] in products:
                 raise ValueError("Unexpected projected convolution inputs")
             builder = projected_conv if s.data == projected_conv() else normalized_conv
-            if s.data == normalized_conv(ring=True):
+            if s.data == normalized_conv(ring=True, folded=True):
+                options["folded"] = True
+            if s.data == normalized_conv(ring=True, **options):
                 if s.inputs[4:] != ("position",):
                     raise ValueError("Expected ring position")
                 options["ring"] = True
@@ -213,6 +224,8 @@ def expand(steps, chunk=CHUNK):
             if s.inputs[0] not in products or not s.inputs[0].endswith(".ab.te"):
                 raise ValueError("Unexpected DeltaNet parts")
             builder, args = controls, ()
+            if s.data == controls(folded=True):
+                options["folded"] = True
             options["chunk"] = 1
         elif s.data == wide.split_join():
             if len(set(s.inputs)) != 2 or not products.issuperset(s.inputs):

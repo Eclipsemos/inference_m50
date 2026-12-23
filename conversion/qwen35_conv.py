@@ -253,7 +253,14 @@ def _stripe(c, paired, *, ring=False):
 
 @lru_cache(None, typed=True)
 def normalized_conv(
-    *, row=0, chunk=1, paired=False, ring=False, packed_qk=False, local_v=False
+    *,
+    row=0,
+    chunk=1,
+    paired=False,
+    ring=False,
+    packed_qk=False,
+    local_v=False,
+    folded=False,
 ):
     """Convolve one complete Q or K head per hart and a 64-channel V stripe."""
     from inference.xh2_vector import _branch
@@ -261,6 +268,8 @@ def normalized_conv(
     from .qwen35_te import STACK_TOP, VALUE_SCRATCH
     from .qwen35_vp import workspace
 
+    if folded and (paired or not ring):
+        raise ValueError("Folded QKV requires separate ring projections")
     if local_v and not packed_qk:
         raise ValueError("Local V requires packed Q/K")
     if packed_qk and (not ring or chunk != 1):
@@ -337,9 +346,9 @@ def normalized_conv(
         if ring:
             _ring_pointers(c)
         if ring and chunk == 1:
-            _ring_stripe(c, paired)
+            _ring_stripe(c, paired or folded)
         else:
-            _stripe(c, paired, ring=ring)
+            _stripe(c, paired or folded, ring=ring)
         if ring:
             c.add(13, 16 * 48, 29)
         # Only after the second stripe, switch from private Q/K to V.

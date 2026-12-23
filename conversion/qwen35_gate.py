@@ -182,11 +182,15 @@ def normalized_gate(
     paired=False,
     combine=False,
     local_gate=False,
+    folded=False,
     two_rows=False,
     scaled_rows=False,
 ):
     """Normalize half a DeltaNet head and consume it in the same hart."""
     from .qwen35_fused import _normalize
+
+    if folded and (paired or not scaled_rows):
+        raise ValueError("Expected a separate folded gate projection")
 
     c = Kernel(
         [_rows("y0", N, row, chunk), tensor("x", (16, 128)), tensor("weight", (128,))],
@@ -232,7 +236,7 @@ def normalized_gate(
         c,
         "swiglu",
         row,
-        paired,
+        paired or folded,
         combine,
         prefetch=chunk == 1 and paired == combine,
         two_rows=two_rows,

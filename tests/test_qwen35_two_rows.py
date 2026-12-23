@@ -130,6 +130,16 @@ class TwoRowsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "private weights"):
             fold(replace(p, outputs=(*p.outputs, "w0")), scaled_rows=True)
 
+    def test_reject_mixed_linear_operators(self):
+        from conversion.qwen35_conv import normalized_conv
+
+        with self.assertRaises(ValueError):
+            normalized_conv(ring=True, folded=True, paired=True)
+        with self.assertRaises(ValueError):
+            normalized_gate(folded=True)
+        with self.assertRaisesRegex(ValueError, "18 ring"):
+            fold(block_graph(), scaled_rows=True, linear=True)
+
     def test_invalid_layouts(self):
         for fn in (mlp_pack, scale_pack, normalized_gate):
             with self.assertRaises(ValueError):

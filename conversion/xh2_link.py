@@ -610,11 +610,13 @@ def _local_values(blobs, modules):
     conv = {
         normalized_conv(ring=True, paired=p, packed_qk=True): p for p in (False, True)
     }
+    folded = normalized_conv(ring=True, packed_qk=True, folded=True)
+    conv[folded] = False
     for i in range(len(blobs) - 3):
         if (
             blobs[i] not in conv
             or blobs[i + 1] != product(32, resident=True, strided=True, burst=True)
-            or blobs[i + 2] != controls()
+            or blobs[i + 2] != controls(folded=blobs[i] == folded)
             or blobs[i + 3] != _vp_history(True)
         ):
             continue
@@ -628,7 +630,11 @@ def _local_values(blobs, modules):
         ):
             continue
         out[i] = normalized_conv(
-            ring=True, paired=conv[blobs[i]], packed_qk=True, local_v=True
+            ring=True,
+            paired=conv[blobs[i]],
+            packed_qk=True,
+            local_v=True,
+            folded=blobs[i] == folded,
         )
         out[i + 3] = _vp_history(True, local_v=True)
         matches.append(i)
@@ -647,6 +653,8 @@ def _local_gates(blobs, modules):
         normalized_gate(**opts): normalized_gate(**opts, local_gate=True)
         for opts in ({}, dict(two_rows=True), dict(two_rows=True, scaled_rows=True))
     }
+    opts = dict(two_rows=True, scaled_rows=True, folded=True)
+    gates[normalized_gate(**opts)] = normalized_gate(**opts, local_gate=True)
     for i in range(len(blobs) - 1):
         if blobs[i] != history or blobs[i + 1] not in gates:
             continue

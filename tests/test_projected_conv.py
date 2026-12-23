@@ -121,12 +121,14 @@ class ProjectedConvTests(unittest.TestCase):
     def test_ring_prefill(self):
         from conversion.qwen35_conv import normalized_conv
 
-        for paired in (False, True):
+        for paired, folded in ((False, False), (True, False), (False, True)):
             n = 2 if paired else 3
             steps = program()[0].steps[:n]
             args = tuple(s.outputs[0] for s in steps) + ("weight", "position")
             outputs = ("q", "k", "v", "history")
-            s = Step(normalized_conv(paired=paired, ring=True), args, outputs)
+            s = Step(
+                normalized_conv(paired=paired, folded=folded, ring=True), args, outputs
+            )
             seq = expand([*steps, s], 4)
             for _ in range(n):
                 next(seq)
@@ -136,7 +138,9 @@ class ProjectedConvTests(unittest.TestCase):
                     (
                         s,
                         row,
-                        normalized_conv(paired=paired, ring=True, chunk=4, row=row),
+                        normalized_conv(
+                            paired=paired, folded=folded, ring=True, chunk=4, row=row
+                        ),
                     ),
                 )
             wrong = Step(s.data, args[:-1], outputs)
@@ -194,8 +198,8 @@ class ProjectedConvTests(unittest.TestCase):
 
         base = 0x1100000000
         pitch = 1 << 24
-        for paired in (True, False):
-            blob = normalized_conv(paired=paired, ring=True)
+        for paired, folded in ((False, False), (True, False), (False, True)):
+            blob = normalized_conv(paired=paired, folded=folded, ring=True)
             ins, outs = _layout(blob)
             self.assertEqual(ins[-1][0], "position")
             image = _section(blob)[1].tobytes()
@@ -243,7 +247,15 @@ class ProjectedConvTests(unittest.TestCase):
                         (j, off, 8)
                         for j, (name, info) in enumerate(ins[:-1])
                         for off in range(
-                            0, info.size // (2 if paired and name == "y1" else 1), 8
+                            0,
+                            info.size
+                            // (
+                                2
+                                if (paired and name == "y1")
+                                or (folded and name.startswith("y"))
+                                else 1
+                            ),
+                            8,
                         )
                     ),
                 )
@@ -286,25 +298,28 @@ class ProjectedConvTests(unittest.TestCase):
             self.assertEqual(stores, [(offset + 8 * i, 8) for i in range(32)])
 
     def test_query_pair_requires_matching_dataflow(self):
-        for paired in (False, True):
-            self._check_queries(paired)
+        for paired, folded in ((False, False), (True, False), (False, True)):
+            self._check_queries(paired, folded)
 
-    def _check_queries(self, paired):
+    def _check_queries(self, paired, folded):
         from conversion.qwen35_conv import normalized_conv
         from conversion.qwen35_greedy import pack_queries, _vp_history
         from conversion.qwen35_controls import controls
         from conversion.qwen35_layout import product
         from dataclasses import replace
 
-        conv = normalized_conv(ring=True, paired=paired)
+        conv = normalized_conv(ring=True, paired=paired, folded=folded)
         ab = product(32, resident=True, strided=True, burst=True)
         steps = [
             Step(conv, (), ("q", "k", "v", "state")),
             Step(ab, (), ()),
-            Step(controls(), (), ()),
+            Step(controls(folded=folded), (), ()),
             Step(_vp_history(False), ("q", "k", "v"), ()),
         ]
         original = [s.data for s in steps]
+        mismatch = original.copy()
+        mismatch[2] = controls(folded=not folded)
+        self.assertEqual(pack_queries(steps, mismatch), 0)
         for i in range(4):
             bad = original.copy()
             bad[i] = b"other"
@@ -321,9 +336,11 @@ class ProjectedConvTests(unittest.TestCase):
         self.assertEqual(
             blobs,
             [
-                normalized_conv(ring=True, paired=paired, packed_qk=True),
+                normalized_conv(
+                    ring=True, paired=paired, folded=folded, packed_qk=True
+                ),
                 ab,
-                controls(),
+                controls(folded=folded),
                 _vp_history(True),
             ],
         )
@@ -335,8 +352,9 @@ class ProjectedConvTests(unittest.TestCase):
 
     def test_local_gates(self):
         self._check_private_stripes(gate=True)
+        self._check_private_stripes(gate=True, folded=True)
 
-    def _check_private_stripes(self, *, gate, paired=False):
+    def _check_private_stripes(self, *, gate, paired=False, folded=False):
         import struct
         from collections import Counter
         from types import SimpleNamespace
@@ -357,9 +375,9 @@ class ProjectedConvTests(unittest.TestCase):
 
         self.assertEqual(VALUE_SCRATCH + 256, STACK_TOP - 512)
         code = [
-            normalized_conv(ring=True, paired=paired, packed_qk=True),
+            normalized_conv(ring=True, paired=paired, folded=folded, packed_qk=True),
             product(32, resident=True, strided=True, burst=True),
-            controls(),
+            controls(folded=folded),
             _vp_history(True),
         ]
         inputs = dict(zip("qkv", map(tensor, (5, 6, 7)), strict=True))
@@ -390,7 +408,10 @@ class ProjectedConvTests(unittest.TestCase):
             from conversion.qwen35_gate import normalized_gate
             from conversion.xh2_link import _local_gates
 
-            code = [*new, normalized_gate()]
+            code = [
+                *new,
+                normalized_gate(folded=folded, two_rows=folded, scaled_rows=folded),
+            ]
             tables.append((18, 16, 19, 20, 21))
             modules[-1].get_dev_output = {"y": tensor(16)}.__getitem__
             modules.append(SimpleNamespace(get_dev_input={"x": tensor(22)}.__getitem__))

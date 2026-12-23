@@ -15,7 +15,7 @@ from inference.xh2_vector import _branch
 
 
 @lru_cache(None)
-def controls(*, row=0, chunk=1):
+def controls(*, row=0, chunk=1, folded=False):
     """Harts 0..15 compute decay, 16..31 compute beta."""
     c = Kernel(
         [_rows("parts", 32, row, chunk), tensor("bias", (16,)), tensor("rate", (16,))],
@@ -31,7 +31,16 @@ def controls(*, row=0, chunk=1):
     c.const(0, 0)
     c.const(6, 1 / 64)
     c.li(22, 2 * N)
-    _partial(c, 10)
+    if folded:
+        from .qwen35_te import _float
+
+        _float(c, 10, 4)
+        c.r("add", 20, 10, 22)
+        _float(c, 20, 2)
+        c.fma(4, 2, 6)
+        c.add(10, 2)
+    else:
+        _partial(c, 10)
     c.fp("add", 1, 0, 4)
     exp_setup(c)
     c.i("srli", 28, 28, 4)

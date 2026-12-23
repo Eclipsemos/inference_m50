@@ -246,6 +246,8 @@ def pack_queries(steps, blobs):
 
     uses = Counter(key for s in steps for key in s.inputs)
     original = {normalized_conv(ring=True, paired=p): p for p in (False, True)}
+    folded = normalized_conv(ring=True, folded=True)
+    original[folded] = False
     changed = 0
     for i, step in enumerate(steps[: len(blobs) - 3]):
         if blobs[i] not in original:
@@ -254,13 +256,18 @@ def pack_queries(steps, blobs):
         # and scalar controls. Neither accesses the shared VP workspace.
         if (
             blobs[i + 1] != product(32, resident=True, strided=True, burst=True)
-            or blobs[i + 2] != controls()
+            or blobs[i + 2] != controls(folded=blobs[i] == folded)
             or blobs[i + 3] != _vp_history(False)
             or steps[i + 3].inputs[:3] != step.outputs[:3]
             or uses[step.outputs[2]] != 1
         ):
             continue
-        blobs[i] = normalized_conv(ring=True, paired=original[blobs[i]], packed_qk=True)
+        blobs[i] = normalized_conv(
+            ring=True,
+            paired=original[blobs[i]],
+            packed_qk=True,
+            folded=blobs[i] == folded,
+        )
         blobs[i + 3] = _vp_history(True)
         changed += 1
     return changed

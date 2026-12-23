@@ -86,6 +86,7 @@ class Worker:
         ring_conv=False,
         two_rows=False,
         scaled_rows=False,
+        scaled_linear=False,
     ):
         self.device = device
         self.model = TextModel(
@@ -104,6 +105,7 @@ class Worker:
             early_vp=early_vp,
             two_rows=two_rows,
             scaled_rows=scaled_rows,
+            scaled_linear=scaled_linear,
             ring_conv=ring_conv,
         )
         self.model.bind()
@@ -283,6 +285,7 @@ def build(
     ring_conv=False,
     two_rows=False,
     scaled_rows=False,
+    scaled_linear=False,
 ):
     from tokenizers import Tokenizer
 
@@ -305,6 +308,7 @@ def build(
         linked
         or two_rows
         or scaled_rows
+        or scaled_linear
         or ring_conv
         or history
         or device_greedy
@@ -331,6 +335,7 @@ def build(
             early_vp=early_vp,
             two_rows=two_rows,
             scaled_rows=scaled_rows,
+            scaled_linear=scaled_linear,
             ring_conv=ring_conv,
         )
         for d in devices
@@ -370,6 +375,11 @@ if __name__ == "__main__":
         help="Use fused multiply-add in DeltaNet history (changes FP32 rounding)",
     )
     parser.add_argument("--linked", action="store_true")
+    parser.add_argument(
+        "--scaled-linear",
+        action="store_true",
+        help="Extend scaled rows to the 18 DeltaNet layers (requires ring convolution and TE controls)",
+    )
     parser.add_argument(
         "--scaled-rows",
         action="store_true",
@@ -438,6 +448,7 @@ if __name__ == "__main__":
         early_vp=args.early_vp,
         two_rows=args.two_rows,
         scaled_rows=args.scaled_rows,
+        scaled_linear=args.scaled_linear,
         ring_conv=args.ring_conv,
     ) as service:
         print(

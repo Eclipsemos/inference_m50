@@ -510,6 +510,7 @@ class TextModel:
         normalized_gate=True,
         two_rows=False,
         scaled_rows=False,
+        scaled_linear=False,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -769,12 +770,15 @@ class TextModel:
         ):
             raise ValueError("Invalid launch group size")
         self.prefill_steps = None
+        scaled_rows = scaled_rows or scaled_linear
         if two_rows or scaled_rows:
             from .qwen35_two_rows import fold
 
             if not scaled_rows:
                 self.prefill_steps = programs[0].steps
-            programs = {0: fold(programs[0], scaled_rows=scaled_rows)}
+            programs = {
+                0: fold(programs[0], scaled_rows=scaled_rows, linear=scaled_linear)
+            }
         self.session = Session(programs, device)
         self.position = 0
 
@@ -1031,6 +1035,11 @@ if __name__ == "__main__":
         help="Experimental calibrated gate/up weights for this 0.8B model, changes scores",
     )
     run.add_argument(
+        "--scaled-linear",
+        action="store_true",
+        help="Extend scaled rows to the 18 DeltaNet layers (requires ring convolution and TE controls)",
+    )
+    run.add_argument(
         "--scaled-rows",
         action="store_true",
         help="Fold and rescale 0.8B projections in both prefill and decode (changes rounding)",
@@ -1122,6 +1131,7 @@ if __name__ == "__main__":
             args.history
             or args.two_rows
             or args.scaled_rows
+            or args.scaled_linear
             or args.ring_conv
             or args.row_head
             or args.paired_mlp is not None
@@ -1149,6 +1159,7 @@ if __name__ == "__main__":
                 ring_conv=args.ring_conv,
                 two_rows=args.two_rows,
                 scaled_rows=args.scaled_rows,
+                scaled_linear=args.scaled_linear,
                 row_head=args.row_head,
                 paired_mlp=args.paired_mlp,
                 paired_qkv=args.paired_qkv,
