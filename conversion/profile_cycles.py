@@ -42,7 +42,16 @@ def costs(labels, cycles):
     return total
 
 
-def profile(path, device, count, *, paired_mlp=None, paired_qkv=None, combined=None):
+def profile(
+    path,
+    device,
+    count,
+    *,
+    early_vp=False,
+    paired_mlp=None,
+    paired_qkv=None,
+    combined=None,
+):
     ids = PROMPTS[0]
     model = TextModel(
         parallel_attention(load(path)),
@@ -57,6 +66,7 @@ def profile(path, device, count, *, paired_mlp=None, paired_qkv=None, combined=N
         vp_history=True,
         vp_update=True,
         vp_attention=True,
+        early_vp=early_vp,
         paired_mlp=paired_mlp,
         paired_qkv=paired_qkv,
         combined=combined,
@@ -121,6 +131,7 @@ def main():
     parser.add_argument("--paired-mlp", type=Path)
     parser.add_argument("--paired-qkv", type=Path)
     parser.add_argument("--combined", type=Path)
+    parser.add_argument("--early-vp", action="store_true")
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--tokens", type=int, default=24)
     parser.add_argument("-o", "--output", type=Path, required=True)
@@ -133,10 +144,13 @@ def main():
         for name in ("paired_mlp", "paired_qkv", "combined")
         if getattr(args, name)
     }
-    data = profile(args.program, args.device, args.tokens, **weights)
-    if weights:
-        from .compare_m50 import sha
+    from .compare_m50 import sha
 
+    data = profile(
+        args.program, args.device, args.tokens, early_vp=args.early_vp, **weights
+    )
+    data.update(early_vp=args.early_vp, program_sha256=sha(args.program))
+    if weights:
         data["weight_sha256"] = {name: sha(p) for name, p in weights.items()}
     after = rt.free_bytes(args.device)
     with args.output.open("x", encoding="utf-8") as f:
