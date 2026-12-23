@@ -155,6 +155,14 @@ class QwenEngine:
         self.checkpoints = {}
         self.stats = Stats()
 
+    device_greedy = False
+
+    def enable_device_greedy(self, kernel):
+        if self.decode_frame is None or not hasattr(self.decode_frame, "bind_selector"):
+            raise ValueError("Device greedy requires a driver Qwen3.5-0.8B text frame")
+        self.decode_frame.bind_selector(kernel)
+        self.device_greedy = True
+
     def _run(self, module, tokens, start, visual=None):
         count = len(tokens)
         inputs = np.zeros(module.get_input_info("input_1").shape, dtype=np.float16)
@@ -292,6 +300,7 @@ class QwenEngine:
             )
         self.stats = Stats()
         sampler = Sampler(settings)
+        select = self.device_greedy and visual is None and sampler.plain_greedy
         logits, anchor = self._prompt(ids, cache, visual)
         pending = [sampler.sample(logits)]
         start = len(ids)
@@ -309,6 +318,9 @@ class QwenEngine:
                     token, anchor, start, sampler, remaining, stop_ids
                 )
                 start += len(pending)
+            elif select:
+                pending = [self.decode_frame.greedy_step(token, start)]
+                start += 1
             else:
                 if self.decode_frame is not None and visual is None:
                     scores = self.decode_frame.step(token, start)

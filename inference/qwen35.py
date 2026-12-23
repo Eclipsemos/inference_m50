@@ -27,6 +27,11 @@ def parse_args():
     parser.add_argument(
         "--no-mtp", action="store_true", help="Disable draft proposals for Qwen3.6"
     )
+    parser.add_argument(
+        "--device-greedy",
+        action="store_true",
+        help="Use the generated Qwen3.5-0.8B greedy selector on the driver backend",
+    )
     parser.add_argument("--no-cache", action="store_true", help="Disable prompt reuse")
     parser.add_argument(
         "--managed-kv",
@@ -162,6 +167,12 @@ def main():
                 projector=args.mmproj,
                 managed_kv=args.managed_kv,
             )
+        if args.device_greedy:
+            if args.astra:
+                raise ValueError("Device greedy is unavailable with Astra")
+            from conversion.fp16_top import build
+
+            engine.enable_device_greedy(build())
         engines.append(engine)
         print(
             f"{engine.prefill.get_backend_name()} device={device} "

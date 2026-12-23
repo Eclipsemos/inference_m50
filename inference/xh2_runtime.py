@@ -594,7 +594,26 @@ class DecodeFrame:
         module._prepare()
         self.table = module.io
 
-    def step(self, token, pos):
+    def bind_selector(self, data):
+        if self.module.cores != 2 or self.module.generated_te:
+            raise ValueError("Expected a two-core GGUF decoder")
+        selector = load_bytes(data, Option(self.module.manager))
+        expected = Info((32, 2), (8, 4), np.int32, 256)
+        if (
+            selector.outputs != {"best": expected}
+            or selector.inputs != {"logits": self.module.outputs["logits"]}
+            or selector.cores != 2
+            or selector.generated_te
+        ):
+            raise ValueError("Unexpected device selector layout")
+        selector.set_dev_input("logits", self.module.get_dev_output("logits"))
+        self.best = np.empty(expected.shape, np.int32)
+        self.best_out = selector.get_dev_output("best").buffer()
+        selector._prepare()
+        self.selector = selector
+        self.selector_table = selector.io
+
+    def _upload(self, token, pos):
         if self.module.io is not self.table:
             raise ValueError("Decoder tensors have been rebound")
         self.module.sync()
@@ -602,6 +621,23 @@ class DecodeFrame:
         for field in self.inputs[1:5]:
             field[0] = pos
         self.region.copy_from_host(self.host)
+
+    def greedy_step(self, token, pos):
+        if self.selector.io is not self.selector_table:
+            raise ValueError("Selector tensors have been rebound")
+        self._upload(token, pos)
+        run_group([self.module, self.selector], prepared=True)
+        self.best_out.copy_to_host(self.best)
+        # Contiguous vocabulary stripes are ordered by ID, including ties.
+        stripe = int(self.best[:, 0].argmax())
+        result = int(self.best[stripe, 1])
+        width = len(self.embedding) // 32
+        if not stripe * width <= result < (stripe + 1) * width:
+            raise ValueError("Invalid device token")
+        return result
+
+    def step(self, token, pos):
+        self._upload(token, pos)
         self.module.device.submit_prepared(
             [self.module._bound_launch(driver._TIMEOUT_US)]
         )

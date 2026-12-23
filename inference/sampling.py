@@ -56,14 +56,19 @@ class Sampler:
         self.rng = np.random.default_rng(settings.seed)
         self.counts = {}
 
-    def sample(self, logits):
+    @property
+    def plain_greedy(self):
         cfg = self.settings
-        if (
+        return (
             (cfg.temperature == 0 or cfg.top_k == 1)
             and cfg.repeat_penalty == 1
             and not cfg.presence_penalty
             and not cfg.frequency_penalty
-        ):
+        )
+
+    def sample(self, logits):
+        cfg = self.settings
+        if self.plain_greedy:
             token = greedy(logits)
             self.counts[token] = self.counts.get(token, 0) + 1
             return token

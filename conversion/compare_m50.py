@@ -139,6 +139,7 @@ def project(
     independent,
     *,
     text=False,
+    gguf_greedy=False,
     linked=False,
     history=False,
     device_greedy=False,
@@ -194,6 +195,10 @@ def project(
                 yield token
     else:
         engine = QwenEngine(HoumoGGUF(path), device, mtp=False)
+        if gguf_greedy:
+            from .fp16_top import build
+
+            engine.enable_device_greedy(build())
         if engine.prefill.get_backend_name() != "Xh2Driver":
             raise ValueError("Set M50_RUNTIME=driver")
 
@@ -281,6 +286,7 @@ def run(
     gguf_only=False,
     extra_gguf=(),
     text=False,
+    gguf_greedy=False,
     split_rms=False,
     te_controls=False,
     paired_conv=False,
@@ -332,6 +338,7 @@ def run(
                 0,
                 backend == "compiled",
                 text=text,
+                gguf_greedy=gguf_greedy,
                 linked=linked,
                 history=history,
                 device_greedy=device_greedy,
@@ -375,6 +382,7 @@ def run(
         raise ValueError("Missing streamed text")
     return dict(
         project_text=text,
+        gguf_greedy=gguf_greedy,
         device=0,
         compiled_options=None
         if gguf_only
@@ -422,6 +430,9 @@ if __name__ == "__main__":
         "--text",
         action="store_true",
         help="Also return decoded text on project GGUF streams",
+    )
+    p.add_argument(
+        "--gguf-greedy", action="store_true", help="Select greedy GGUF tokens on card"
     )
     p.add_argument("--linked", action="store_true")
     p.add_argument("--te-controls", action="store_true")
@@ -478,6 +489,7 @@ if __name__ == "__main__":
         gguf_only=args.compiled is None,
         extra_gguf=args.extra_gguf,
         text=args.text,
+        gguf_greedy=args.gguf_greedy,
         linked=args.linked,
         history=args.history,
         split_rms=args.split_rms,

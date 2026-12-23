@@ -33,7 +33,13 @@ test -r "$M50_MODEL"
 ./inference/run.sh --device 0 -n 32 '中国的首都是哪里？请只回答城市名称。'
 ```
 
-该版本的测试回答为“北京”。标准输出为回答，标准错误显示后端、设备、加载和生成耗时、token 数及停止原因。默认日志应包含 `Xh2Driver` 和 `runtime=xh2_runtime`。驱动调用失败会报错。
+使用完整仓库和默认驱动后端时，可为 Qwen3.5-0.8B 两核文本 GGUF 添加 `--device-greedy`。CLI 与 `--serve` 均可用。此选项需要仓库中的 `conversion` 包，仅支持已验证的连续 FP16 词表和单 token 解码布局。温度为零或 `top_k=1` 且无惩罚项时，后续每步只读回 256 字节候选。其他采样设置自动使用完整分数。详见[单卡实测](../docs/reports/qwen35/m11.md#m1173-在卡上筛选-gguf-词表)。
+
+```bash
+./inference/run.sh --device 0 --device-greedy --stream -n 64 '用一句话介绍北京。'
+```
+
+上面第一个问题的测试回答为“北京”。标准输出为回答，标准错误显示后端、设备、加载和生成耗时、token 数及停止原因。默认日志应包含 `Xh2Driver` 和 `runtime=xh2_runtime`。驱动调用失败会报错。
 
 | 设置 | 作用 |
 |---|---|
