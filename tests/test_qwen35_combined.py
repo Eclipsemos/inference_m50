@@ -7,7 +7,7 @@ import numpy as np
 
 from conversion.block import Step
 from conversion.graph import Program, plan
-from conversion.qwen35_combined import upgrade, prepare
+from conversion.qwen35_combined import upgrade, prepare, selected_keys
 from conversion.qwen35_gate import gate_pack
 from conversion.qwen35_layout import product
 from conversion.qwen35_mlp import mlp_pack
@@ -89,6 +89,21 @@ class CombinedTest(unittest.TestCase):
                         row=row,
                     ),
                 )
+
+    def test_select_family(self):
+        p, packed = fixture()
+        for family, tiles in (("attention", 24), ("down", 48), ("all", 72)):
+            subset = {k: packed[k] for k in selected_keys(family)}
+            q = upgrade({0: p}, subset)[0]
+            self.assertEqual(len(p.steps) - len(q.steps), tiles)
+            self.assertEqual(len(p.constants) - len(q.constants), tiles)
+            self.assertEqual(p.plan["feeds"], q.plan["feeds"])
+            self.assertEqual(p.outputs, q.outputs)
+            subset.pop(next(iter(subset)))
+            with self.assertRaises(ValueError):
+                upgrade({0: p}, subset)
+        with self.assertRaises(ValueError):
+            selected_keys("unknown")
 
     def test_reject_invalid(self):
         p, packed = fixture()

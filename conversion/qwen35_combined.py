@@ -16,13 +16,27 @@ from .compile_graph import load
 from .qwen35_paired_mlp import quant, weights, pack
 
 
-def prepare(p, x):
+def selected_keys(family):
+    if family not in ("all", "attention", "down"):
+        raise ValueError("Unknown projection family")
+    names = []
+    if family != "down":
+        names.append("attn.b0_0")
+    if family != "attention":
+        names.extend(("down.b0_0", "down.b0_2048"))
+    return {f"layers.{layer}.{k}" for layer in range(24) for k in names}
+
+
+def prepare(p, x, *, family="all"):
+    selected = selected_keys(family)
     if x.ndim != 3 or x.shape[1:] != (144, 1024) or not len(x):
         raise ValueError("Expected 144 calibration slices")
     for j in range(72):
         layer, k = divmod(j, 3)
         prefix = f"layers.{layer}." + ("attn" if not k else "down") + ".b0_"
         start = 2 * max(k - 1, 0)
+        if prefix + str(1024 * start) not in selected:
+            continue
         tiles = []
         for h in (0, 1):
             w = p.constants[prefix + str(1024 * (start + h))]
@@ -40,6 +54,11 @@ def prepare(p, x):
 def upgrade(programs, packed):
     if set(programs) != {0}:
         raise ValueError("Expected one decoder")
+    selected = set(packed)
+    if not any(
+        selected == selected_keys(family) for family in ("all", "attention", "down")
+    ):
+        raise ValueError("Expected complete attention, down or combined weights")
     p = programs[0]
     w = p.constants.copy()
     uses = Counter(k for s in p.steps for k in s.inputs)
@@ -62,6 +81,9 @@ def upgrade(programs, packed):
             continue
         count, new = packs[s.data]
         prefix = s.outputs[0].removesuffix("a0")
+        if prefix + "b0_0" not in selected:
+            steps.append(s)
+            continue
         acts = tuple(prefix + f"a{1024 * j}" for j in range(count))
         keys = [prefix + f"b0_{1024 * j}" for j in range(count)]
         dst = tuple(prefix + f"te0_{1024 * j}" for j in range(count))
@@ -102,8 +124,8 @@ def upgrade(programs, packed):
             )
         )
         i += count + 1
-    if len(seen) != 72 or set(packed) != seen:
-        raise ValueError("Expected 72 combined projection tiles")
+    if seen != selected:
+        raise ValueError("Incomplete projection family")
     layout = plan(
         steps, w, p.outputs, separate_tiles=p.plan.get("separate_tiles", False)
     )
@@ -117,9 +139,14 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("calibration", type=Path)
     parser.add_argument("-o", type=Path, required=True)
+    parser.add_argument("--family", choices=("all", "attention", "down"), default="all")
     args = parser.parse_args()
     tiles = dict(
-        prepare(load(args.model)[0], np.load(args.calibration, allow_pickle=False))
+        prepare(
+            load(args.model)[0],
+            np.load(args.calibration, allow_pickle=False),
+            family=args.family,
+        )
     )
     with args.o.open("xb") as f:
         np.savez(f, **tiles)
