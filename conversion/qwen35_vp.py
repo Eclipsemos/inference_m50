@@ -27,11 +27,8 @@ def _skip(c, pos, reg):
     c.words[pos] = _branch(reg, 0, 4 * (len(c.words) - pos)) & ~(1 << 12)
 
 
-def _commands(c, *, channels=None, reuse=False):
-    # Variable passes use x7 groups of eight rows, up to 256 rows.
-    # A GQA pair shares a single key/value bank over both x27 iterations.
-    if channels not in (None, 64, 128):
-        raise ValueError("Expected a history pass or full channel bank")
+def _begin_dma(c):
+    """Return the constant loader and the per-tile transfer emitters."""
     # One producer per tile, with the chip and tile mask derived from hart ID.
     # x3,x4,x5 hold the source, query and destination in 64-byte GM units.
     pool = {}
@@ -78,6 +75,32 @@ def _commands(c, *, channels=None, reuse=False):
         _issue_regs(c, 4, 21, 22, 23, ptr, 30, 24)
         c.words.extend(_issue([(60, event)], {}))
 
+    def finish():
+        _finish_dma(c, anchor, pool)
+
+    return const, shape, load, finish
+
+
+def _finish_dma(c, anchor, pool):
+    # x31 points to a small read-only literal pool skipped by every hart.
+    start = (len(c.words) + 2) & ~1
+    delta = 4 * (start - anchor)
+    hi = (delta + 2048) & ~4095
+    c.words[anchor] = hi | 31 << 7 | 0x17
+    c.words[anchor + 1] = ((delta - hi) & 4095) << 20 | 31 << 15 | 31 << 7 | 19
+    c.words.append(_jump(4 * (start + 2 * len(pool) - len(c.words))))
+    if len(c.words) < start:
+        c.words.append(0x13)
+    for v in pool:
+        c.words.extend([v & 0xFFFFFFFF, v >> 32])
+
+
+def _commands(c, *, channels=None, reuse=False):
+    # Variable passes use x7 groups of eight rows, up to 256 rows.
+    # A GQA pair shares a single key/value bank over both x27 iterations.
+    if channels not in (None, 64, 128):
+        raise ValueError("Expected a history pass or full channel bank")
+    const, shape, load, finish = _begin_dma(c)
     load(4, CURRENT, 512, 0xD2)
     const(29, SHAPE + 15)
     # Save both query descriptors in x8..x11. Lane 0 needs neither the
@@ -125,17 +148,7 @@ def _commands(c, *, channels=None, reuse=False):
     const(25, 0x5400008E5 + (SCORES << 12))
     _issue_regs(c, 0, 21, 22, 23, 5, 24, 25)
     c.words.extend(_issue([(60, 0xE5)], {}))
-    # x31 points to a small read-only literal pool skipped by every hart.
-    start = (len(c.words) + 2) & ~1
-    delta = 4 * (start - anchor)
-    hi = (delta + 2048) & ~4095
-    c.words[anchor] = hi | 31 << 7 | 0x17
-    c.words[anchor + 1] = ((delta - hi) & 4095) << 20 | 31 << 15 | 31 << 7 | 19
-    c.words.append(_jump(4 * (start + 2 * len(pool) - len(c.words))))
-    if len(c.words) < start:
-        c.words.append(0x13)
-    for v in pool:
-        c.words.extend([v & 0xFFFFFFFF, v >> 32])
+    finish()
 
 
 def workspace(capacity):

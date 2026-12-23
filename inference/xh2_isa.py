@@ -82,7 +82,19 @@ F3 = {
     for f in seq
 }
 SYSTEM = {0xF00, 0xF20, 0xFC0, 0xFD0, 0xFF0}
-_VECTOR = {(0, 7), (75, 6), (3, 4), (96, 7), (6, 7), (93, 6), (1, 3), (102, 7)}
+_VECTOR = {
+    (0, 7),
+    (75, 6),
+    (3, 4),
+    (96, 7),
+    (6, 7),
+    (93, 6),
+    (1, 3),
+    (102, 7),
+    (73, 1),
+    (73, 5),
+    (1, 1),
+}
 _FP = {
     (120, 0, 0),
     (114, 0, 0),
@@ -166,8 +178,8 @@ def decode(x):
     if opcode in (7, 0x27):
         if t == 2:
             return Instruction("fp_memory_raw", imm=x)
-        if (f, t, b) == (1, 6, 0) or (
-            opcode == 0x27 and (f, t, b) in ((1, 5, 0), (1, 0, 8))
+        if (f, t, b) in ((1, 6, 0), (1, 5, 0)) or (
+            opcode == 0x27 and (f, t, b) == (1, 0, 8)
         ):
             return Instruction("vector_memory_raw", imm=x)
     if opcode == 0x7B and d == 0 and t == F3.get(f) and (t == 3 or b == 0):
