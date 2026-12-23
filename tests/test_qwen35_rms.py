@@ -11,6 +11,94 @@ from conversion.xh2_link import link
 
 
 class SplitRmsTests(unittest.TestCase):
+    def test_local_stripe_requires_identical_bindings(self):
+        from types import SimpleNamespace
+        from conversion.qwen35_wide import tile
+        from conversion.qwen35_rms import scale_pack
+        from conversion.xh2_link import _local_residuals
+
+        def tensor(address):
+            return SimpleNamespace(buffer=lambda: SimpleNamespace(ipu=address))
+
+        def bindings(x, sums):
+            return [
+                SimpleNamespace(
+                    get_dev_output={"out": tensor(64), "sums": tensor(4160)}.__getitem__
+                ),
+                SimpleNamespace(
+                    get_dev_input={"x": tensor(x), "sums": tensor(sums)}.__getitem__
+                ),
+            ]
+
+        for count in (2, 4):
+            orig = [tile(1024, count, residual=True, sums=True), scale_pack()]
+            for bad in (bindings(8192, 4160), bindings(64, 8192)):
+                self.assertEqual(_local_residuals(orig, bad), (orig, []))
+            valid = bindings(64, 4160)
+            for separate in ([orig[0]], [orig[1]], [orig[0], scale(), orig[1]]):
+                self.assertEqual(_local_residuals(separate, valid), (separate, []))
+            local, starts = _local_residuals(orig, valid)
+            self.assertEqual(starts, [0])
+            self.assertEqual(
+                local,
+                [
+                    tile(1024, count, residual=True, sums=True, keep_stripe=True),
+                    scale_pack(local_stripe=True),
+                ],
+            )
+            self.assertEqual(list(map(_layout, orig)), list(map(_layout, local)))
+            self.assertNotEqual(orig, local)
+        with self.assertRaises(ValueError):
+            scale_pack(chunk=4, local_stripe=True)
+        with self.assertRaises(ValueError):
+            tile(1024, 2, keep_stripe=True)
+
+    def test_local_stripe_removes_only_the_residual_reads(self):
+        import struct
+        from collections import Counter
+        from conversion.trace_matmul import BASE, PARAM, IO, SCHED, walk
+        from inference.xh2_packet import parameters
+        from conversion.qwen35_wide import tile
+        from conversion.qwen35_rms import scale_pack
+
+        def trace(count, local, hart):
+            data = [
+                tile(1024, count, residual=True, sums=True, keep_stripe=local),
+                scale_pack(local_stripe=local),
+            ]
+            code = link(data, indexed=True)
+            buffers = [0x1100000000 + i * 0x100000 for i in range(count + 5)]
+            residual, sums, weight, dst = buffers[-4:]
+            table = IO + 4096
+            segments = [
+                (PARAM, parameters(SCHED, 0x1500000000, IO, 2)),
+                (BASE, code),
+                (IO, struct.pack("<2Q", table, table + 1024)),
+                (table, struct.pack(f"<{count + 3}Q", *buffers[:-2])),
+                (table + 1024, struct.pack("<4Q", residual, weight, sums, dst)),
+            ]
+            accesses = Counter()
+
+            def log(addr, n, write):
+                accesses[addr, n, write] += 1
+                return 0
+
+            # walk also rejects loads from uninitialized private stack bytes.
+            events = [
+                (k, a, b) for _, k, a, b in walk(code, hart, segments, access=log)
+            ]
+            return accesses, events, residual
+
+        for count in (2, 4):
+            for hart in range(32):
+                old, events, start = trace(count, False, hart)
+                new, other, _ = trace(count, True, hart)
+                expected = Counter(
+                    (start + hart * 128 + 8 * j, 8, False) for j in range(16)
+                )
+                self.assertEqual(old, new + expected)
+                self.assertEqual(events, other)
+
     def test_ports(self):
         inputs, outputs = _layout(rms((1, 1024)))
         src, sums = _layout(partial())

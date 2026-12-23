@@ -59,6 +59,8 @@ M50_RUNTIME=driver OPENBLAS_NUM_THREADS=1 taskset -c 4-7 python3 -m conversion.v
 
 将上例的 `--pair-streams` 换成 `--packed-qk` 并指定新的输出文件，可以复测 [M11.177](../reports/qwen35/m11.md#m11177-卷积归一化时打包历史查询)。第一组在历史更新中打包 Q/K，第二组在循环卷积归一化时打包。对照要求全部 18 层匹配。常规设备选词会自动启用符合条件的层。
 
+使用 `--local-residuals` 可以单独比较 [M11.179](../reports/qwen35/m11.md#m11179-在线程栈保留归一化输入) 的残差复用。第一组从全局内存读取，第二组在同一启动段内复用线程栈。输出中的 `starts` 按段列出归并算子的起始下标。
+
 三种主干权重转换器 `conversion.qwen35_paired_mlp`、`conversion.qwen35_paired_qkv` 和 `conversion.qwen35_combined` 都支持 `--damp`。它指定 GPTQ 阻尼系数，范围为 (0, 1]，默认 0.15。仅在离线生成权重时使用，运行时仍传入对应的 NPZ。请记录各文件使用的阻尼和模型来源，文件名与形状无法确认这些信息。下例复测[主干阻尼实验](../reports/qwen35/m11.md#m11156-配对主干的-gptq-阻尼)。三份校准数组已生成时可跳过采集。三组都调整到 1.0 的版本未通过原精度要求。
 
 ```bash

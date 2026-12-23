@@ -118,7 +118,15 @@ def measure(model, candidate, rounds, count):
 
 
 def benchmark(
-    path, device, rounds, count, control, *, pair_streams=False, packed_qk=False
+    path,
+    device,
+    rounds,
+    count,
+    control,
+    *,
+    pair_streams=False,
+    packed_qk=False,
+    local_residuals=False,
 ):
     model = TextModel(
         parallel_attention(load(path)),
@@ -151,7 +159,11 @@ def benchmark(
 
     model.greedy = Greedy(
         model.session,
-        linker=partial(ProfilePlan, stream_pairs=not pair_streams),
+        linker=partial(
+            ProfilePlan,
+            stream_pairs=not pair_streams,
+            local_residuals=not local_residuals,
+        ),
         dual=True,
         reuse=True,
         staged=True,
@@ -164,10 +176,13 @@ def benchmark(
     )
     p = model.greedy.linked
     options = dict(
-        p.options, share_selection=not (control or pair_streams or packed_qk)
+        p.options,
+        share_selection=not (control or pair_streams or packed_qk or local_residuals),
     )
     if pair_streams:
         options["stream_pairs"] = True
+    if local_residuals:
+        options["local_residuals"] = True
     blobs = list(p.blobs)
     if packed_qk:
         from .qwen35_greedy import pack_queries
@@ -180,6 +195,8 @@ def benchmark(
         raise ValueError("Unexpected code difference or no eligible projection group")
     if pair_streams:
         result["starts"] = [sorted(part.pair_streams) for part in candidate.parts]
+    if local_residuals:
+        result["starts"] = [part.local_residuals for part in candidate.parts]
     return result
 
 
@@ -194,6 +211,11 @@ if __name__ == "__main__":
         "--pair-streams",
         action="store_true",
         help="Compare independent pairs against buffered pairs of 1024-column projections",
+    )
+    variant.add_argument(
+        "--local-residuals",
+        action="store_true",
+        help="Keep residual stripes on the private stack until RMS packing",
     )
     variant.add_argument(
         "--packed-qk",
@@ -219,6 +241,7 @@ if __name__ == "__main__":
         args.control,
         pair_streams=args.pair_streams,
         packed_qk=args.packed_qk,
+        local_residuals=args.local_residuals,
     )
     after = rt.free_bytes(args.device)
     if before != after:
@@ -231,9 +254,13 @@ if __name__ == "__main__":
                     chunk=4,
                     device_greedy=True,
                     share_selection=not (
-                        args.control or args.pair_streams or args.packed_qk
+                        args.control
+                        or args.pair_streams
+                        or args.packed_qk
+                        or args.local_residuals
                     ),
                     compare_packed_qk=args.packed_qk,
+                    compare_local_residuals=args.local_residuals,
                     compare_pair_streams=args.pair_streams,
                     program_sha256=digest,
                     free_before=before,

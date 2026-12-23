@@ -598,6 +598,30 @@ def link(
     return b"".join(parts)
 
 
+def _local_residuals(blobs, modules):
+    """Forward each hart's 32 residuals only within the same launch."""
+    from .qwen35_rms import scale_pack
+    from .qwen35_wide import tile
+
+    out = list(blobs)
+    matches = []
+    rows = {tile(1024, n, residual=True, sums=True): n for n in (2, 4)}
+    for i in range(len(blobs) - 1):
+        count = rows.get(blobs[i])
+        if not count or blobs[i + 1] != scale_pack():
+            continue
+        a, b = modules[i : i + 2]
+        if any(
+            a.get_dev_output(src).buffer().ipu != b.get_dev_input(dst).buffer().ipu
+            for src, dst in (("out", "x"), ("sums", "sums"))
+        ):
+            continue
+        out[i] = tile(1024, count, residual=True, sums=True, keep_stripe=True)
+        out[i + 1] = scale_pack(local_stripe=True)
+        matches.append(i)
+    return out, matches
+
+
 class Linked:
     """Synchronous launch for a fixed graph. Reject stale addresses before execution."""
 
@@ -611,6 +635,7 @@ class Linked:
         staged=False,
         stream_projections=False,
         stream_pairs=True,
+        local_residuals=True,
         stream_mlp=False,
         trim_mlp=False,
         share_selection=False,
@@ -633,6 +658,9 @@ class Linked:
             mod.sync()
             mod._prepare()
             self.bindings.append((mod, mod.io))
+        self.local_residuals = []
+        if staged and stream_projections and local_residuals:
+            blobs, self.local_residuals = _local_residuals(blobs, modules)
         pairs = find_pairs(blobs, modules, staged=staged) if dual else {}
         self.pairs = len(pairs)
         self.pair_streams = (
@@ -746,6 +774,7 @@ class Segmented:
         staged=False,
         stream_projections=False,
         stream_pairs=True,
+        local_residuals=True,
         stream_mlp=False,
         trim_mlp=False,
         share_selection=False,
@@ -775,6 +804,7 @@ class Segmented:
                 staged=staged,
                 stream_projections=stream_projections,
                 stream_pairs=stream_pairs,
+                local_residuals=local_residuals,
                 stream_mlp=stream_mlp,
                 trim_mlp=trim_mlp,
                 share_selection=share_selection,

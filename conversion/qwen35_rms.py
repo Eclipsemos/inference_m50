@@ -72,7 +72,7 @@ def _inverse(c):
 
 
 @lru_cache(None, typed=True)
-def scale_pack(*, row=0, chunk=1):
+def scale_pack(*, row=0, chunk=1, local_stripe=False):
     """Normalize one 32-value stripe per hart. Share peak with its sibling."""
     from inference.xh2_te_codegen import WORKSPACE_OFFSET, _issue
     from inference.xh2_te import _barrier
@@ -84,8 +84,15 @@ def scale_pack(*, row=0, chunk=1):
     )
     # Keep the stripe private. Only the peaks cross the tile barrier.
     c.li(19, PACK_SCRATCH)
-    for ptr in (10, 11):
-        partition(c, ptr, 128)
+    if local_stripe:
+        if row or chunk != 1:
+            raise ValueError("Local RMS input requires single-step decoding")
+        # Read four FP32 residuals before replacing them with normalized values.
+        c.add(10, 0, 19)
+        partition(c, 11, 128)
+    else:
+        for ptr in (10, 11):
+            partition(c, ptr, 128)
     c.i("ld", 20, 5, WORKSPACE_OFFSET)
     partition(c, 20, 4)
     _inverse(c)
@@ -94,8 +101,11 @@ def scale_pack(*, row=0, chunk=1):
     for j in range(1, 4):
         c.fp("max", 16 + j, 16, 16)
     with c.loop(7, 8):
+        if local_stripe:
+            _pairs(c, 11, 12, 17)
         _pairs(c, 10, 8, 15)
-        _pairs(c, 11, 12, 17)
+        if not local_stripe:
+            _pairs(c, 11, 12, 17)
         for i in range(4):
             c.fp("mul", 8 + i, 8 + i, 1)
         for i in range(4):

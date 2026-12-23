@@ -79,7 +79,7 @@ def reduce4(c, ptr):
     c.add(ptr, 8)
 
 
-def out4(c, out, regs):
+def out4(c, out, regs, *, mirror=None):
     """Store pairs in little-endian order. Clear sign extension from fmv.x.w."""
     for j in range(2):
         for k in range(2):
@@ -88,7 +88,13 @@ def out4(c, out, regs):
         c.i("srli", 23, 23, 32)
         c.r("add", 23, 23, 24)
         c.word(23 << 20 | out << 15 | 3 << 12 | 8 * j << 7 | 0x23, "sd")
+        if mirror is not None:
+            from .qwen35_kernels import _sd
+
+            _sd(c, 23, mirror, 8 * j)
     c.add(out, 16)
+    if mirror is not None:
+        c.add(mirror, 16)
 
 
 @lru_cache(None, typed=True)
@@ -199,7 +205,10 @@ def tile(
     sums=False,
     combine=False,
     split_columns=False,
+    keep_stripe=False,
 ):
+    if keep_stripe and (not sums or combine or chunk != 1 or row != 0):
+        raise ValueError("Expected a single-step uncombined residual with RMS partials")
     if split_columns and (not combine or count != 1 or chunk != 1 or row != 0):
         raise ValueError("Expected one split attention projection")
     if combine and (not residual or n != 1024 or count not in (1, 2)):
@@ -233,6 +242,10 @@ def tile(
         partition(c, out, n // 32 * 4)
     c.const(6, 1 / 64)
     c.li(22, 2 * N)
+    if keep_stripe:
+        from .qwen35_te import PACK_SCRATCH
+
+        c.li(3, PACK_SCRATCH)
     with c.loop(6, n // 128):
         for j in range(4):
             c.const(j, 0)
@@ -270,7 +283,7 @@ def tile(
                 c.fp("mul", 8 + j, j, j)
             for j in range(4):
                 c.fp("add", 24, 24, 8 + j)
-        out4(c, out, (0, 1, 2, 3))
+        out4(c, out, (0, 1, 2, 3), mirror=3 if keep_stripe else None)
     if sums:
         c.store(24, out + 1)
     return parallel(c, "qwen35_te_reduce")
