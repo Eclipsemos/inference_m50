@@ -320,6 +320,7 @@ class Module:
         graph = _graph(r)
         layout = describe(r, True)
         kernel = layout["kernel"]
+        self.row_w8 = layout["name"] == "xh2_row_w8"
         self.vp_history = layout["name"] == "qwen35_vp_history"
         self.vp_cache = {"qwen35_vp_scores": "keys", "qwen35_vp_values": "values"}.get(
             layout["name"]
@@ -477,7 +478,7 @@ class Module:
         if self.io is None:
             refs = [self.get_dev_input(n).buffer() for n in self.inputs]
             refs.extend(self.get_dev_output(n).buffer() for n in self.outputs)
-            if self.generated_te and any(buf.ipu % 64 for buf in refs):
+            if (self.generated_te or self.row_w8) and any(buf.ipu % 64 for buf in refs):
                 raise ValueError("Generated TE operands require 64-byte alignment")
             self.io = _table(self.device, refs)
         packet = parameters(

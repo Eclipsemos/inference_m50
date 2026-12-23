@@ -25,6 +25,7 @@ _SINGLE = {
     "qwen35_decay",
 }
 _PARALLEL = {
+    "xh2_row_w8",
     "qwen35_parallel_rms",
     "qwen35_sum",
     "qwen35_scale",

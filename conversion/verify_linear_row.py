@@ -90,37 +90,55 @@ def compare(y, ref):
     )
 
 
-def measure(root, device, *, large=False):
+def measure(root, device, *, large=False, native=False):
     cols = LARGE if large else N
     widths = (8,) if large else (8, 16)
     paths = [root / f"row_w{b}.hmm" for b in widths]
     weights, metadata = zip(
         *(verify_layout(p, b, cols) for p, b in zip(paths, widths, strict=True))
     )
+    trace = None
+    if native:
+        from .trace_linear_row import verify
+
+        trace = verify(paths[0], cols)
     opt = rt.Option(device)
-    vendor = [rt.load(p, opt) for p in paths]
-    guards = [g for m in vendor for g in guarded(m)]
+    direct = [rt.load(p, opt) for p in paths]
+    labels = [f"w{n}" for n in widths]
+    if native:
+        from .xh2_row import product as native_product
+
+        direct.append(rt.load_bytes(native_product(cols), opt))
+        weights = (*weights, weights[0])
+        labels.append("native_w8")
+    guards = [g for m in direct for g in guarded(m)]
+    if native:
+        direct[-1].set_input(
+            "w", np.frombuffer(b"".join(pack(*sample(8, cols))), dtype="i1").copy()
+        )
     mods, plan = project(weights[0], opt, guards)
     a, y = mods[0], mods[-1]
     inputs = [0, 16, 25, 63, 538, 1023, None]
     results = []
-    labels = [*(f"w{n}" for n in widths), "project_w8"]
+    labels.append("project_w8")
     for i in inputs:
         x = np.zeros((1, 1, K), "f2")
         if i is None:
             x[:] = np.random.default_rng(174).normal(size=x.shape)
         else:
             x[0, 0, i] = 1
-        for m in vendor:
+        for m in direct:
             m.set_input("x", x)
             m.get_dev_output("y").set_zero()
             m.run(sync=True)
         a.set_input("x", x.reshape(1, K).astype("f"))
         y.get_dev_output("out").set_zero()
         plan.run()
-        outputs = [m.get_output("y").numpy().ravel().copy() for m in vendor] + [
+        outputs = [m.get_output("y").numpy().ravel().copy() for m in direct] + [
             y.get_output("out").numpy().ravel().copy()
         ]
+        if native:
+            np.testing.assert_array_equal(outputs[0].view("u2"), outputs[-2].view("u2"))
         scores = {}
         for key, arr, w in zip(labels, outputs, (*weights, weights[0]), strict=True):
             ref = x.ravel().astype("d") @ w.astype("d")
@@ -134,7 +152,7 @@ def measure(root, device, *, large=False):
     for count in (1, 8, 16) if large else (1, 16, 64):
         runs = [[] for _ in labels]
         execute = [[] for _ in labels]
-        launches = [[m._bound_launch(8_000_000 // count)] * count for m in vendor] + [
+        launches = [[m._bound_launch(8_000_000 // count)] * count for m in direct] + [
             [plan.launch] * count
         ]
         for r in range(18):
@@ -144,11 +162,11 @@ def measure(root, device, *, large=False):
                 def submit(batch=launches[j]):
                     a.device.submit_prepared(batch)
 
-                sample = _measure(submit, r, count, 0)
-                if sample["node"] != f"/dev/xh2a_ipu{device}":
+                timed = _measure(submit, r, count, 0)
+                if timed["node"] != f"/dev/xh2a_ipu{device}":
                     raise ValueError("Unexpected M50 device")
-                runs[j].append(sample["wall_ns"])
-                execute[j].append(sample["io_ns"]["execute"])
+                runs[j].append(timed["wall_ns"])
+                execute[j].append(timed["io_ns"]["execute"])
         timings.append(
             dict(
                 count=count,
@@ -165,24 +183,55 @@ def measure(root, device, *, large=False):
             )
         )
         for mod, key, expected in zip(
-            [*vendor, y], ["y"] * len(vendor) + ["out"], outputs, strict=True
+            [*direct, y], ["y"] * len(direct) + ["out"], outputs, strict=True
         ):
             np.testing.assert_array_equal(mod.get_output(key).numpy().ravel(), expected)
+    if native:
+        # Exercise linked relocation with distinct outputs and the indexed dispatch.
+        data = native_product(cols)
+        other = rt.load_bytes(data, opt)
+        guards.extend(guarded(other))
+        other.set_dev_input("w", direct[-1].get_dev_input("w"))
+        other.set_input("x", -x)
+        direct[-1].get_dev_output("y").set_zero()
+        other.get_dev_output("y").set_zero()
+        pair = Linked([data, data], [direct[-1], other], indexed=True)
+        pair.run()
+        np.testing.assert_array_equal(
+            direct[-1].get_output("y").numpy().ravel().view("u2"), outputs[0].view("u2")
+        )
+        direct[0].set_input("x", -x)
+        direct[0].run(sync=True)
+        np.testing.assert_array_equal(
+            other.get_output("y").numpy().view("u2"),
+            direct[0].get_output("y").numpy().view("u2"),
+        )
     check_guards(guards)
     return dict(
-        columns=cols, metadata=metadata, results=results, timings=timings, guards=True
+        trace=trace,
+        columns=cols,
+        bitwise_native=native,
+        metadata=metadata,
+        results=results,
+        timings=timings,
+        guards=True,
     )
 
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument(
+        "--native",
+        action="store_true",
+        help="Also check the independently generated single-row W8 projection",
+    )
     parser.add_argument("--large", action="store_true")
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("-o", type=Path, required=True)
     args = parser.parse_args()
     before = rt.free_bytes(args.device)
-    report = measure(args.directory, args.device, large=args.large)
+    report = measure(args.directory, args.device, large=args.large, native=args.native)
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Device memory changed")
