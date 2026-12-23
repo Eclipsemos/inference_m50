@@ -76,6 +76,16 @@ python3 -m conversion.qwen35_paired_qkv m141-08.xh2 m188cal.npy --damp 1 -o qkv-
 python3 -m conversion.qwen35_combined m141-08.xh2 m189cal.npy --damp 1 -o combined-d1.npz
 ```
 
+[M11.182 压缩主干](../reports/qwen35/m11.md#m11182-压缩主干复用查询和残差)使用上述校准数据，将三条权重生成命令的 `--damp` 均改为 `0.15`，另存为 `m178weights.npz`、`m188qkv.npz` 和 `m189out.npz`。设备选词自动识别配对布局。该版本仍未通过原精度检查。将 `VENDOR_SERVER` 和 `VENDOR_GGUF` 指向官方服务程序和对应 0.8B 模型文件后执行以下命令。
+
+```bash
+M50_RUNTIME=driver OPENBLAS_NUM_THREADS=1 taskset -c 4-7 python3 -m conversion.compare_m50 \
+  "$VENDOR_SERVER" "$VENDOR_GGUF" paired567-d005.xh2 --te-controls --ring-conv \
+  --early-vp --split-rms --device-greedy --text --tokenizer "$MODEL/tokenizer.json" \
+  --rounds 5 --tokens 32 --paired-mlp m178weights.npz --paired-qkv m188qkv.npz \
+  --combined m189out.npz -o paired-stream.json
+```
+
 [按层配对实验](../reports/qwen35/m11.md#m11152-分层压缩误差与投影选择)允许单独压缩线性注意力层的 Q/K 和 V/门控权重。层号从 0 开始，跳过全注意力层 3、7、11、15、19、23。校准数据仍需包含全部 18 个线性注意力层。省略 `--layers` 会生成全部 36 个权重块，与已有文件格式相同。显式选层的 NPZ 还保存一个 int32 的 `layers` 数组，加载时核对清单与权重键。请使用同一个检查点生成的校准数据和模型包。以下例子仅配对第 9 层。
 
 ```bash

@@ -286,13 +286,17 @@ class ProjectedConvTests(unittest.TestCase):
             self.assertEqual(stores, [(offset + 8 * i, 8) for i in range(32)])
 
     def test_query_pair_requires_matching_dataflow(self):
+        for paired in (False, True):
+            self._check_queries(paired)
+
+    def _check_queries(self, paired):
         from conversion.qwen35_conv import normalized_conv
         from conversion.qwen35_greedy import pack_queries, _vp_history
         from conversion.qwen35_controls import controls
         from conversion.qwen35_layout import product
         from dataclasses import replace
 
-        conv = normalized_conv(ring=True)
+        conv = normalized_conv(ring=True, paired=paired)
         ab = product(32, resident=True, strided=True, burst=True)
         steps = [
             Step(conv, (), ("q", "k", "v", "state")),
@@ -317,7 +321,7 @@ class ProjectedConvTests(unittest.TestCase):
         self.assertEqual(
             blobs,
             [
-                normalized_conv(ring=True, packed_qk=True),
+                normalized_conv(ring=True, paired=paired, packed_qk=True),
                 ab,
                 controls(),
                 _vp_history(True),
@@ -327,11 +331,12 @@ class ProjectedConvTests(unittest.TestCase):
 
     def test_local_values(self):
         self._check_private_stripes(gate=False)
+        self._check_private_stripes(gate=False, paired=True)
 
     def test_local_gates(self):
         self._check_private_stripes(gate=True)
 
-    def _check_private_stripes(self, *, gate):
+    def _check_private_stripes(self, *, gate, paired=False):
         import struct
         from collections import Counter
         from types import SimpleNamespace
@@ -352,7 +357,7 @@ class ProjectedConvTests(unittest.TestCase):
 
         self.assertEqual(VALUE_SCRATCH + 256, STACK_TOP - 512)
         code = [
-            normalized_conv(ring=True, packed_qk=True),
+            normalized_conv(ring=True, paired=paired, packed_qk=True),
             product(32, resident=True, strided=True, burst=True),
             controls(),
             _vp_history(True),
@@ -376,7 +381,7 @@ class ProjectedConvTests(unittest.TestCase):
         self.assertEqual(list(map(_layout, new)), list(map(_layout, code)))
 
         tables = [
-            range(9),
+            (0, 1, 3, 4, 5, 6, 7, 8) if paired else range(9),
             (9, 10, 11),
             (11, 12, 13, 14, 15),
             (5, 6, 7, 14, 15, 4, 16, 17),

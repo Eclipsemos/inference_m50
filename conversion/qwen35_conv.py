@@ -263,8 +263,8 @@ def normalized_conv(
 
     if local_v and not packed_qk:
         raise ValueError("Local V requires packed Q/K")
-    if packed_qk and (not ring or chunk != 1 or paired):
-        raise ValueError("Packed queries require unpaired single-step ring convolution")
+    if packed_qk and (not ring or chunk != 1):
+        raise ValueError("Packed queries require single-step ring convolution")
 
     products = 2 if paired else 3
     c = Kernel(

@@ -245,10 +245,10 @@ def pack_queries(steps, blobs):
     from collections import Counter
 
     uses = Counter(key for s in steps for key in s.inputs)
-    original = normalized_conv(ring=True)
+    original = {normalized_conv(ring=True, paired=p): p for p in (False, True)}
     changed = 0
     for i, step in enumerate(steps[: len(blobs) - 3]):
-        if blobs[i] != original:
+        if blobs[i] not in original:
             continue
         # The only intervening kernels are a local-row prepacked TE product
         # and scalar controls. Neither accesses the shared VP workspace.
@@ -260,7 +260,7 @@ def pack_queries(steps, blobs):
             or uses[step.outputs[2]] != 1
         ):
             continue
-        blobs[i] = normalized_conv(ring=True, packed_qk=True)
+        blobs[i] = normalized_conv(ring=True, paired=original[blobs[i]], packed_qk=True)
         blobs[i + 3] = _vp_history(True)
         changed += 1
     return changed

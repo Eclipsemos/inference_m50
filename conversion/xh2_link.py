@@ -607,10 +607,12 @@ def _local_values(blobs, modules):
 
     out = list(blobs)
     matches = []
-    conv = normalized_conv(ring=True, packed_qk=True)
+    conv = {
+        normalized_conv(ring=True, paired=p, packed_qk=True): p for p in (False, True)
+    }
     for i in range(len(blobs) - 3):
         if (
-            blobs[i] != conv
+            blobs[i] not in conv
             or blobs[i + 1] != product(32, resident=True, strided=True, burst=True)
             or blobs[i + 2] != controls()
             or blobs[i + 3] != _vp_history(True)
@@ -625,7 +627,9 @@ def _local_values(blobs, modules):
             for k in ("q", "k", "v")
         ):
             continue
-        out[i] = normalized_conv(ring=True, packed_qk=True, local_v=True)
+        out[i] = normalized_conv(
+            ring=True, paired=conv[blobs[i]], packed_qk=True, local_v=True
+        )
         out[i + 3] = _vp_history(True, local_v=True)
         matches.append(i)
     return out, matches
@@ -660,10 +664,20 @@ def _local_residuals(blobs, modules):
 
     out = list(blobs)
     matches = []
-    rows = {tile(1024, n, residual=True, sums=True): n for n in (2, 4)}
+    # Both the ordinary and paired layouts produce the same FP32 stripe.
+    rows = {}
+    for n, combine, split in (
+        (2, False, False),
+        (4, False, False),
+        (1, True, False),
+        (1, True, True),
+        (2, True, False),
+    ):
+        opts = dict(residual=True, sums=True, combine=combine, split_columns=split)
+        rows[tile(1024, n, **opts)] = tile(1024, n, **opts, keep_stripe=True)
     for i in range(len(blobs) - 1):
-        count = rows.get(blobs[i])
-        if not count or blobs[i + 1] != scale_pack():
+        replacement = rows.get(blobs[i])
+        if replacement is None or blobs[i + 1] != scale_pack():
             continue
         a, b = modules[i : i + 2]
         if any(
@@ -671,7 +685,7 @@ def _local_residuals(blobs, modules):
             for src, dst in (("out", "x"), ("sums", "sums"))
         ):
             continue
-        out[i] = tile(1024, count, residual=True, sums=True, keep_stripe=True)
+        out[i] = replacement
         out[i + 1] = scale_pack(local_stripe=True)
         matches.append(i)
     return out, matches

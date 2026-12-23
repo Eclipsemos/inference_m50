@@ -10,6 +10,16 @@ from conversion.qwen35_rms import partial, scale, upgrade
 from conversion.xh2_link import link
 
 
+# Projection count, combined weights and split attention columns.
+RESIDUAL_LAYOUTS = (
+    (2, False, False),
+    (4, False, False),
+    (1, True, False),
+    (1, True, True),
+    (2, True, False),
+)
+
+
 class SplitRmsTests(unittest.TestCase):
     def test_local_stripe_requires_identical_bindings(self):
         from types import SimpleNamespace
@@ -30,8 +40,9 @@ class SplitRmsTests(unittest.TestCase):
                 ),
             ]
 
-        for count in (2, 4):
-            orig = [tile(1024, count, residual=True, sums=True), scale_pack()]
+        for count, combine, split in RESIDUAL_LAYOUTS:
+            opts = dict(residual=True, sums=True, combine=combine, split_columns=split)
+            orig = [tile(1024, count, **opts), scale_pack()]
             for bad in (bindings(8192, 4160), bindings(64, 8192)):
                 self.assertEqual(_local_residuals(orig, bad), (orig, []))
             valid = bindings(64, 4160)
@@ -42,7 +53,7 @@ class SplitRmsTests(unittest.TestCase):
             self.assertEqual(
                 local,
                 [
-                    tile(1024, count, residual=True, sums=True, keep_stripe=True),
+                    tile(1024, count, **opts, keep_stripe=True),
                     scale_pack(local_stripe=True),
                 ],
             )
@@ -61,9 +72,18 @@ class SplitRmsTests(unittest.TestCase):
         from conversion.qwen35_wide import tile
         from conversion.qwen35_rms import scale_pack
 
-        def trace(count, local, hart):
+        def trace(layout, local, hart):
+            count, combine, split = layout
             data = [
-                tile(1024, count, residual=True, sums=True, keep_stripe=local),
+                tile(
+                    1024,
+                    count,
+                    residual=True,
+                    sums=True,
+                    combine=combine,
+                    split_columns=split,
+                    keep_stripe=local,
+                ),
                 scale_pack(local_stripe=local),
             ]
             code = link(data, indexed=True)
@@ -89,10 +109,10 @@ class SplitRmsTests(unittest.TestCase):
             ]
             return accesses, events, residual
 
-        for count in (2, 4):
+        for layout in RESIDUAL_LAYOUTS:
             for hart in range(32):
-                old, events, start = trace(count, False, hart)
-                new, other, _ = trace(count, True, hart)
+                old, events, start = trace(layout, False, hart)
+                new, other, _ = trace(layout, True, hart)
                 expected = Counter(
                     (start + hart * 128 + 8 * j, 8, False) for j in range(16)
                 )

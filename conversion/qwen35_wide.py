@@ -207,8 +207,8 @@ def tile(
     split_columns=False,
     keep_stripe=False,
 ):
-    if keep_stripe and (not sums or combine or chunk != 1 or row != 0):
-        raise ValueError("Expected a single-step uncombined residual with RMS partials")
+    if keep_stripe and (not sums or chunk != 1 or row != 0):
+        raise ValueError("Expected a single-step residual with RMS partials")
     if split_columns and (not combine or count != 1 or chunk != 1 or row != 0):
         raise ValueError("Expected one split attention projection")
     if combine and (not residual or n != 1024 or count not in (1, 2)):
