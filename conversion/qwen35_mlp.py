@@ -6,44 +6,51 @@ from inference.xh2_vector import _branch
 from .qwen35_kernels import Kernel, parallel, partition
 from .qwen35_te import N, WIDTH, GROUP, _rows, _offset, _split_scale, _stripes
 from .qwen35_wide import out4, paired_four
-from .qwen35_gate import _peak4
+from .qwen35_gate import _peak4, second_band
 from .qwen35_swiglu import _two_inputs, swiglu
 from .pointwise import activation4, exp_setup
 
 
 @lru_cache(None, typed=True)
-def mlp_pack(*, row=0, chunk=1, paired=False):
+def mlp_pack(*, row=0, chunk=1, paired=False, combine=False):
     widths = (2048, 1536) if paired else (2048, 1536) * 2
+    ports = ("te_padded", "te_padded_1", "te_padded_2", "te_padded_3")
+    if combine:
+        ports = ports[:2]
     c = Kernel(
         [_rows(f"part{i}", n, row, chunk) for i, n in enumerate(widths)],
-        [
-            _rows(k, N, row, chunk)
-            for k in ("te_padded", "te_padded_1", "te_padded_2", "te_padded_3")
-        ],
-        pointers=(*range(10, 10 + len(widths)), 14, 15, 16, 17),
+        [_rows(k, N, row, chunk) for k in ports],
+        pointers=(*range(10, 10 + len(widths)), *range(14, 14 + len(ports))),
     )
     c.i("ld", 19, 5, WORKSPACE_OFFSET)
     partition(c, 19, 4 * GROUP)
     for i in range(4):
         if i < len(widths):
             _offset(c, 10 + i, row)
-        _offset(c, 14 + i, row)
+        if i < len(ports):
+            _offset(c, 14 + i, row)
     if paired:
         # The second half of K contributes only to output rows 2 and 3.
         c.li(6, 4 * N)
         c.r("add", 12, 10, 6)
         c.r("add", 13, 11, 6)
     # Save the second pair's pointers across the first pass.
-    for dst, src in [(3, 11), (4, 13), (5, 16), (8, 17), (11, 12), (12, 14), (13, 15)]:
+    saved = (
+        [(3, 11), (4, 13), (5, 15)] if combine else [(3, 11), (4, 13), (5, 16), (8, 17)]
+    )
+    for dst, src in [*saved, (11, 12), (12, 14), (13, 15)]:
         c.add(dst, 0, src)
     # First pass covers 2048 elements, the second 1536 and 512 signed zeros.
     c.li(9, 2)
     with c.countdown(9):
         c.i("csrrs", 28, 0, 0xCF2)
         c.i("andi", 28, 28, 31)
-        c.i("srli", 29, 28, 4)
-        c.words.append(_branch(29, 0, 8) & ~(1 << 12))
-        c.add(12, 0, 13)
+        if combine:
+            second_band(c)
+        else:
+            c.i("srli", 29, 28, 4)
+            c.words.append(_branch(29, 0, 8) & ~(1 << 12))
+            c.add(12, 0, 13)
         c.i("andi", 29, 28, 15)
         c.li(6, GROUP * 2)
         c.r("mul", 29, 29, 6)
@@ -78,12 +85,13 @@ def mlp_pack(*, row=0, chunk=1, paired=False):
         c.add(19, -4 * GROUP)
         c.add(10, 0, 19)
         c.add(11, 0, 12)
-        for j in (2, 5, 7):
+        for j in (2,) if combine else (2, 5, 7):
             c.li(6, j * WIDTH * 2)
             c.r("add", 11 + j, 11, 6)
         _split_scale(c, True)
-        _stripes(c, GROUP)
-        for dst, src in ((10, 3), (11, 4), (12, 5), (13, 8)):
+        _stripes(c, GROUP, single=combine)
+        for j, (src, _) in enumerate(saved):
+            dst = 10 + j
             c.add(dst, 0, src)
     return parallel(c, "qwen35_te_pack", workspace=N * 4)
 

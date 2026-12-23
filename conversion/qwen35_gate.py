@@ -16,7 +16,7 @@ from .qwen35_wide import out4, reconstruct4, tile, paired_four
 
 
 @lru_cache(None, typed=True)
-def gate_pack(op, *, row=0, chunk=1, paired=False):
+def gate_pack(op, *, row=0, chunk=1, paired=False, combine=False):
     """Each hart owns one complete 64-channel group, including its scale."""
     if op not in ("swiglu", "sigmoid_mul"):
         raise ValueError("Unknown attention gate")
@@ -26,7 +26,10 @@ def gate_pack(op, *, row=0, chunk=1, paired=False):
     x = _rows("y0", N, row, chunk) if projected else tensor("x", (1, N))
     c = Kernel(
         [x, tensor("b", (1, N))],
-        [_rows(k, N, row, chunk) for k in ("te_padded", "te_padded_1")],
+        [
+            _rows(k, N, row, chunk)
+            for k in (("te_padded",) if combine else ("te_padded", "te_padded_1"))
+        ],
     )
     c.i("ld", 19, 5, WORKSPACE_OFFSET)
     if projected:
@@ -37,9 +40,12 @@ def gate_pack(op, *, row=0, chunk=1, paired=False):
     for ptr, size in [(10, 2 if projected else 4), (11, 4), (19, 4)]:
         partition(c, ptr, GROUP * size)
     # Harts 0..15 fill tile 0. Harts 16..31 fill tile 1.
-    c.i("srli", 29, 28, 4)
-    c.words.append(_branch(29, 0, 8) & ~(1 << 12))
-    c.add(12, 0, 13)
+    if combine:
+        second_band(c)
+    else:
+        c.i("srli", 29, 28, 4)
+        c.words.append(_branch(29, 0, 8) & ~(1 << 12))
+        c.add(12, 0, 13)
     _offset(c, 12, row)
     c.i("andi", 28, 28, 15)
     c.li(29, GROUP * 2)
@@ -67,13 +73,21 @@ def gate_pack(op, *, row=0, chunk=1, paired=False):
         out4(c, 19, (12, 13, 14, 15))
     c.add(10, -4 * GROUP, 19)
     c.add(11, 0, 12)
-    for j in (2, 5, 7):
+    for j in (2,) if combine else (2, 5, 7):
         c.li(6, j * WIDTH * 2)
         c.r("add", 11 + j, 11, 6)
     _split_scale(c, True)
     c.const(9, 1)
-    _stripes(c, GROUP)
+    _stripes(c, GROUP, single=combine)
     return parallel(c, "qwen35_te_pack", workspace=4 * N)
+
+
+def second_band(c):
+    """Harts 16..31 write the right half of rows 2/3 in the same tile."""
+    c.i("srli", 29, 28, 4)
+    c.li(6, 5 * WIDTH * 2)
+    c.r("mul", 29, 29, 6)
+    c.r("add", 12, 12, 29)
 
 
 def fuse(programs):

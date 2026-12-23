@@ -1,0 +1,125 @@
+"""Combine adjacent K slices in attention output and MLP down projections."""
+
+from argparse import ArgumentParser
+from pathlib import Path
+from collections import Counter
+from dataclasses import replace
+import numpy as np
+
+from .block import Step
+from .graph import plan
+from .qwen35_gate import gate_pack
+from .qwen35_mlp import mlp_pack
+from .qwen35_wide import tile
+from .qwen35_layout import product
+from .compile_graph import load
+from .qwen35_paired_mlp import quant, weights, pack
+
+
+def prepare(p, x):
+    if x.ndim != 3 or x.shape[1:] != (144, 1024) or not len(x):
+        raise ValueError("Expected 144 calibration slices")
+    for j in range(72):
+        layer, k = divmod(j, 3)
+        prefix = f"layers.{layer}." + ("attn" if not k else "down") + ".b0_"
+        start = 2 * max(k - 1, 0)
+        tiles = []
+        for h in (0, 1):
+            w = p.constants[prefix + str(1024 * (start + h))]
+            if w.shape != (1, 4, 2048, 4, 64):
+                raise ValueError("Expected single-core weights")
+            # Reuse the two-core permutation and keep only the first slab.
+            q = quant(
+                weights(np.concatenate([w, w]))[:1024],
+                np.ascontiguousarray(x[:, 2 * j + h]),
+            )
+            tiles.append(np.concatenate([q, q]))
+        yield prefix + str(1024 * start), pack(*tiles)[:1].copy()
+
+
+def upgrade(programs, packed):
+    if set(programs) != {0}:
+        raise ValueError("Expected one decoder")
+    p = programs[0]
+    w = p.constants.copy()
+    uses = Counter(k for s in p.steps for k in s.inputs)
+    uses.update(p.outputs)
+    packs = {
+        gate_pack(op, paired=pair): (2, gate_pack(op, paired=pair, combine=True))
+        for op, pair in (("swiglu", True), ("swiglu", False), ("sigmoid_mul", False))
+    }
+    for pair in (False, True):
+        packs[mlp_pack(paired=pair)] = (4, mlp_pack(paired=pair, combine=True))
+    code = product(1024, resident=True, strided=True, burst=True)
+    steps = []
+    seen = set()
+    i = 0
+    while i < len(p.steps):
+        s = p.steps[i]
+        i += 1
+        if s.data not in packs:
+            steps.append(s)
+            continue
+        count, new = packs[s.data]
+        prefix = s.outputs[0].removesuffix("a0")
+        acts = tuple(prefix + f"a{1024 * j}" for j in range(count))
+        keys = [prefix + f"b0_{1024 * j}" for j in range(count)]
+        dst = tuple(prefix + f"te0_{1024 * j}" for j in range(count))
+        products = [
+            Step(code, (a, key), (out,)) for a, key, out in zip(acts, keys, dst)
+        ]
+        if (
+            s.outputs != acts
+            or list(p.steps[i : i + count]) != products
+            or i + count >= len(p.steps)
+            or any(uses[k] != 1 for k in (*acts, *keys, *dst))
+            or any(k not in w for k in keys)
+        ):
+            raise ValueError(f"Expected private output projections at {prefix}")
+        last = p.steps[i + count]
+        sums = len(last.outputs) == 2
+        if last.inputs[:-1] != dst or last.data != tile(
+            1024, count, residual=True, sums=sums
+        ):
+            raise ValueError(f"Expected residual sum at {prefix}")
+        for k in keys[::2]:
+            if k not in packed:
+                raise ValueError("Missing combined weight")
+            v = packed[k]
+            if v.shape != (1, 4, 2048, 4, 64) or v.dtype != np.int8:
+                raise ValueError("Invalid combined weight")
+            w[k] = v
+            seen.add(k)
+        for k in keys[1::2]:
+            del w[k]
+        steps.append(Step(new, s.inputs, acts[::2]))
+        steps.extend(products[::2])
+        steps.append(
+            Step(
+                tile(1024, count // 2, residual=True, sums=sums, combine=True),
+                (*dst[::2], last.inputs[-1]),
+                last.outputs,
+            )
+        )
+        i += count + 1
+    if len(seen) != 72 or set(packed) != seen:
+        raise ValueError("Expected 72 combined projection tiles")
+    layout = plan(
+        steps, w, p.outputs, separate_tiles=p.plan.get("separate_tiles", False)
+    )
+    if any(layout[k] != p.plan[k] for k in ("cache", "cache_bytes", "feeds")):
+        raise ValueError("Changed decoder interface")
+    return {0: replace(p, steps=steps, constants=w, plan=layout)}
+
+
+if __name__ == "__main__":
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("model", type=Path)
+    parser.add_argument("calibration", type=Path)
+    parser.add_argument("-o", type=Path, required=True)
+    args = parser.parse_args()
+    tiles = dict(
+        prepare(load(args.model)[0], np.load(args.calibration, allow_pickle=False))
+    )
+    with args.o.open("xb") as f:
+        np.savez(f, **tiles)

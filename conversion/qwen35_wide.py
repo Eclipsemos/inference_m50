@@ -105,8 +105,10 @@ def join(sizes, *, row=0, chunk=1):
 
 
 @lru_cache(None, typed=True)
-def tile(n, count, *, residual=False, row=0, chunk=1, sums=False):
-    if sums and (not residual or n != 1024 or count not in (2, 4)):
+def tile(n, count, *, residual=False, row=0, chunk=1, sums=False, combine=False):
+    if combine and (not residual or n != 1024 or count not in (1, 2)):
+        raise ValueError("Expected combined residual projection")
+    if sums and not combine and (not residual or n != 1024 or count not in (2, 4)):
         raise ValueError("Expected a 1024-column residual projection")
     if not 0 < n <= N or n % 128 or count not in (1, 2, 3, 4, 6):
         raise ValueError("Invalid four-column tile")
@@ -133,9 +135,19 @@ def tile(n, count, *, residual=False, row=0, chunk=1, sums=False):
         for j in range(4):
             c.const(j, 0)
         for i in range(count):
-            reduce4(c, 10 + i)
-            for j in range(4):
-                c.fp("add", j, j, 11 + 4 * j)
+            if combine:
+                from .qwen35_head import reduce2
+
+                c.li(7, 4 * N)
+                c.r("add", 18, 10 + i, 7)
+                for ptr in (10 + i, 18):
+                    reduce2(c, ptr, fused=True)
+                    for j in range(4):
+                        c.fp("add", j, j, 11 + 4 * j)
+            else:
+                reduce4(c, 10 + i)
+                for j in range(4):
+                    c.fp("add", j, j, 11 + 4 * j)
         if residual:
             for j in range(4):
                 c.load(8 + j, 10 + count, j * 4)

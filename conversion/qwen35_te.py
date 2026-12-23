@@ -91,7 +91,7 @@ def _peak(c):
     c.fp("max", 1, 10, 10)
 
 
-def _stripes(c, count=WIDTH // 32):
+def _stripes(c, count=WIDTH // 32, *, single=False):
     """Split four values at a time and convert each FP16 result only once."""
     with c.loop(6, count // 4):
         for j in range(2):
@@ -129,7 +129,10 @@ def _stripes(c, count=WIDTH // 32):
             c.r("add", base, base, base + 1)
             c.r("add", base + 2, base + 2, base + 3)
             c.r("add", base, base, base + 2)
-        for ptr, base in ((11, 26), (13, 22), (16, 26), (18, 22)):
+        stores = ((11, 26), (13, 22))
+        if not single:
+            stores += ((16, 26), (18, 22))
+        for ptr, base in stores:
             c.word(base << 20 | ptr << 15 | 3 << 12 | 35, "sd")
             c.add(ptr, 8)
         c.add(10, 16)

@@ -496,6 +496,7 @@ class TextModel:
         row_head=False,
         paired_mlp=None,
         paired_qkv=None,
+        combined=None,
         unit_norm=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
@@ -653,6 +654,11 @@ class TextModel:
                 )
             with np.load(paired_qkv, allow_pickle=False) as tiles:
                 programs = pair_qkv(programs, tiles)
+        if combined is not None:
+            from .qwen35_combined import upgrade as combine
+
+            with np.load(combined, allow_pickle=False) as tiles:
+                programs = combine(programs, tiles)
         if row_head:
             from .qwen35_row import upgrade as upgrade_head
 
@@ -931,6 +937,11 @@ if __name__ == "__main__":
     run.add_argument("--linked", action="store_true")
     run.add_argument("--row-head", action="store_true")
     run.add_argument(
+        "--combined",
+        type=Path,
+        help="Experimental calibrated output and down projections, changes scores",
+    )
+    run.add_argument(
         "--paired-qkv",
         type=Path,
         help="Experimental calibrated QK and value/gate weights, changes scores",
@@ -1011,6 +1022,7 @@ if __name__ == "__main__":
             or args.row_head
             or args.paired_mlp is not None
             or args.paired_qkv is not None
+            or args.combined is not None
             or args.device_greedy
             or args.split_rms
             or args.te_controls
@@ -1032,6 +1044,7 @@ if __name__ == "__main__":
                 row_head=args.row_head,
                 paired_mlp=args.paired_mlp,
                 paired_qkv=args.paired_qkv,
+                combined=args.combined,
                 split_rms=args.split_rms,
                 te_controls=args.te_controls,
             )

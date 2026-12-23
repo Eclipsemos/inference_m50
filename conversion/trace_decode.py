@@ -137,6 +137,7 @@ def run(
     row_head=False,
     paired_mlp=None,
     paired_qkv=None,
+    combined=None,
 ):
     vp_history = vp_history or vp_update or vp_attention
     half_history = half_history or vp_history
@@ -155,6 +156,7 @@ def run(
         row_head=row_head,
         paired_mlp=paired_mlp,
         paired_qkv=paired_qkv,
+        combined=combined,
         split_rms=True,
         te_controls=True,
     )
@@ -195,6 +197,7 @@ def run(
         row_head=row_head,
         paired_mlp=paired_mlp.name if paired_mlp is not None else None,
         paired_qkv=paired_qkv.name if paired_qkv is not None else None,
+        combined=combined.name if combined is not None else None,
     )
 
 
@@ -233,6 +236,11 @@ if __name__ == "__main__":
         "--row-head", action="store_true", help="Use W8A16 for paired vocabulary shards"
     )
     p.add_argument(
+        "--combined",
+        type=Path,
+        help="Experimental calibrated output and down projections, changes scores",
+    )
+    p.add_argument(
         "--paired-qkv",
         type=Path,
         help="Experimental calibrated QK and value/gate weights, changes scores",
@@ -247,6 +255,7 @@ if __name__ == "__main__":
     if args.replay_trace and (
         args.paired_mlp is not None
         or args.paired_qkv is not None
+        or args.combined is not None
         or args.row_head
         or args.vp_history
         or args.half_history
@@ -270,6 +279,7 @@ if __name__ == "__main__":
             row_head=args.row_head,
             paired_mlp=args.paired_mlp,
             paired_qkv=args.paired_qkv,
+            combined=args.combined,
         )
     )
     after = rt.free_bytes(args.device)

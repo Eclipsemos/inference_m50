@@ -95,7 +95,24 @@ def expand(steps, chunk=CHUNK):
         elif outs[0][0] == "te_padded" and s.data == scale_pack():
             builder, args = scale_pack, ()
             options["chunk"] = 1
-        elif outs[0][0] == "te_padded" and len(outs) == 2:
+        elif outs[0][0] == "te_padded" and ins[0][0] == "part0":
+            paired = len(s.inputs) == 2
+            if paired:
+                if (
+                    len(set(s.inputs)) != 2
+                    or not products.issuperset(s.inputs)
+                    or paired_products.intersection(s.inputs)
+                ):
+                    raise ValueError("Expected two distinct paired MLP products")
+                paired_products.update(s.inputs)
+            elif not products.issuperset(s.inputs):
+                raise ValueError("Unexpected MLP inputs")
+            builder, args = mlp_pack, ()
+            options.update(chunk=1, paired=paired, combine=len(outs) == 2)
+        elif outs[0][0] == "te_padded" and (
+            len(outs) == 2 or (len(outs) == 1 and len(ins) == 2 and ins[1][0] == "b")
+        ):
+            options["combine"] = len(outs) == 1
             projected = ins[0][0] == "y0"
             if (s.inputs[0] in products) != projected or s.inputs[1] in products:
                 raise ValueError("Unexpected attention gate inputs")
@@ -103,21 +120,6 @@ def expand(steps, chunk=CHUNK):
                 options["paired"] = True
                 paired_values.remove(s.inputs[0])
             builder, args = gate_pack, ("swiglu" if projected else "sigmoid_mul",)
-            options["chunk"] = 1
-        elif s.data == mlp_pack(paired=True):
-            if (
-                len(set(s.inputs)) != 2
-                or not products.issuperset(s.inputs)
-                or paired_products.intersection(s.inputs)
-            ):
-                raise ValueError("Expected two distinct paired MLP products")
-            paired_products.update(s.inputs)
-            builder, args = mlp_pack, ()
-            options.update(chunk=1, paired=True)
-        elif outs[0][0] == "te_padded" and s.data == mlp_pack():
-            if not products.issuperset(s.inputs):
-                raise ValueError("Unexpected MLP inputs")
-            builder, args = mlp_pack, ()
             options["chunk"] = 1
         elif outs[0][0] == "te_padded" and len(outs) > 1:
             builder, args = pack_down, ()
@@ -183,6 +185,19 @@ def expand(steps, chunk=CHUNK):
                 candidate = wide.join if builder is reduce_join else wide.tile
                 if candidate is wide.tile and len(outs) == 2 and outs[1][0] == "sums":
                     options["sums"] = True
+                if (
+                    candidate is wide.tile
+                    and options.get("residual")
+                    and sizes[0] == 1024
+                    and len(sizes) in (1, 2)
+                    and s.data == wide.tile(*args, **options, combine=True)
+                ):
+                    options["combine"] = True
+                    if paired_products.intersection(s.inputs) or len(
+                        set(s.inputs[:-1])
+                    ) != len(sizes):
+                        raise ValueError("Expected private output projections")
+                    paired_products.update(s.inputs[:-1])
                 if s.data == candidate(*args, **options):
                     builder = candidate
         if builder and s.data != builder(*args, **options):
