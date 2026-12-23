@@ -527,11 +527,16 @@ class DecodeFrame:
     @classmethod
     def create(cls, module, embedding):
         """Limit the fast path to the verified, single-token Qwen3.5 text layout."""
+        # v1.5 exports one-dimensional position IDs, v1.3 uses [1, 1].
+        # All three axes must follow the same ABI.
+        time = module.inputs.get("time_position_ids")
+        if time is None or time.shape not in ((1,), (1, 1)):
+            return None
         expected = {
             "input_1": ((1, 1, 1024), np.float16, 2048),
-            "time_position_ids": ((1, 1), np.int32, 256),
-            "hight_position_ids": ((1, 1), np.int32, 256),
-            "width_position_ids": ((1, 1), np.int32, 256),
+            "time_position_ids": (time.shape, np.int32, 256),
+            "hight_position_ids": (time.shape, np.int32, 256),
+            "width_position_ids": (time.shape, np.int32, 256),
             "valid_length": ((1,), np.int32, 256),
             "current_length": ((1,), np.int32, 256),
             "linear_attn_mask": ((1, 1), np.float16, 256),

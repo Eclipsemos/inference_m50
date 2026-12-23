@@ -68,6 +68,17 @@ class DeviceTests(unittest.TestCase):
             frame.step(4, 25)
         self.assertEqual(buf.copy_from_host.call_count, 2)
 
+        for axis in ("time", "hight", "width"):
+            m.inputs[axis + "_position_ids"] = rt.Info((1,), (4,), np.int32, 256)
+            if axis != "width":
+                self.assertIsNone(rt.DecodeFrame.create(m, embedding))
+        flat = rt.DecodeFrame.create(m, embedding)
+        flat.step(4, 24)
+        np.testing.assert_array_equal(flat.host, frame.host)
+        for axis in ("time", "hight", "width"):
+            m.inputs[axis + "_position_ids"] = rt.Info((2,), (4,), np.int32, 256)
+        self.assertIsNone(rt.DecodeFrame.create(m, embedding))
+
     def test_launch_reuses_only_stable_bindings(self):
         device = SimpleNamespace(ipu=7, lock=Lock())
         m = rt.Module.__new__(rt.Module)

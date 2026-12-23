@@ -49,11 +49,14 @@ def measure(url, ids, n):
     start = perf_counter()
     tokens = []
     arrivals = []
+    text = []
     with urlopen(req, timeout=100) as response:
         for line in response:
             if not line.startswith(b"data: "):
                 continue
             event = json.loads(line[6:])
+            if event.get("content"):
+                text.append(event["content"])
             if event["tokens"]:
                 tokens.extend(event["tokens"])
                 arrivals.extend([perf_counter() - start] * len(event["tokens"]))
@@ -72,6 +75,7 @@ def measure(url, ids, n):
     return dict(
         ids=ids,
         tokens=tokens,
+        content="".join(text),
         first=arrivals[0],
         last=arrivals[-1],
         total=perf_counter() - start,
@@ -99,10 +103,19 @@ class Stream(BaseHTTPRequestHandler):
             self.wfile.write(("data: " + json.dumps(data) + "\n\n").encode())
             self.wfile.flush()
 
+        decoder = None
+        if getattr(self.server, "tokenizer", None) is not None:
+            from tokenizers.decoders import DecodeStream
+
+            decoder = DecodeStream(skip_special_tokens=False)
         sent = 0
         try:
             for t in self.server.generate(ids, n):
-                event(tokens=[t], stop=False)
+                if decoder is None:
+                    event(tokens=[t], stop=False)
+                else:
+                    content = decoder.step(self.server.tokenizer, t) or ""
+                    event(tokens=[t], content=content, stop=False)
                 sent += 1
         except TimeoutError as exc:
             # BaseHTTPRequestHandler normally swallows TimeoutError and
@@ -125,6 +138,7 @@ def project(
     device,
     independent,
     *,
+    text=False,
     linked=False,
     history=False,
     device_greedy=False,
@@ -189,6 +203,12 @@ def project(
                 raise ValueError("Unexpected cache hit")
 
     with HTTPServer(("127.0.0.1", 0), Stream) as server:
+        if text:
+            from tokenizers import Tokenizer
+
+            server.tokenizer = Tokenizer.from_str(
+                HoumoGGUF(path).read_text("tokenizer.json")
+            )
         server.generate = generate
         thread = Thread(target=server.serve_forever)
         thread.start()
@@ -259,6 +279,8 @@ def run(
     history=False,
     device_greedy=False,
     gguf_only=False,
+    extra_gguf=(),
+    text=False,
     split_rms=False,
     te_controls=False,
     paired_conv=False,
@@ -271,6 +293,8 @@ def run(
     paired_mlp=None,
 ):
     vp_history = vp_history or vp_update or vp_attention
+    if text and not gguf_only:
+        raise ValueError("Text comparison requires GGUF tokenizers")
     if paired_mlp is not None and gguf_only:
         raise ValueError("Paired MLP requires a compiled package")
     if row_head and gguf_only:
@@ -294,9 +318,11 @@ def run(
         raise ValueError("Invalid trial length")
     before = [rt.free_bytes(d) for d in (0, 1)]
     trials = []
-    backends = ("vendor", "driver") if gguf_only else ("vendor", "driver", "compiled")
-    for backend in backends:
-        path = compiled if backend == "compiled" else gguf
+    backends = [("vendor", gguf), ("driver", gguf)]
+    backends.extend(("driver_extra", path) for path in extra_gguf)
+    if not gguf_only:
+        backends.append(("compiled", compiled))
+    for backend, path in backends:
         digest = sha(path)
         with (
             vendor(root, path, 0, port)
@@ -305,6 +331,7 @@ def run(
                 path,
                 0,
                 backend == "compiled",
+                text=text,
                 linked=linked,
                 history=history,
                 device_greedy=device_greedy,
@@ -332,6 +359,7 @@ def run(
         trials.append(
             dict(
                 backend=backend,
+                model=path.name,
                 sha256=digest,
                 free_loaded=resident,
                 free_after=after,
@@ -343,7 +371,10 @@ def run(
         s["tokens"] for s in trials[1]["samples"]
     ]:
         raise ValueError("Same GGUF produced different token IDs")
+    if text and any(not s["content"] for t in trials for s in t["samples"]):
+        raise ValueError("Missing streamed text")
     return dict(
+        project_text=text,
         device=0,
         compiled_options=None
         if gguf_only
@@ -379,6 +410,18 @@ if __name__ == "__main__":
         type=Path,
         nargs="?",
         help="Omit for the same-GGUF runtime comparison only",
+    )
+    p.add_argument(
+        "--extra-gguf",
+        action="append",
+        type=Path,
+        default=[],
+        help="Also stream a different GGUF on the project driver (repeatable)",
+    )
+    p.add_argument(
+        "--text",
+        action="store_true",
+        help="Also return decoded text on project GGUF streams",
     )
     p.add_argument("--linked", action="store_true")
     p.add_argument("--te-controls", action="store_true")
@@ -433,6 +476,8 @@ if __name__ == "__main__":
         args.rounds,
         args.tokens,
         gguf_only=args.compiled is None,
+        extra_gguf=args.extra_gguf,
+        text=args.text,
         linked=args.linked,
         history=args.history,
         split_rms=args.split_rms,

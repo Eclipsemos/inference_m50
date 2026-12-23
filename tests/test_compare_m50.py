@@ -20,6 +20,7 @@ class Compare(unittest.TestCase):
         payload = json.dumps(dict(prompt=PROMPTS[0], n_predict=32)).encode()
         request.rfile = BytesIO(payload)
         request.headers = {"Content-Length": str(len(payload))}
+        request.server.tokenizer = None
         request.server.generate = generate
         with self.assertRaisesRegex(RuntimeError, "after 1/32 outputs") as exc:
             Stream.do_POST(request)
@@ -45,6 +46,50 @@ class Compare(unittest.TestCase):
             with patch("conversion.compare_m50.urlopen", return_value=stream):
                 with self.assertRaises(ValueError):
                     measure("http://127.0.0.1", [1], 2)
+
+    def test_text_comparison(self):
+        base = Path(__file__).resolve().parents[1] / "conversion/baselines/m182"
+        d = json.loads((base / "text.jsonl").read_text())
+        self.assertTrue(d["project_text"])
+        a, b, c = d["trials"]
+        self.assertEqual(a["sha256"], b["sha256"])
+        self.assertNotEqual(a["sha256"], c["sha256"])
+        for key in ("content", "tokens"):
+            self.assertEqual(
+                [s[key] for s in a["samples"]], [s[key] for s in b["samples"]]
+            )
+        for t in d["trials"]:
+            self.assertEqual(t["free_after"], d["free_before"])
+            self.assertEqual(len(t["samples"]), 10)
+            self.assertTrue(
+                all(s["content"] and len(s["tokens"]) == 32 for s in t["samples"])
+            )
+
+    def test_vendor_builds(self):
+        base = Path(__file__).resolve().parents[1] / "conversion/baselines/m182"
+        old, new = [
+            json.loads((base / f"{name}.jsonl").read_text())
+            for name in ("stream", "packed")
+        ]
+        self.assertEqual(
+            [t["backend"] for t in new["trials"]],
+            ["vendor", "driver", "driver_extra", "driver_extra"],
+        )
+        for a, b in zip(old["trials"], new["trials"], strict=True):
+            self.assertEqual(a["sha256"], b["sha256"])
+            self.assertEqual(b["free_after"], new["free_before"])
+            self.assertEqual([s["ids"] for s in b["samples"]], list(PROMPTS) * 4)
+            self.assertEqual(
+                [s["tokens"] for s in a["samples"]], [s["tokens"] for s in b["samples"]]
+            )
+        for k, name in enumerate(("m2", "kv8"), 2):
+            d = json.loads((base / f"{name}.jsonl").read_text())
+            self.assertEqual(d["model"], new["trials"][k]["model"])
+            self.assertEqual(d["upload_bytes"], 3584)
+            self.assertEqual(d["n"] * len(d["pairs"]), 192)
+            for pair in d["pairs"]:
+                for key in ("tokens", "logits"):
+                    self.assertEqual(pair["original"][key], pair["packed"][key])
 
     def test_results(self):
         path = (
