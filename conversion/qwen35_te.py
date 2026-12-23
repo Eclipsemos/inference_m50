@@ -63,10 +63,14 @@ def _float(c, ptr, f):
     c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
 
 
-def _rows(name, n, row, chunk, *, two_rows=False):
+def _rows(name, n, row, chunk, *, two_rows=False, scaled_rows=False):
+    if scaled_rows and not two_rows:
+        raise ValueError("Rescaled weights need folded rows")
     if two_rows:
-        if row or chunk != 1 or not name.startswith("te_padded"):
-            raise ValueError("Expected a single-step padded output")
+        if not name.startswith("te_padded") or (
+            not scaled_rows and (row or chunk != 1)
+        ):
+            raise ValueError("Expected a folded padded output")
         name = name.replace("te_padded", "te_folded")
     if chunk is None:
         return _matrix(name, N, (ROWS, n))
@@ -135,9 +139,17 @@ def _stripe_pointers(c, *, single=False, two_rows=False):
         c.r("add", reg, 11, 6)
 
 
-def _stripes(c, count=WIDTH // 32, *, single=False, two_rows=False):
-    """Fold the weight correction into the first two rows by scaling their right halves."""
-    if two_rows:
+def _stripes(c, count=WIDTH // 32, *, single=False, two_rows=False, scaled_rows=False):
+    """Fold the weight correction into two rows, optionally sharing both halves."""
+    if scaled_rows:
+        # B = [4w, s/16]. Split x/4 on a grid four times finer so that
+        # both halves use the same FP16 values, including masked lanes.
+        c.const(7, 1 / 4)
+        c.fp("mul", 9, 9, 7)
+        c.fp("mul", 1, 1, 7)
+        c.const(7, 4)
+        c.fp("mul", 6, 6, 7)
+    elif two_rows:
         c.const(7, 1 / 64)
     with c.loop(6, count // 4):
         for j in range(2):
@@ -162,7 +174,7 @@ def _stripes(c, count=WIDTH // 32, *, single=False, two_rows=False):
             c.fp("mul", 10 + j, 10 + j, 5)
         primary = ((11, 26), (13, 22))
         other = ((16, 26), (18, 22))
-        if two_rows:
+        if two_rows and not scaled_rows:
             for j in range(8):
                 c.fp("mul", 18 + j, 10 + j, 7)
             _store_halves(c, 10, primary)

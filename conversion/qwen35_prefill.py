@@ -43,6 +43,15 @@ def expand(steps, chunk=CHUNK):
     paired_products = set()
     paired_values = set()
     compact = set()
+    folded = {
+        scale_pack(two_rows=True, scaled_rows=True): (scale_pack, ()),
+        mlp_pack(two_rows=True, scaled_rows=True): (mlp_pack, ()),
+        normalized_gate(two_rows=True, scaled_rows=True): (normalized_gate, ()),
+        gate_pack("sigmoid_mul", two_rows=True, scaled_rows=True): (
+            gate_pack,
+            ("sigmoid_mul",),
+        ),
+    }
     for s in steps:
         ins, outs = _layout(s.data)
         dst = s.outputs[0]
@@ -80,7 +89,16 @@ def expand(steps, chunk=CHUNK):
             continue
         builder = None
         options = {}
-        if outs[0][0] == "te_padded" and ".ca" in dst:
+        if outs[0][0] == "te_folded":
+            if s.data not in folded:
+                raise ValueError("Expected a folded projection with rescaled weights")
+            builder, args = folded[s.data]
+            if builder is mlp_pack and not products.issuperset(s.inputs):
+                raise ValueError("Unexpected folded MLP inputs")
+            if builder is normalized_gate and s.inputs[0] not in products:
+                raise ValueError("Unexpected folded gate input")
+            options.update(chunk=1, two_rows=True, scaled_rows=True)
+        elif outs[0][0] == "te_padded" and ".ca" in dst:
             builder, args = (
                 compact_te.pack,
                 (ins[0][1].shape[-1], int(dst.rsplit(".ca", 1)[1])),
@@ -220,9 +238,17 @@ def expand(steps, chunk=CHUNK):
                 candidate = wide.join if builder is reduce_join else wide.tile
                 if candidate is wide.tile and len(outs) == 2 and outs[1][0] == "sums":
                     options["sums"] = True
+                    if (
+                        len(sizes) in (2, 4)
+                        and sizes[0] == 1024
+                        and options.get("residual")
+                        and s.data == wide.tile(*args, **options, two_rows=True)
+                    ):
+                        options["two_rows"] = True
                 if (
                     candidate is wide.tile
                     and options.get("residual")
+                    and not options.get("two_rows")
                     and sizes[0] == 1024
                     and len(sizes) in (1, 2)
                     and s.data == wide.tile(*args, **options, combine=True)
@@ -314,8 +340,8 @@ class Prefill:
             for slot, size in sizes.items()
             for i in range(chunk)
         }
-        # Chunked products retain the ordinary four-row packing and have
-        # dedicated padded slots. Only the single-step graph can fold rows.
+        # Ordinary folding keeps the original four-row prefill. Rescaled
+        # constants must use matching activation packing at every position.
         steps = p.steps if original_steps is None else original_steps
         for step, i, data in expand(steps[:-tail], chunk):
             if data not in kernels:

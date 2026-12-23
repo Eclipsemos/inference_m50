@@ -26,7 +26,16 @@ from .qwen35_wide import out4, reconstruct4, tile, paired_four
 
 
 @lru_cache(None, typed=True)
-def gate_pack(op, *, row=0, chunk=1, paired=False, combine=False, two_rows=False):
+def gate_pack(
+    op,
+    *,
+    row=0,
+    chunk=1,
+    paired=False,
+    combine=False,
+    two_rows=False,
+    scaled_rows=False,
+):
     """Each hart owns one complete 64-channel group, including its scale."""
     if op not in ("swiglu", "sigmoid_mul"):
         raise ValueError("Unknown attention gate")
@@ -37,7 +46,7 @@ def gate_pack(op, *, row=0, chunk=1, paired=False, combine=False, two_rows=False
     c = Kernel(
         [x, tensor("b", (1, N))],
         [
-            _rows(k, N, row, chunk, two_rows=two_rows)
+            _rows(k, N, row, chunk, two_rows=two_rows, scaled_rows=scaled_rows)
             for k in (("te_padded",) if combine else ("te_padded", "te_padded_1"))
         ],
     )
@@ -49,7 +58,9 @@ def gate_pack(op, *, row=0, chunk=1, paired=False, combine=False, two_rows=False
             c.r("add", 10, 10, 6)
     for ptr, size in [(10, 2 if projected else 4), (11, 4)]:
         partition(c, ptr, GROUP * size)
-    return _pack(c, op, row, paired, combine, two_rows=two_rows)
+    return _pack(
+        c, op, row, paired, combine, two_rows=two_rows, scaled_rows=scaled_rows
+    )
 
 
 def _read_product(c, ptr, first, rows):
@@ -115,7 +126,9 @@ def _prefetch_gate(c, *, mlp, paired):
         out4(c, 19, (12, 13, 14, 15))
 
 
-def _pack(c, op, row, paired, combine, *, prefetch=False, two_rows=False):
+def _pack(
+    c, op, row, paired, combine, *, prefetch=False, two_rows=False, scaled_rows=False
+):
     projected = op == "swiglu"
     # Harts 0..15 fill tile 0. Harts 16..31 fill tile 1.
     if combine:
@@ -157,13 +170,20 @@ def _pack(c, op, row, paired, combine, *, prefetch=False, two_rows=False):
     _stripe_pointers(c, single=combine, two_rows=two_rows)
     _split_scale(c, True)
     c.const(9, 1)
-    _stripes(c, GROUP, single=combine, two_rows=two_rows)
+    _stripes(c, GROUP, single=combine, two_rows=two_rows, scaled_rows=scaled_rows)
     return parallel(c, "qwen35_te_pack")
 
 
 @lru_cache(None, typed=True)
 def normalized_gate(
-    *, row=0, chunk=1, paired=False, combine=False, local_gate=False, two_rows=False
+    *,
+    row=0,
+    chunk=1,
+    paired=False,
+    combine=False,
+    local_gate=False,
+    two_rows=False,
+    scaled_rows=False,
 ):
     """Normalize half a DeltaNet head and consume it in the same hart."""
     from .qwen35_fused import _normalize
@@ -171,7 +191,7 @@ def normalized_gate(
     c = Kernel(
         [_rows("y0", N, row, chunk), tensor("x", (16, 128)), tensor("weight", (128,))],
         [
-            _rows(k, N, row, chunk, two_rows=two_rows)
+            _rows(k, N, row, chunk, two_rows=two_rows, scaled_rows=scaled_rows)
             for k in (("te_padded",) if combine else ("te_padded", "te_padded_1"))
         ],
     )
@@ -216,6 +236,7 @@ def normalized_gate(
         combine,
         prefetch=chunk == 1 and paired == combine,
         two_rows=two_rows,
+        scaled_rows=scaled_rows,
     )
 
 

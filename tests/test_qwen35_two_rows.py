@@ -13,7 +13,7 @@ from conversion.qwen35_gate import gate_pack, normalized_gate
 from conversion.qwen35_layout import product
 from conversion.qwen35_mlp import mlp_pack
 from conversion.qwen35_rms import scale_pack
-from conversion.qwen35_two_rows import fold
+from conversion.qwen35_two_rows import fold, rescale
 from conversion.qwen35_wide import tile
 from conversion.trace_matmul import BASE, IO, PARAM, SCHED, walk
 from conversion.xh2_link import _section
@@ -93,23 +93,70 @@ class TwoRowsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fold(replace(p, steps=steps))
 
+    def test_exact_exponent_adjustment(self):
+        from conversion.g32e8 import encode, decode
+        from conversion.qwen35_row import unpack
+        from conversion.qwen35_paired_mlp import pack
+
+        x = (
+            np.random.default_rng(31)
+            .uniform(-0.05, 0.05, (2, 2048, 16, 64))
+            .astype("f2")
+        )
+        x[:, 5] = 0
+        before = pack(*encode(x))
+        saved = before.copy()
+        for n in (1, 2):
+
+            def values(w):
+                return decode(unpack(w if n == 2 else np.concatenate([w, w])))
+
+            data = before[:n]
+            scaled = rescale(data)
+            self.assertEqual(scaled.shape, data.shape)
+            a, b = values(data)
+            c, d = values(scaled)
+            np.testing.assert_array_equal(c, a * 4)
+            np.testing.assert_array_equal(d, b / 16)
+            np.testing.assert_array_equal(before, saved)
+        x[1, 0] = 2**-15
+        with self.assertRaisesRegex(ValueError, "nonzero"):
+            rescale(pack(*encode(x)))
+        with self.assertRaisesRegex(ValueError, "exponent"):
+            rescale(np.zeros_like(before))
+
+    def test_rescale_requires_private_weights(self):
+        p = block_graph()
+        with self.assertRaisesRegex(ValueError, "private weights"):
+            fold(replace(p, outputs=(*p.outputs, "w0")), scaled_rows=True)
+
     def test_invalid_layouts(self):
         for fn in (mlp_pack, scale_pack, normalized_gate):
             with self.assertRaises(ValueError):
                 fn(two_rows=True, chunk=4)
+            with self.assertRaises(ValueError):
+                fn(scaled_rows=True)
         with self.assertRaises(ValueError):
             mlp_pack(two_rows=True, paired=True)
         with self.assertRaises(ValueError):
             tile(1024, 2, two_rows=True, sums=True, residual=True, combine=True)
 
     def test_half_row_accesses(self):
+        for scaled, chunk in ((False, 1), (True, 1), (True, 4), (True, 8), (True, 16)):
+            with self.subTest(scaled=scaled, chunk=chunk):
+                self.check_row(scaled, chunk)
+
+    def check_row(self, scaled, chunk):
+        row = chunk - 1
+        opts = dict(two_rows=True, chunk=chunk, row=row)
+        pack = dict(**opts, scaled_rows=scaled)
         for data in (
-            scale_pack(two_rows=True),
-            normalized_gate(two_rows=True),
-            gate_pack("sigmoid_mul", two_rows=True),
-            mlp_pack(two_rows=True),
-            tile(1024, 2, residual=True, sums=True, two_rows=True),
-            tile(1024, 4, residual=True, sums=True, two_rows=True),
+            scale_pack(**pack),
+            normalized_gate(**pack),
+            gate_pack("sigmoid_mul", **pack),
+            mlp_pack(**pack),
+            tile(1024, 2, residual=True, sums=True, **opts),
+            tile(1024, 4, residual=True, sums=True, **opts),
         ):
             inputs, outputs = _layout(data)
             ports = inputs + outputs
@@ -136,7 +183,8 @@ class TwoRowsTests(unittest.TestCase):
                 if name.startswith(("te_folded", "part")) or (
                     name.startswith("y") and outputs[0][0] == "out"
                 ):
-                    self.assertLessEqual(offset + n, 8192)
+                    self.assertGreaterEqual(offset, row * 16384)
+                    self.assertLessEqual(offset + n, row * 16384 + 8192)
                     seen[i] += n
                 return 0
 

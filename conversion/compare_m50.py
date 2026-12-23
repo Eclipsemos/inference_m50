@@ -175,6 +175,7 @@ def project(
     vp_attention=False,
     early_vp=False,
     two_rows=False,
+    scaled_rows=False,
     ring_conv=False,
     row_head=False,
     paired_mlp=None,
@@ -203,6 +204,7 @@ def project(
             vp_attention=vp_attention,
             early_vp=early_vp,
             two_rows=two_rows,
+            scaled_rows=scaled_rows,
             ring_conv=ring_conv,
             row_head=row_head,
             paired_mlp=paired_mlp,
@@ -338,6 +340,7 @@ def run(
     vp_attention=False,
     early_vp=False,
     two_rows=False,
+    scaled_rows=False,
     ring_conv=False,
     row_head=False,
     paired_mlp=None,
@@ -360,7 +363,7 @@ def run(
         raise ValueError("Paired QKV requires a compiled package")
     if paired_mlp is not None and gguf_only:
         raise ValueError("Paired MLP requires a compiled package")
-    if two_rows and gguf_only:
+    if (two_rows or scaled_rows) and gguf_only:
         raise ValueError("Two-row projections require a compiled package")
     if ring_conv and gguf_only:
         raise ValueError("Ring convolution requires a compiled package")
@@ -374,6 +377,7 @@ def run(
     linked = (
         linked
         or two_rows
+        or scaled_rows
         or ring_conv
         or row_head
         or paired_mlp is not None
@@ -419,6 +423,7 @@ def run(
                 vp_attention=vp_attention,
                 early_vp=early_vp,
                 two_rows=two_rows,
+                scaled_rows=scaled_rows,
                 ring_conv=ring_conv,
                 row_head=row_head,
                 paired_mlp=paired_mlp,
@@ -472,6 +477,7 @@ def run(
             vp_attention=vp_attention,
             early_vp=early_vp,
             two_rows=two_rows,
+            scaled_rows=scaled_rows,
             ring_conv=ring_conv,
             row_head=row_head,
             paired_mlp_sha256=sha(paired_mlp) if paired_mlp is not None else None,
@@ -546,6 +552,11 @@ if __name__ == "__main__":
         help="Experimental FP16 VP dots, implies half history",
     )
     p.add_argument("--history", action="store_true")
+    p.add_argument(
+        "--scaled-rows",
+        action="store_true",
+        help="Fold and rescale 0.8B projections in both prefill and decode (changes rounding)",
+    )
     p.add_argument(
         "--two-rows",
         action="store_true",
@@ -628,6 +639,7 @@ if __name__ == "__main__":
         vp_attention=args.vp_attention,
         early_vp=args.early_vp,
         two_rows=args.two_rows,
+        scaled_rows=args.scaled_rows,
         ring_conv=args.ring_conv,
         row_head=args.row_head,
         paired_mlp=args.paired_mlp,

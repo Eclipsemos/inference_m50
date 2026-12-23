@@ -643,7 +643,10 @@ def _local_gates(blobs, modules):
     out = list(blobs)
     matches = []
     history = _vp_history(True, local_v=True)
-    gates = {normalized_gate(two_rows=b): b for b in (False, True)}
+    gates = {
+        normalized_gate(**opts): normalized_gate(**opts, local_gate=True)
+        for opts in ({}, dict(two_rows=True), dict(two_rows=True, scaled_rows=True))
+    }
     for i in range(len(blobs) - 1):
         if blobs[i] != history or blobs[i + 1] not in gates:
             continue
@@ -653,7 +656,7 @@ def _local_gates(blobs, modules):
         ):
             continue
         out[i] = _vp_history(True, local_v=True, local_gate=True)
-        out[i + 1] = normalized_gate(local_gate=True, two_rows=gates[blobs[i + 1]])
+        out[i + 1] = gates[blobs[i + 1]]
         matches.append(i)
     return out, matches
 
@@ -680,8 +683,8 @@ def _local_residuals(blobs, modules):
         opts = dict(residual=True, sums=True, two_rows=True)
         rows[tile(1024, n, **opts)] = tile(1024, n, **opts, keep_stripe=True)
     scales = {
-        scale_pack(two_rows=b): scale_pack(two_rows=b, local_stripe=True)
-        for b in (False, True)
+        scale_pack(**opts): scale_pack(**opts, local_stripe=True)
+        for opts in ({}, dict(two_rows=True), dict(two_rows=True, scaled_rows=True))
     }
     for i in range(len(blobs) - 1):
         replacement = rows.get(blobs[i])

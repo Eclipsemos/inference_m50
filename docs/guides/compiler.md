@@ -59,6 +59,8 @@ M50_RUNTIME=driver OPENBLAS_NUM_THREADS=1 taskset -c 4-7 python3 -m conversion.c
   --rounds 5 --tokens 32 --two-rows -o two-rows-stream.json
 ```
 
+将上面命令的 `--two-rows` 换成 `--scaled-rows`，输出另存为 `scaled-rows-stream.json`，可复测 [M11.187](../reports/qwen35/m11.md#m11187-预填充和解码共用调整后的权重)。该选项也适用于 `conversion.qwen35 run` 和 `conversion.serve_qwen35`。加载时会额外处理 240 个投影的指数，预填充和解码共享变换后的权重，磁盘模型不变。不同设置的缓存不可混用。两个开关单独使用即可。
+
 同一包可用[固定地址对照](../../conversion/verify_decode_plans.py)检查连续两对下投影的预读。`--pair-streams` 让第一组分别执行两对，第二组用双缓冲区。两组均使用相同的设备选词和分段边界，每对检查完整输出 ID 和缓存摘要。`starts` 记录每段内成功合并的起始下标。结果是直接解码时间，未包含 HTTP。测量见 [M11.172](../reports/qwen35/m11.md#m11172-双核下投影的双缓冲)。
 
 ```bash

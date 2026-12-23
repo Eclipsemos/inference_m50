@@ -85,6 +85,7 @@ class Worker:
         early_vp=False,
         ring_conv=False,
         two_rows=False,
+        scaled_rows=False,
     ):
         self.device = device
         self.model = TextModel(
@@ -102,6 +103,7 @@ class Worker:
             vp_attention=vp_attention,
             early_vp=early_vp,
             two_rows=two_rows,
+            scaled_rows=scaled_rows,
             ring_conv=ring_conv,
         )
         self.model.bind()
@@ -280,6 +282,7 @@ def build(
     early_vp=False,
     ring_conv=False,
     two_rows=False,
+    scaled_rows=False,
 ):
     from tokenizers import Tokenizer
 
@@ -301,6 +304,7 @@ def build(
     linked = (
         linked
         or two_rows
+        or scaled_rows
         or ring_conv
         or history
         or device_greedy
@@ -326,6 +330,7 @@ def build(
             vp_attention=vp_attention,
             early_vp=early_vp,
             two_rows=two_rows,
+            scaled_rows=scaled_rows,
             ring_conv=ring_conv,
         )
         for d in devices
@@ -365,6 +370,11 @@ if __name__ == "__main__":
         help="Use fused multiply-add in DeltaNet history (changes FP32 rounding)",
     )
     parser.add_argument("--linked", action="store_true")
+    parser.add_argument(
+        "--scaled-rows",
+        action="store_true",
+        help="Fold and rescale 0.8B projections in both prefill and decode (changes rounding)",
+    )
     parser.add_argument(
         "--two-rows",
         action="store_true",
@@ -427,6 +437,7 @@ if __name__ == "__main__":
         vp_attention=args.vp_attention,
         early_vp=args.early_vp,
         two_rows=args.two_rows,
+        scaled_rows=args.scaled_rows,
         ring_conv=args.ring_conv,
     ) as service:
         print(

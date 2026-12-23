@@ -1,8 +1,11 @@
-"""Fold weight corrections into two activation rows for single-token decoding."""
+"""Fold weight corrections into two activation rows for Qwen3.5 decoding."""
 
 from collections import Counter
 from dataclasses import replace
 
+import numpy as np
+
+from .g32e8 import LANES
 from .graph import plan
 from .qwen35_gate import gate_pack, normalized_gate
 from .qwen35_layout import product
@@ -11,7 +14,32 @@ from .qwen35_rms import scale_pack
 from .qwen35_wide import tile
 
 
-def fold(p):
+def rescale(data):
+    """Rebalance the two G32E8 halves without rounding any stored mantissa."""
+    from .qwen35_row import unpack
+    from .qwen35_paired_mlp import pack
+
+    if data.shape not in ((1, 4, 2048, 4, 64), (2, 4, 2048, 4, 64)):
+        raise ValueError("Expected one or two projection slabs")
+    single = len(data) == 1
+    x = unpack(np.concatenate([data, data]) if single else data).copy()
+    tags = np.packbits((x[..., LANES] & 1).astype("u1"), axis=-1, bitorder="little")
+    e = tags[..., 0].astype("i2")
+    if not np.array_equal(e, tags[..., 1]) or e.min() < 107 or e.max() > 136:
+        raise ValueError("Invalid projection exponent")
+    e[0] += 2
+    e[1] -= 4
+    x[..., LANES] &= -2
+    if np.any(x[(e < 107) | (e > 136)]):
+        raise ValueError("Cannot rescale a nonzero projection group exactly")
+    x[..., LANES] |= ((e.clip(107, 136)[..., None] >> (np.arange(16) % 8)) & 1).astype(
+        "i1"
+    )
+    out = pack(*x)
+    return out[:1].copy() if single else out
+
+
+def fold(p, *, scaled_rows=False):
     """Change the packing and every reduction of each private product together."""
     uses = Counter(k for s in p.steps for k in s.inputs)
     uses.update(p.outputs)
@@ -19,9 +47,11 @@ def fold(p):
         product(n, resident=True, strided=True, burst=True): n
         for n in (1024, 1536, 2048)
     }
+    opts = dict(two_rows=True, scaled_rows=scaled_rows)
+    keys = []
     attention = {
-        normalized_gate(): normalized_gate(two_rows=True),
-        gate_pack("sigmoid_mul"): gate_pack("sigmoid_mul", two_rows=True),
+        normalized_gate(): normalized_gate(**opts),
+        gate_pack("sigmoid_mul"): gate_pack("sigmoid_mul", **opts),
     }
     steps = list(p.steps)
     changes = {}
@@ -42,6 +72,12 @@ def fold(p):
             or any(uses[t.outputs[0]] != 1 for t in group)
         ):
             raise ValueError("Expected private residual-split projections")
+        if scaled_rows:
+            for t in group:
+                key = t.inputs[1]
+                if uses[key] != 1:
+                    raise ValueError("Expected private weights for exponent adjustment")
+                keys.append(key)
         inputs = tuple(t.inputs[0] for t in group)
         expected = src.outputs * len(group) if shared else src.outputs
         if inputs != expected or any(uses[k] != n for k, n in Counter(inputs).items()):
@@ -67,8 +103,8 @@ def fold(p):
                 raise ValueError("Expected residual reduction with RMS partials")
             changes[j] = tile(1024, n, residual=True, sums=True, two_rows=True)
         changes[i - 9] = attention[steps[i - 9].data]
-        changes[i - 5] = scale_pack(two_rows=True)
-        changes[i] = mlp_pack(two_rows=True)
+        changes[i - 5] = scale_pack(**opts)
+        changes[i] = mlp_pack(**opts)
         layers += 1
     if layers != 24 or len(changes) != 120:
         raise ValueError("Two-row decoding requires 24 original 0.8B layers")
@@ -80,4 +116,9 @@ def fold(p):
         p.outputs,
         separate_tiles=p.plan.get("separate_tiles", False),
     )
-    return replace(p, steps=steps, plan=layout)
+    constants = p.constants
+    if scaled_rows:
+        constants = constants.copy()
+        for key in keys:
+            constants[key] = rescale(constants[key])
+    return replace(p, steps=steps, plan=layout, constants=constants)

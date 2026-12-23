@@ -208,8 +208,8 @@ def tile(
     keep_stripe=False,
     two_rows=False,
 ):
-    if two_rows and (not sums or combine or chunk != 1 or row != 0):
-        raise ValueError("Expected a single-step residual with original weights")
+    if two_rows and (not sums or combine):
+        raise ValueError("Expected separate folded residual projections")
     if keep_stripe and (not sums or chunk != 1 or row != 0):
         raise ValueError("Expected a single-step residual with RMS partials")
     if split_columns and (not combine or count != 1 or chunk != 1 or row != 0):

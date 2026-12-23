@@ -20,7 +20,9 @@ from .pointwise import activation4, exp_setup
 
 
 @lru_cache(None, typed=True)
-def mlp_pack(*, row=0, chunk=1, paired=False, combine=False, two_rows=False):
+def mlp_pack(
+    *, row=0, chunk=1, paired=False, combine=False, two_rows=False, scaled_rows=False
+):
     if two_rows and (paired or combine):
         raise ValueError("Two-row MLP requires original weights")
     widths = (2048, 1536) if paired else (2048, 1536) * 2
@@ -29,7 +31,10 @@ def mlp_pack(*, row=0, chunk=1, paired=False, combine=False, two_rows=False):
         ports = ports[:2]
     c = Kernel(
         [_rows(f"part{i}", n, row, chunk) for i, n in enumerate(widths)],
-        [_rows(k, N, row, chunk, two_rows=two_rows) for k in ports],
+        [
+            _rows(k, N, row, chunk, two_rows=two_rows, scaled_rows=scaled_rows)
+            for k in ports
+        ],
         pointers=(*range(10, 10 + len(widths)), *range(14, 14 + len(ports))),
     )
     c.li(19, PACK_SCRATCH)
@@ -85,7 +90,7 @@ def mlp_pack(*, row=0, chunk=1, paired=False, combine=False, two_rows=False):
             _prefetch_gate(c, mlp=True, paired=paired or two_rows)
         else:
             with c.loop(7, 16):
-                if paired:
+                if paired or two_rows:
                     paired_four(c, 10, 12)
                     paired_four(c, 11, 26)
                 else:
@@ -99,7 +104,7 @@ def mlp_pack(*, row=0, chunk=1, paired=False, combine=False, two_rows=False):
         c.add(11, 0, 12)
         _stripe_pointers(c, single=combine, two_rows=two_rows)
         _split_scale(c, True)
-        _stripes(c, GROUP, single=combine, two_rows=two_rows)
+        _stripes(c, GROUP, single=combine, two_rows=two_rows, scaled_rows=scaled_rows)
         for j, (src, _) in enumerate(saved):
             dst = 10 + j
             c.add(dst, 0, src)
