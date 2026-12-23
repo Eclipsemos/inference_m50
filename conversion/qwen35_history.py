@@ -699,10 +699,11 @@ def history(
         c.i("srli", 27, 27, 1)
     c.r("add", 19, 17, 27)
     if half:
-        with c.loop(7, 16):
-            _pairs(c, 18, 8, 23)
-            _compress(c, 19, 8)
-            c.add(18, 16)
+        if not vp:
+            with c.loop(7, 16):
+                _pairs(c, 18, 8, 23)
+                _compress(c, 19, 8)
+                c.add(18, 16)
         if vp_update:
             c.add(19, 0, 9)
         elif vp:

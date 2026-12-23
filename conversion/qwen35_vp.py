@@ -175,15 +175,19 @@ def dots(c, capacity, *, vp_update=False, early_vp=False):
     c.r("add", 9, 17, 27)
     _shl(c, 27, 27, 1)
     c.r("add", 6, 10, 27)
+    c.r("add", 21, 11, 27)
+    c.add(20, 256, 8)
     with c.loop(7, 16):
-        c.i("ld", 20, 9, 0)
-        c.word(20 << 20 | 8 << 15 | 3 << 12 | 35, "sd")
-        c.add(9, 8)
-        _pairs(c, 6, 8, 23)
+        # Pack K once. x23 holds the four halves that were just written
+        # to the persistent key cache. Copy them directly to the VP query.
+        _pairs(c, 21, 8, 23)
+        _pairs(c, 6, 12, 25)
+        _compress(c, 9, 8)
+        c.word(23 << 20 | 8 << 15 | 3 << 12 | 35, "sd")
+        _compress(c, 20, 12)
+        c.add(8, 8)
+        c.add(21, 16)
         c.add(6, 16)
-        c.add(8, 256)
-        _compress(c, 8, 8)
-        c.add(8, -256)
     c.words.extend(_issue(_barrier(), {}))
     # Lanes 1 and 3 compute current Q.K while lane 0 issues both VP streams.
     # Valid positions use at most capacity-1 scaled pairs. The last 8 bytes

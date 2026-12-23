@@ -85,6 +85,8 @@ def check_linked(
                 if writes.get(i, 0) <= 0:
                     raise AssertionError(f"Unexpected write at {i:#x}")
                 writes[i] -= 1
+        elif valid and row <= addr < row + 256:
+            test.fail("VP query must reuse packed K without rereading the current key")
         elif addr == pointers[5]:
             test.assertEqual(n, 4)
             return pos & 0xFFFFFFFF
@@ -431,6 +433,34 @@ class VectorHistoryTests(unittest.TestCase):
         self.assertEqual(check_weighted(raw, unpacked[..., 128:256], 129), 0)
         with self.assertRaises(AssertionError):
             check_weighted(raw, unpacked[..., 128:256], 128)
+
+    def test_reused_key(self):
+        import json
+        from pathlib import Path
+
+        base = Path(__file__).resolve().parents[1] / "conversion/baselines/m256"
+
+        def read(name):
+            return json.loads((base / f"{name}.jsonl").read_text(encoding="utf8"))
+
+        pair = read("pair")
+        self.assertTrue(pair["bitwise"] and pair["guards"])
+        self.assertEqual([v["pos"] for v in pair["times"]], list(range(256)))
+        delta = read("delta")
+        self.assertTrue(delta["early_vp"] and delta["guards"])
+        self.assertLess(delta["peaks"]["weighted"], 1e-6)
+        self.assertLess(delta["peaks"]["dots"], 1e-6)
+        g = read("greedy")
+        for row in (pair, delta, g):
+            self.assertEqual(row["free_before"], row["free_after"])
+        self.assertEqual(len(g["pairs"]), 12)
+        for p in g["pairs"]:
+            for k in ("ids", "tokens", "state"):
+                self.assertEqual(p["original"][k], p["scheduled"][k])
+        self.assertEqual(g["n"], 32)
+        for case in g["cases"]:
+            for token in case["results"]:
+                self.assertEqual(token["peak"], 0)
 
     def test_weighted_runs(self):
         import json
