@@ -134,44 +134,82 @@ def _group_scores(c):
         c.words[skip] = _branch(25, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
 
 
-def _values_block(c, n, repeat):
+def _paired_values(c, cap):
+    """Each hart owns 16 V channels and accumulates two query heads at a time."""
+    from inference.xh2_te import _barrier
+    from inference.xh2_te_codegen import _issue
     from .qwen35_history import _unpack
     from .qwen35_wide import out4
 
-    with c.loop(8, repeat):
-        c.add(23, 0, 17)
-        c.add(24, 0, 14)
-        for i in range(n):
-            c.fp("bits", i, 0)
-        c.add(9, 0, 19)
-        with c.countdown(9):
-            c.words.append(_branch(9, 7, 8))
-            c.add(24, 0, 11)
-            c.load(31, 23)
-            for j in range(2):
-                c.i("ld", 26 + j, 24, 8 * j)
-            for off in range(0, n, 4):
-                reg = 26 if off % 8 == 0 else 28
-                if off + 4 < n:
+    # One core per KV head. Each group of four harts computes its own
+    # four probability rows so that only a tile barrier is needed.
+    partition(c, 17, 4 * cap)
+    _head(c, 11, 4, 1024)
+    _head(c, 14, 4, 1024)
+    _head(c, 13, 4, 4096)
+    c.i("andi", 29, 28, 15)
+    c.li(25, 64)
+    c.r("mul", 29, 29, 25)
+    for ptr in (11, 14, 13):
+        c.r("add", ptr, ptr, 29)
+    c.i("andi", 29, 28, 3)
+    c.i("srli", 28, 28, 4)
+    c.li(25, 4)
+    c.r("mul", 28, 28, 25)
+    c.r("add", 28, 28, 29)
+    _head(c, 10, 0, 4 * cap)
+    c.const(0, 0)
+    exp_setup(c)
+    c.add(19, 1)
+    softmax_row(c, 10, 17, 19)
+    c.words.extend(_issue(_barrier(), {}))
+
+    # x17 points to the first probability row of this tile, x25 is its pitch.
+    c.i("csrrs", 28, 0, 0xCF2)
+    c.i("andi", 28, 28, 3)
+    c.li(25, 4 * cap)
+    c.r("mul", 29, 28, 25)
+    c.r("sub", 17, 17, 29)
+    c.li(7, 1)
+    c.li(18, 2048)
+    with c.loop(5, 2):
+        with c.loop(8, 2):
+            c.add(20, 0, 17)
+            c.r("add", 21, 20, 25)
+            c.add(24, 0, 14)
+            for i in range(16):
+                c.fp("bits", i, 0)
+            c.add(9, 0, 19)
+            with c.countdown(9):
+                # Read current V directly, without waiting for cache writes.
+                c.words.append(_branch(9, 7, 8))
+                c.add(24, 0, 11)
+                for j in range(4):
+                    c.i("ld", 26 + j, 24, 8 * j)
+                for j in range(2):
+                    c.load(28 + j, 20 + j)
+                    c.add(20 + j, 4)
+                for k in range(2):
+                    _unpack(c, 26 + 2 * k, 16)
                     for j in range(2):
-                        c.i(
-                            "ld",
-                            (28 if reg == 26 else 26) + j,
-                            24,
-                            4 * off + 16 + 8 * j,
-                        )
-                _unpack(c, reg, 24)
-                for i in range(4):
-                    c.fp("mul", 24 + i, 24 + i, 31)
-                for i in range(4):
-                    c.fp("add", off + i, off + i, 24 + i)
-            c.add(23, 4)
-            c.add(24, 1024)
-            c.add(24, 1024)
-        for i in range(0, n, 4):
-            out4(c, 13, range(i, i + 4))
+                        for i in range(4):
+                            c.fp("mul", 20 + i, 16 + i, 28 + j)
+                        for i in range(4):
+                            f = 8 * j + 4 * k + i
+                            c.fp("add", f, f, 20 + i)
+                c.r("add", 24, 24, 18)
+            for j in range(2):
+                c.add(6, 1024 * j, 13)
+                for k in range(2):
+                    start = 8 * j + 4 * k
+                    out4(c, 6, range(start, start + 4))
+            for ptr in (11, 14, 13):
+                c.add(ptr, 32)
+        c.add(13, 2048 - 64)
         for ptr in (11, 14):
-            c.add(ptr, 4 * n)
+            c.add(ptr, -64)
+        c.r("add", 17, 17, 25)
+        c.r("add", 17, 17, 25)
 
 
 @lru_cache(None)
@@ -246,26 +284,24 @@ def values(cap, *, grouped=False):
     guard = _guard(c, 12, cap)
     c.i("ld", 17, 5, WORKSPACE_OFFSET)
     _append(c, 11, 14)
-    partition(c, 13, 256)
-    partition(c, 17, 4 * cap)
-    _head(c, 10, 2, 4 * cap)
-    _head(c, 11, 4, 1024)
-    _head(c, 14, 4, 1024)
-    c.i("andi", 29, 28, 3)
-    c.li(25, 256)
-    c.r("mul", 29, 29, 25)
-    for ptr in (11, 14):
-        c.r("add", ptr, ptr, 29)
-    c.const(0, 0)
-    exp_setup(c)
-    c.add(19, 1)
-    softmax_row(c, 10, 17, 19)
-    c.li(7, 1)
     if grouped:
-        # Each hart owns 64 columns. Keep up to 24 accumulators live.
-        _values_block(c, 24, 2)
-        _values_block(c, 16, 1)
+        _paired_values(c, cap)
     else:
+        partition(c, 13, 256)
+        partition(c, 17, 4 * cap)
+        _head(c, 10, 2, 4 * cap)
+        _head(c, 11, 4, 1024)
+        _head(c, 14, 4, 1024)
+        c.i("andi", 29, 28, 3)
+        c.li(25, 256)
+        c.r("mul", 29, 29, 25)
+        for ptr in (11, 14):
+            c.r("add", ptr, ptr, 29)
+        c.const(0, 0)
+        exp_setup(c)
+        c.add(19, 1)
+        softmax_row(c, 10, 17, 19)
+        c.li(7, 1)
         with c.loop(8, 4):
             c.add(23, 0, 17)
             c.add(24, 0, 14)
