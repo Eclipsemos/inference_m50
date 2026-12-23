@@ -51,6 +51,8 @@ python -m inference.hmm example.hmm
 
 [M11](docs/reports/qwen35/m11.md) 支持用 `--linked` 把 0.8B 解码图合并为每步一次提交。SatHex 卡 0 的[流式测试](docs/reports/qwen35/m11.md#m1146-合并前馈激活与下投影打包)中，每次输出 32 个 token，后摩服务 **56.07 token/s**，项目运行时加载同一后摩 GGUF 为 **61.85 token/s**，192 个输出 ID 一致。M11.31 混合精度自研包启用 `--half-history --device-greedy --split-rms --te-controls`，同轮为 **21.03 token/s**，此前有过间歇性超时。权重格式、图和生成结果有差异。实测条件及加载顺序限制见报告。
 
+[M11.70 单卡实测](docs/reports/qwen35/m11.md#m1170-固定缩放系数的-qk-归一化)中，Qwen3.5-0.8B 的自编译包在固定缩放优化后达到 **24.49 token/s**。叠加实验前馈压缩后的流式速度为 **25.61 token/s**，同轮后摩服务为 **53.84 token/s**，自研运行时加载后摩 GGUF 为 **60.90 token/s**。前馈压缩的分数误差超过精度门槛，默认关闭。
+
 [M11.62 单卡实测](docs/reports/qwen35/m11.md#m1162-复用投影填充区)中，32 token 流式请求的后摩服务为 **53.94 token/s**，项目运行时加载官方 GGUF 为 **62.98 token/s**，加载自编译包为 **23.86 token/s**。两种包在相同输入下均使用 `/dev/xh2a_ipu0`，驱动执行含等待平均每步分别为 9.59 和 40.33 ms。自编译包测试启用 `--vp-update --vp-attention`。此前长请求出现过驱动超时和重复性检查失败，两个选项默认关闭。
 
 M10 缩小矩阵写回范围，按列分块，并融合前馈层的投影归并与激活。与同轮重测的 M9 独立编译包相比，Qwen3.5-0.8B 和 2B 的短文本解码分别提高 **19.4% 和 28.0%**，绑定显存分别减少 **17.6% 和 4.4%**。详见 [M10 实测与复现](docs/reports/qwen35/m10.md) 和 [同一 GGUF 的运行时对照](docs/benchmarks.md#同一份后摩-gguf)。

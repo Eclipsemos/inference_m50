@@ -495,6 +495,7 @@ class TextModel:
         packed_mlp=True,
         row_head=False,
         paired_mlp=None,
+        unit_norm=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -574,7 +575,7 @@ class TextModel:
         if self.paired:
             from .qwen35_pairs import upgrade
 
-            programs = upgrade(programs, wide_norm=wide_norm)
+            programs = upgrade(programs, wide_norm=wide_norm, unit_norm=unit_norm)
         self.wide = linked if wide is None else wide
         if self.wide:
             from .qwen35_wide import upgrade as widen

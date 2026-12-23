@@ -1,6 +1,7 @@
 """Verify the interface and memory instructions of paired Qwen kernels."""
 
 import unittest
+import numpy as np
 from conversion.graph import Program, _layout
 from conversion.block import Step
 from conversion.qwen35_fused import rms, qkv_norm
@@ -52,6 +53,32 @@ class PairedTests(unittest.TestCase):
             self.assertNotEqual(a.data, b.data)
             self.assertEqual(_layout(a.data), _layout(b.data))
         self.assertTrue(link([s.data for s in new.steps]))
+
+    def test_qkv_fixed_scale(self):
+        def run(w, **kw):
+            p = Program(
+                [Step(qkv_norm(), ("x", "scale"), ("q", "k", "v"))],
+                {"scale": w},
+                (),
+                {},
+                {},
+            )
+            return upgrade({0: p}, wide_norm=True, **kw)[0].steps[0].data
+
+        a = np.full(128, 128**-0.5, np.float32)
+        fixed = qkv_norm(wide=True, unit=True)
+        original = qkv_norm(wide=True)
+        self.assertNotEqual(fixed, original)
+        self.assertEqual(_layout(fixed), _layout(original))
+        self.assertTrue(link([fixed] * 2, indexed=True))
+        self.assertEqual(run(a), fixed)
+        self.assertEqual(run(a, unit_norm=False), original)
+        for other in [a.astype("d"), a[:127], a.reshape(1, 128), None]:
+            self.assertEqual(run(other), original)
+        a[-1] = np.nextafter(a[-1], np.float32(1))
+        self.assertEqual(run(a), original)
+        with self.assertRaises(ValueError):
+            qkv_norm(unit=True)
 
     def test_invalid_block(self):
         with self.assertRaises(ValueError):

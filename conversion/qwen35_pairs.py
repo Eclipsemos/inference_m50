@@ -1,6 +1,7 @@
 """Coalesce adjacent FP32 values into aligned 64-bit accesses on XH2."""
 
 from dataclasses import replace
+import numpy as np
 from . import qwen35_kernels as kernels
 from .qwen35_fused import rms, qkv_norm
 from .qwen35_kernels import parallel
@@ -112,7 +113,7 @@ def delta(c):
     return parallel(c, "qwen35_delta_pairs")
 
 
-def upgrade(programs, *, wide_norm=False):
+def upgrade(programs, *, wide_norm=False, unit_norm=True):
     p = programs[0]
     replacements = {
         kernels.recurrent(unroll=8, block=4): kernels.recurrent(
@@ -126,8 +127,19 @@ def upgrade(programs, *, wide_norm=False):
     for old, new in replacements.items():
         if _layout(old) != _layout(new):
             raise ValueError("Paired kernel changed its ports")
-    steps = [
-        replace(s, data=replacements[s.data]) if s.data in replacements else s
-        for s in p.steps
-    ]
+    source = qkv_norm()
+    fixed = qkv_norm(wide=True, unit=True) if wide_norm and unit_norm else None
+    steps = []
+    for s in p.steps:
+        data = replacements.get(s.data)
+        if fixed and s.data == source and len(s.inputs) == 2:
+            weight = p.constants.get(s.inputs[1])
+            if (
+                weight is not None
+                and weight.shape == (128,)
+                and weight.dtype == np.float32
+                and np.all(weight == np.float32(128**-0.5))
+            ):
+                data = fixed
+        steps.append(replace(s, data=data) if data is not None else s)
     return {0: replace(p, steps=steps)}

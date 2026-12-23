@@ -12,17 +12,21 @@ from .xh2_link import Linked
 from statistics import median
 
 
-def measure(shape, device):
+def measure(shape, device, *, unit=False):
     rng = np.random.default_rng(132)
     data = [
         rms(shape, paired=True, wide=i) if shape else qkv_norm(wide=i)
         for i in (False, True)
     ]
+    if unit:
+        data = [qkv_norm(wide=True, unit=i) for i in (False, True)]
     mods = [rt.load_bytes(d, rt.Option(device)) for d in data]
     guards = [g for m in mods for g in guarded(m)]
     seq = [Linked([d] * 16, [m] * 16) for d, m in zip(data, mods)]
     for name, t in mods[0].inputs.items():
         x = rng.normal(size=t.shape).astype("f")
+        if name == "weight" and unit:
+            x.fill(128**-0.5)
         if name != "weight":
             x.reshape(-1)[:128] = 0
             x.reshape(-1)[1::17] = -0.0
@@ -40,7 +44,7 @@ def measure(shape, device):
             np.testing.assert_array_equal(a.view("u4"), b.view("u4"))
     check_guards(guards)
     return dict(
-        shape=shape or "qkv",
+        shape="qkv_fixed" if unit else shape or "qkv",
         median_us=[median(t[2:]) for t in times],
         bitwise=True,
         guards=True,
@@ -57,6 +61,7 @@ if __name__ == "__main__":
         measure(shape, args.device)
         for shape in (None, (16, 128), (1, 1024), (1, 2048), (1, 8, 256), (1, 2, 256))
     ]
+    measurements.append(measure(None, args.device, unit=True))
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Device memory changed")
