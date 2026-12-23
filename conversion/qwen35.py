@@ -920,6 +920,11 @@ if __name__ == "__main__":
     )
     run.add_argument("--linked", action="store_true")
     run.add_argument("--row-head", action="store_true")
+    run.add_argument(
+        "--paired-mlp",
+        type=Path,
+        help="Experimental calibrated gate/up weights for this 0.8B model, changes scores",
+    )
     run.add_argument("--device-greedy", action="store_true")
     run.add_argument(
         "--history",
@@ -989,6 +994,7 @@ if __name__ == "__main__":
         args.linked |= (
             args.history
             or args.row_head
+            or args.paired_mlp is not None
             or args.device_greedy
             or args.split_rms
             or args.te_controls
@@ -1008,6 +1014,7 @@ if __name__ == "__main__":
                 vp_update=args.vp_update,
                 vp_attention=args.vp_attention,
                 row_head=args.row_head,
+                paired_mlp=args.paired_mlp,
                 split_rms=args.split_rms,
                 te_controls=args.te_controls,
             )

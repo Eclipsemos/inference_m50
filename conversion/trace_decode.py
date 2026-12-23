@@ -135,6 +135,7 @@ def run(
     vp_update=False,
     vp_attention=False,
     row_head=False,
+    paired_mlp=None,
 ):
     vp_history = vp_history or vp_update or vp_attention
     half_history = half_history or vp_history
@@ -151,6 +152,7 @@ def run(
         vp_update=vp_update,
         vp_attention=vp_attention,
         row_head=row_head,
+        paired_mlp=paired_mlp,
         split_rms=True,
         te_controls=True,
     )
@@ -189,6 +191,7 @@ def run(
         vp_update=vp_update,
         vp_attention=vp_attention,
         row_head=row_head,
+        paired_mlp=paired_mlp.name if paired_mlp is not None else None,
     )
 
 
@@ -226,12 +229,23 @@ if __name__ == "__main__":
     p.add_argument(
         "--row-head", action="store_true", help="Use W8A16 for paired vocabulary shards"
     )
+    p.add_argument(
+        "--paired-mlp",
+        type=Path,
+        help="Experimental calibrated gate/up weights, changes scores",
+    )
     args = p.parse_args()
     args.vp_history |= args.vp_update or args.vp_attention
     if args.replay_trace and (
-        args.row_head or args.vp_history or args.half_history or args.batched_history
+        args.paired_mlp is not None
+        or args.row_head
+        or args.vp_history
+        or args.half_history
+        or args.batched_history
     ):
-        p.error("History and vocabulary options only apply to independent packages")
+        p.error(
+            "History, vocabulary and MLP options only apply to independent packages"
+        )
     before = rt.free_bytes(args.device)
     row = (
         replay_gguf(args.path, args.device, json.loads(args.replay_trace.read_text()))
@@ -245,6 +259,7 @@ if __name__ == "__main__":
             vp_update=args.vp_update,
             vp_attention=args.vp_attention,
             row_head=args.row_head,
+            paired_mlp=args.paired_mlp,
         )
     )
     after = rt.free_bytes(args.device)

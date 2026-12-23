@@ -67,6 +67,26 @@ class PairedMLPTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "distinct paired"):
             list(expand([full, pair]))
 
+    def test_driver_replay(self):
+        p = Path(__file__).resolve().parents[1] / "conversion/baselines/m181"
+        a, b = [
+            json.loads((p / f"{name}.jsonl").read_text()) for name in ("trace", "gguf")
+        ]
+        self.assertEqual(a["paired_mlp"], "m178weights.npz")
+        self.assertTrue(b["teacher_forcing"])
+        self.assertEqual(a["ids"], b["ids"])
+        for d in (a, b):
+            self.assertEqual(d["free_before"], d["free_after"])
+            self.assertEqual(len(d["runs"]), 2)
+        for run, replay in zip(a["runs"], b["runs"]):
+            self.assertEqual(len(run["samples"]), 63)
+            ids = [run["first"]] + [s["token"] for s in run["samples"][:-1]]
+            self.assertEqual(ids, [s["input"] for s in replay["samples"]])
+            for s in run["samples"]:
+                self.assertEqual(s["node"], "/dev/xh2a_ipu0")
+                self.assertEqual(s["counts"]["execute"], 1)
+                self.assertEqual(s["counts"]["download_bytes"], 4)
+
     def test_board(self):
         k = record("kernels")
         self.assertTrue(k["paired"])

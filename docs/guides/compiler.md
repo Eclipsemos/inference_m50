@@ -29,6 +29,16 @@ python3 -m conversion.qwen35 run m141-08.xh2 "$MODEL/tokenizer.json" \
   --device-greedy --split-rms --te-controls --batched-history
 ```
 
+单卡可选用[校准前馈压缩](../reports/qwen35/m11.md#m1168-校准前馈门控与上投影)。仅限实验，八步 CPU 对照的最大 RMSE 为 0.06368，超过 0.03 门槛。请用同一个模型包完成校准、权重生成和推理。下例同时开启两项实验向量优化，曾有设备超时记录。
+
+```bash
+python3 -m conversion.calibrate_head m141-08.xh2 "$MODEL/tokenizer.json" --mlp -o m178cal.npy
+python3 -m conversion.qwen35_paired_mlp m141-08.xh2 m178cal.npy -o m178weights.npz
+python3 -m conversion.qwen35 run m141-08.xh2 "$MODEL/tokenizer.json" \
+  'The capital of France is' --device 0 --count 3 --device-greedy --split-rms \
+  --te-controls --vp-update --vp-attention --paired-mlp m178weights.npz
+```
+
 [批量计算历史内积](../reports/qwen35/m11.md#m1133-批量计算历史内积)可在单卡 `run` 或独立服务中用 `--batched-history` 启用。它包含 `--history`，会改变 FP32 舍入。M11.35 在此模式下自动[共享衰减系数](../reports/qwen35/m11.md#m1135-共享衰减系数与扩大历史更新列数)，无需重新编译模型。原型曾出现设备超时，默认关闭。保留原有计算顺序时，将示例中的 `--batched-history` 换成 `--history`。
 
 在同一 0.8B 包上，改用 `--half-history` 可进一步[缩小线性注意力历史缓存](../reports/qwen35/m11.md#m1142-压缩线性注意力历史缓存)。该选项包含 `--batched-history`，将历史键和更新量存为 FP16，保持 FP32 累加。它可能改变生成结果，默认关闭，适用于单卡运行和独立服务。
