@@ -293,13 +293,13 @@ def _fma_row(c):
             c.fma(8 + col, 16 + a, 25)
 
 
-def _scale_dots(c, half=False, vp=False):
+def _scale_dots(c, half=False):
     """The even hart scales the shared dot pairs once, newest first."""
-    stride = 288 if vp else 544 if half else 1056
+    stride = 544 if half else 1056
     from inference.xh2_te_codegen import _issue
     from inference.xh2_te import _barrier
 
-    c.add(20, 0, 19 if vp else 17)
+    c.add(20, 0, 17)
     c.add(9, 0, 18)
     c.add(21, 0, 15)
     c.i("csrrs", 28, 0, 0xCF2)
@@ -309,18 +309,12 @@ def _scale_dots(c, half=False, vp=False):
     c.load(26, 13)
     with c.countdown(21):
         c.add(20, -stride)
-        c.i("ld", 27, 20, 256 if vp else 512 if half else 1024)
-        if not vp:
-            c.i("ld", 26, 9, 0)
+        c.i("ld", 27, 20, 512 if half else 1024)
+        c.i("ld", 26, 9, 0)
         c.fp("bits", 23, 27)
-        if vp:
-            c.add(3, -128)
-            c.load(24, 3)
-            c.load(25, 3, 64)
-        else:
-            c.fp("bits", 24, 26)
-            c.i("srli", 26, 26, 32)
-            c.fp("bits", 25, 26)
+        c.fp("bits", 24, 26)
+        c.i("srli", 26, 26, 32)
+        c.fp("bits", 25, 26)
         c.fp("mul", 24, 24, 26)
         c.fp("mul", 25, 25, 26)
         c.fp("mul", 26, 26, 23)
@@ -337,7 +331,12 @@ def _wide_update(c, half=False, vp=False):
     from .qwen35_wide import out4
 
     c.word(112 << 25 | 30 << 15 | 8 << 7 | 83, "fp_raw")
-    _scale_dots(c, half, vp)
+    if vp:
+        from .qwen35_vp import scale_dots
+
+        scale_dots(c)
+    else:
+        _scale_dots(c, half)
     # Keep the Q.K bits in x8 across the stripes. Each 12-column pass
     # leaves f24..27 for deltas and f28..29 for the scaled coefficients.
     for n, count in [(12, 4), (8, 2)]:

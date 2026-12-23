@@ -172,6 +172,37 @@ def dots(c, capacity):
     _wide_update(c, True, vp=True)
 
 
+def scale_dots(c):
+    """Even and odd harts scale K and Q respectively, newest row first."""
+    # x19 addresses a private 128-byte delta half. Both harts read the
+    # same decay at byte 256. Raw K/Q scores are 64 bytes apart, scaled
+    # K/Q results are adjacent FP32 words. Preserve f30's saved bits in x8.
+    c.i("csrrs", 28, 0, 0xCF2)
+    c.i("andi", 28, 28, 1)
+    c.li(27, 128)
+    c.r("mul", 27, 28, 27)
+    c.r("sub", 20, 19, 27)
+    c.i("srli", 27, 27, 1)
+    c.r("add", 3, 3, 27)
+    c.i("srli", 27, 27, 4)
+    c.r("add", 9, 18, 27)
+    c.add(21, 0, 15)
+    skip = len(c.words)
+    c.words.append(0)
+    c.load(26, 13)
+    with c.countdown(21):
+        c.add(20, -288)
+        c.add(3, -128)
+        c.load(23, 20, 256)
+        c.load(24, 3)
+        c.fp("mul", 24, 24, 26)
+        c.fp("mul", 26, 26, 23)
+        c.store(24, 9)
+        c.add(9, 8)
+    _skip(c, skip, 21)
+    c.words.extend(_issue(_barrier(), {}))
+
+
 def _dispatch(c, capacity):
     # _current_dot uses x28 for a K load. Re-read the executing lane.
     c.i("csrrs", 28, 0, 0xCF2)

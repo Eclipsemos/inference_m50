@@ -49,7 +49,8 @@ def check_linked(test, cap, pos, hart, image, ports, repeat):
             reserve(scratch + 512 + 136 * cap - 8, 4)
         else:
             reserve(delta + 256, 4)
-            reserve(scratch + 512 + 128 * cap, 8 * pos)
+        for j in range(pos):
+            reserve(scratch + 512 + 128 * cap + 8 * j + 4 * half, 4)
     sizes = dict(zip(pointers, ports, strict=True))
     sizes[work] = workspace(cap)
 
@@ -262,6 +263,46 @@ class VectorHistoryTests(unittest.TestCase):
         self.assertEqual([r["cached_tokens"] for r in server["rows"]], [0, 0, 4, 2])
         for i, row in enumerate(server["rows"]):
             self.assertEqual(row["token_ids"], samples[i]["tokens"])
+
+    def test_parallel_scaling(self):
+        import json
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1] / "conversion/baselines"
+
+        def read(name, stage=163):
+            return json.loads((root / f"m{stage}/{name}.jsonl").read_text())
+
+        kernel = read("kernels")
+        self.assertEqual(kernel["peaks"], read("kernels", 161)["peaks"])
+        self.assertTrue(kernel["guards"])
+        self.assertEqual(kernel["times"][-1]["pos"], 255)
+        short = read("greedy")
+        self.assertEqual(len(short["pairs"]), 12)
+        for pair in short["pairs"]:
+            for key in ("ids", "tokens", "state"):
+                self.assertEqual(pair["original"][key], pair["scheduled"][key])
+
+        # The old graph produced different cache digests on one long run.
+        # Require stable candidate state across orders and fixed-input replays.
+        long = read("context")
+        self.assertEqual(long["n"], 192)
+        self.assertEqual(len(long["pairs"]), 4)
+        refs = [p["scheduled"] for p in long["pairs"][:2]]
+        for j, pair in enumerate(long["pairs"]):
+            ref = refs[j % 2]
+            self.assertEqual(len(ref["tokens"]), 192)
+            self.assertEqual(pair["original"]["tokens"], ref["tokens"])
+            for key in ("ids", "tokens", "state"):
+                self.assertEqual(pair["scheduled"][key], ref[key])
+        replay = read("stress")
+        self.assertEqual(replay["free_before"], replay["free_after"])
+        self.assertEqual(len(replay["results"]), 6)
+        for j, row in enumerate(replay["results"]):
+            self.assertEqual((row["round"], row["prompt"]), divmod(j, 2))
+            self.assertEqual(row["state"], refs[j % 2]["state"])
+            for key in ("tokens", "cache", "changes"):
+                self.assertEqual(row[key], [])
 
     def test_comparison_requires_reference(self):
         from conversion.compare_schedule import run
