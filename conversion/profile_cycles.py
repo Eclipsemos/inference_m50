@@ -49,6 +49,8 @@ def profile(
     *,
     early_vp=False,
     ring_conv=False,
+    scaled_rows=False,
+    scaled_linear=False,
     paired_mlp=None,
     paired_qkv=None,
     combined=None,
@@ -69,6 +71,8 @@ def profile(
         vp_attention=True,
         early_vp=early_vp,
         ring_conv=ring_conv,
+        scaled_rows=scaled_rows,
+        scaled_linear=scaled_linear,
         paired_mlp=paired_mlp,
         paired_qkv=paired_qkv,
         combined=combined,
@@ -135,6 +139,8 @@ def main():
     parser.add_argument("--combined", type=Path)
     parser.add_argument("--early-vp", action="store_true")
     parser.add_argument("--ring-conv", action="store_true")
+    parser.add_argument("--scaled-rows", action="store_true")
+    parser.add_argument("--scaled-linear", action="store_true")
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--tokens", type=int, default=24)
     parser.add_argument("-o", "--output", type=Path, required=True)
@@ -155,11 +161,15 @@ def main():
         args.tokens,
         early_vp=args.early_vp,
         ring_conv=args.ring_conv,
+        scaled_rows=args.scaled_rows,
+        scaled_linear=args.scaled_linear,
         **weights,
     )
     data.update(
         early_vp=args.early_vp,
         ring_conv=args.ring_conv,
+        scaled_rows=args.scaled_rows,
+        scaled_linear=args.scaled_linear,
         program_sha256=sha(args.program),
     )
     if weights:

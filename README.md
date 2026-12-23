@@ -61,7 +61,7 @@ SatHex 卡 0 实测 Qwen3.5-0.8B，中英文各五轮，每次流式输出 32 �
 
 `--scaled-linear` 在加载时调整 330 个投影的指数，包含 `--scaled-rows` 的 240 个投影。首 token 平均 109.74 ms，官方为 131.54 ms，后续每个 token 仍多用 12.73 ms。两条 144 token 提示的输出与默认配置一致，缓存摘要不同。`--two-rows` 在中文长输出中从第 136 个 token 开始分叉。默认配置的固定历史精度沿用 M11.172 的完整词表测试。压缩实验改变了中文首选词，未通过原精度要求。各配置的英文续写都有重复，中文长续写也可能偏题。固定历史样本参与了调参，仅供回归检查。
 
-[各阶段流式测速](docs/benchmarks.md#qwen35-08b-单卡三方实测) · [卡内周期分布](docs/reports/qwen35/m11.md#m11173-主干周期复测与权重分发合并) · [复现独立编译包](docs/guides/compiler.md)
+[各阶段流式测速](docs/benchmarks.md#qwen35-08b-单卡三方实测) · [卡内周期分布](docs/reports/qwen35/m11.md#m11190-共享缩放前后的卡内周期) · [复现独立编译包](docs/guides/compiler.md)
 
 [M11.121 的 224 token 长输出复测](docs/reports/qwen35/m11.md#m11121-长输出流式复测)中，独立版为 **26.80 token/s**，官方为 **53.51 token/s**。首 token 分别为 125 和 127 ms，整次请求分别为 8.45 和 4.30 秒。双方均排除结束符并关闭前缀复用。
 
