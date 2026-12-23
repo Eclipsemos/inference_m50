@@ -394,6 +394,66 @@ def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False):
         )
 
 
+def _stream_pairs(words, plan, constants, hart):
+    """One independent 1024-column product per core, twice in succession."""
+    from .xh2_te import _paired_groups, _sync
+
+    if hart % 4:
+        _strided(words, plan, constants)
+        return
+    core, tile = hart // 16, hart // 4 % 4
+    sync = list(_sync(core, tile))
+    # Repeat the activation conversion, without repeating launch/exit barriers.
+    entry = plan[core : plan.index((60, 0xD3)) + 1]
+    start = plan.index((60, 0x162)) - 1
+    begin = start + 4 + len(sync)
+    mid = plan.index((60, 0x163)) + 1 + len(sync)
+    second = list(_paired_groups(core, tile, 1, 8, 4))
+    end = plan.index((60, 0xE5))
+    store = plan[end - 1 : end + 1]
+    if (
+        entry[: len(sync)] != sync
+        or plan[begin][0] != 72
+        or plan[mid : mid + len(second)] != second
+        or plan[mid + len(second)][0] != 64
+        or store[0][0] != 0
+    ):
+        raise ValueError("Unexpected split-core schedule")
+    _strided(words, plan[:begin], constants)
+    # x3 already includes the core's 8-byte displacement. Its next descriptor
+    # is two entries away. Keep A and Y bound until the first store completes.
+    words.extend(
+        [
+            _emit(Instruction("ld", 4, 3, None, 16)),
+            _emit(Instruction("ld", 15, 4, None, 8)),
+            _emit(Instruction("srli", 15, 15, None, 6)),
+        ]
+    )
+    read, wait = _stream_load(core, tile, 1, 0, 8)
+    _strided(
+        words, [*read, *plan[begin:mid], *second, (60, 7), *sync, *store], constants
+    )
+    for reg, off in ((14, 0), (16, 16)):
+        words.extend(
+            [
+                _emit(Instruction("ld", reg, 4, None, off)),
+                _emit(Instruction("srli", reg, reg, None, 6)),
+            ]
+        )
+    _strided(
+        words,
+        [
+            *entry,
+            *sync,
+            wait,
+            *sync,
+            *_stream_body(core, tile, 1, 8),
+            *plan[mid + len(second) :],
+        ],
+        constants,
+    )
+
+
 def _lower(words, plan, constants, symbols, hart):
     # A hart exits at SYSTEM 0xfc0. Its shared slab routine follows that exit.
     calls = []
@@ -442,6 +502,7 @@ def assemble(
     trim_mlp=False,
     worker=(),
     relative_worker=False,
+    stream_pairs=False,
 ):
     """Include function offsets so the ELF inspector can resolve calls."""
     if (
@@ -460,6 +521,15 @@ def assemble(
         )
     ):
         raise ValueError("Expected a linked group of full-width staged products")
+    if stream_pairs and not (
+        split_cores
+        and staged
+        and strided
+        and rows == 4
+        and direct_cols == 1024
+        and projections == 1
+    ):
+        raise ValueError("Expected two staged pairs of 1024-column projections")
     if strided and not resident:
         raise ValueError("Strided operands require resident mode")
     if resident and not formatted:
@@ -501,7 +571,7 @@ def assemble(
             )
             for h in range(16, 32, 4)
         ]
-    if projections > 1:
+    if projections > 1 or stream_pairs:
         pool_plans = [*pool_plans, *_stream_constants()]
     constants = (
         _strided_pool(pool_plans)
@@ -572,6 +642,8 @@ def assemble(
             words.append(_emit(Instruction("lui", 20, imm=hi)))
             words.append(_emit(Instruction("addi", 20, 20, None, value - hi)))
             words.extend(_issue(plan[8:], {}, {value: 20}))
+        elif stream_pairs:
+            _stream_pairs(words, plan, constants, hart)
         elif projections > 1:
             _stream_projection(
                 words, plan, constants, hart, projections, trim_mlp=trim_mlp

@@ -201,6 +201,7 @@ def _split_code(
     trim_mlp=False,
     worker=(),
     relative_worker=False,
+    stream_pairs=False,
 ):
     from .qwen35_layout import product
     from .graph import _layout
@@ -239,6 +240,7 @@ def _split_code(
         trim_mlp=trim_mlp,
         worker=worker,
         relative_worker=relative_worker,
+        stream_pairs=stream_pairs,
     )[0]
     return np.frombuffer(image, "<u4")
 
@@ -255,6 +257,24 @@ def find_pairs(blobs, modules, *, staged=False):
         if candidates[data] is not None and _independent(modules[i], modules[i + 1]):
             pairs[i] = candidates[data]
     return pairs
+
+
+def _pair_streams(blobs, modules, pairs):
+    """Only combine disjoint pairs. The second pair reads B before the first stores Y."""
+    from .qwen35_layout import product
+
+    target = product(1024, resident=True, strided=True, burst=True)
+    starts = set()
+    for i in sorted(pairs):
+        if i - 2 in starts or i + 2 not in pairs:
+            continue
+        if blobs[i] == blobs[i + 2] == target and all(
+            _independent(modules[j], modules[k])
+            for j in (i, i + 1)
+            for k in (i + 2, i + 3)
+        ):
+            starts.add(i)
+    return starts
 
 
 def _stream_layouts(blobs, modules, *, quartets=None, doublets=None):
@@ -382,6 +402,7 @@ def link(
     blobs,
     *,
     pairs=None,
+    pair_streams=(),
     reuse=False,
     staged=False,
     streams=None,
@@ -399,6 +420,23 @@ def link(
     if any(streams.get(i) not in (2, 4) for i in trimmed):
         raise ValueError("Expected a complete two- or four-projection MLP stream")
     skip = set()
+    if pair_streams:
+        from .qwen35_layout import product
+
+        target = product(1024, resident=True, strided=True, burst=True)
+        for i in sorted(pair_streams):
+            if (
+                not staged
+                or type(i) is not int
+                or i < 0
+                or i + 4 > len(blobs)
+                or i in skip
+                or i not in pairs
+                or i + 2 not in pairs
+                or any(blobs[j] != target for j in range(i, i + 4))
+            ):
+                raise ValueError("Invalid sequence of split projection pairs")
+            skip.add(i + 2)
     if streams:
         from .qwen35_layout import product
 
@@ -436,6 +474,7 @@ def link(
         ):
             raise ValueError("Expected independent worker preceding a full stream")
         skip.add(i - 1)
+    widths = {**streams, **dict.fromkeys(pair_streams, 4)}
     parts = []
     cache = {}
     routines = {}
@@ -458,18 +497,18 @@ def link(
         allowed.add(row_product(16384))
         allowed.add(row_product(16384, bits=4))
         counts = Counter(
-            (data, i in pairs, streams.get(i, 1), i in trimmed)
+            (data, i in pairs, widths.get(i, 1), i in trimmed)
             for i, data in enumerate(blobs)
             if i not in skip
             and i - 1 not in pairs
-            and i + streams.get(i, 1) + (i in pairs) < len(blobs)
+            and i + widths.get(i, 2 if i in pairs else 1) < len(blobs)
         )
     for i, data in enumerate(blobs):
         if i - 1 in pairs or i in skip:
             continue
-        count = streams.get(i, 1)
+        count = widths.get(i, 1)
         dual = i in pairs
-        more = i + count + dual < len(blobs)
+        more = i + widths.get(i, 2 if dual else 1) < len(blobs)
         trim = i in trimmed
         worker = workers.get(i, ())
         start = offsets.get(worker) if more else None
@@ -485,7 +524,9 @@ def link(
         key = data, more and not shared, dual, count, trim, worker, start is not None
         if key not in cache:
             image = pairs.get(i)
-            if staged and not dual:
+            if i in pair_streams:
+                image = _split_code(data, staged=True, stream_pairs=True)
+            elif staged and not dual:
                 image = _split_code(
                     data,
                     split=False,
@@ -569,6 +610,7 @@ class Linked:
         reuse=False,
         staged=False,
         stream_projections=False,
+        stream_pairs=True,
         stream_mlp=False,
         trim_mlp=False,
         share_selection=False,
@@ -593,6 +635,11 @@ class Linked:
             self.bindings.append((mod, mod.io))
         pairs = find_pairs(blobs, modules, staged=staged) if dual else {}
         self.pairs = len(pairs)
+        self.pair_streams = (
+            _pair_streams(blobs, modules, pairs)
+            if pairs and staged and stream_projections and stream_pairs
+            else set()
+        )
         quartets = set()
         doublets = set()
         if staged and stream_projections and stream_mlp:
@@ -617,6 +664,7 @@ class Linked:
                 workers=workers,
                 share_selection=share_selection,
                 pairs=pairs,
+                pair_streams=self.pair_streams,
                 reuse=reuse,
                 staged=staged,
                 streams=self.streams,
@@ -697,6 +745,7 @@ class Segmented:
         reuse=False,
         staged=False,
         stream_projections=False,
+        stream_pairs=True,
         stream_mlp=False,
         trim_mlp=False,
         share_selection=False,
@@ -725,6 +774,7 @@ class Segmented:
                 reuse=reuse,
                 staged=staged,
                 stream_projections=stream_projections,
+                stream_pairs=stream_pairs,
                 stream_mlp=stream_mlp,
                 trim_mlp=trim_mlp,
                 share_selection=share_selection,

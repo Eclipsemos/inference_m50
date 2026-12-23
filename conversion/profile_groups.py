@@ -31,7 +31,8 @@ class ProfilePlan(Segmented):
         name = lru_cache(None)(lambda blob: _section(blob)[0]["name"])
         base = 0
         for part in self.parts:
-            for group in ranges(base, len(part.bindings), part.streams, pairs):
+            streams = {**part.streams, **dict.fromkeys(part.pair_streams, 4)}
+            for group in ranges(base, len(part.bindings), streams, pairs):
                 label = name(self.blobs[group.start])
                 if label in ("m64_te_rows_2048", "qwen35_te_pack"):
                     output = steps[group.start].outputs[0].split(".")

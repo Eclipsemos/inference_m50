@@ -18,6 +18,7 @@ def replay(words, const, count=1):
     for j in range(1, count):
         table = (2 << 20) + j * 64
         mem[regs[3] + 8 * j] = table
+        mem[table] = (123456 + 10000 * j) * 64
         mem[table + 8] = (654321 + 100000 * j) * 64
         mem[table + 16] = (111111 + 10000 * j) * 64
     pc = 0
@@ -144,6 +145,50 @@ class OperandTests(unittest.TestCase):
                 events.append(row)
         self.assertFalse(pending)
         return reads, events
+
+    def test_streamed_split_pairs(self):
+        opts = dict(
+            rows=4,
+            local_rows=True,
+            trim_rows=True,
+            prepacked=True,
+            direct_cols=1024,
+            formatted=True,
+            burst=True,
+            staged=True,
+            split_cores=True,
+        )
+        plans = [list(cg.program(h, **opts)) for h in range(32)]
+        pool = cg._strided_pool(plans + list(cg._stream_constants()))
+        for h, plan in enumerate(plans):
+            words = []
+            cg._stream_pairs(words, plan, pool, h)
+            # The linker has already picked the core. Skip the other core's
+            # descriptor and bind all three new addresses from entry two.
+            actual = replay(words, pool, 3)
+            expected = []
+            for j in (0, 2):
+                base = 123456 + 10000 * j, 654321 + 100000 * j, 111111 + 10000 * j
+                expected.extend(
+                    tuple(
+                        v.addend + base[v.index] if isinstance(v, Address) else v
+                        for v in row
+                    )
+                    for row in plan
+                )
+            self.assertEqual(
+                self._stream_packets(actual), self._stream_packets(expected)
+            )
+            self.assertEqual(actual.count((0xFC0,)), 1)
+        for invalid in ({"split_cores": False}, {"rows": 16}, {"direct_cols": 512}):
+            with self.assertRaises(ValueError):
+                cg.assemble(
+                    2048,
+                    resident=True,
+                    strided=True,
+                    stream_pairs=True,
+                    **(opts | invalid),
+                )
 
     def test_streamed_operands(self):
         opts = dict(

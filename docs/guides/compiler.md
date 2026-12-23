@@ -50,6 +50,13 @@ python3 -m conversion.qwen35 run paired567-d005.xh2 "$MODEL/tokenizer.json" \
   --device-greedy --split-rms --te-controls --early-vp --ring-conv
 ```
 
+同一包可用[固定地址对照](../../conversion/verify_decode_plans.py)检查连续两对下投影的预读。`--pair-streams` 让第一组分别执行两对，第二组用双缓冲区。两组均使用相同的设备选词和分段边界，每对检查完整输出 ID 和缓存摘要。`starts` 记录每段内成功合并的起始下标。结果是直接解码时间，未包含 HTTP。测量见 [M11.172](../reports/qwen35/m11.md#m11172-双核下投影的双缓冲)。
+
+```bash
+M50_RUNTIME=driver OPENBLAS_NUM_THREADS=1 taskset -c 4-7 python3 -m conversion.verify_decode_plans \
+  paired567-d005.xh2 --pair-streams --rounds 4 --tokens 96 -o pair-streams.json
+```
+
 三种主干权重转换器 `conversion.qwen35_paired_mlp`、`conversion.qwen35_paired_qkv` 和 `conversion.qwen35_combined` 都支持 `--damp`。它指定 GPTQ 阻尼系数，范围为 (0, 1]，默认 0.15。仅在离线生成权重时使用，运行时仍传入对应的 NPZ。请记录各文件使用的阻尼和模型来源，文件名与形状无法确认这些信息。下例复测[主干阻尼实验](../reports/qwen35/m11.md#m11156-配对主干的-gptq-阻尼)。三份校准数组已生成时可跳过采集。三组都调整到 1.0 的版本未通过原精度要求。
 
 ```bash

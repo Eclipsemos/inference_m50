@@ -131,6 +131,30 @@ class LinkTests(unittest.TestCase):
         b = mod(0, 192, 256)
         d = formatted(1024, resident=True, strided=True, burst=True)
         self.assertEqual(list(xl.find_pairs([d] * 4, [a, b, a, b])), [0, 2])
+        mods = [a, b, mod(0, 320, 384), mod(0, 448, 512)]
+        pairs = xl.find_pairs([d] * 4, mods, staged=True)
+        self.assertEqual(xl._pair_streams([d] * 4, mods, pairs), {0})
+        for other in (a, mod(128, 320, 384), mod(0, 256, 384), mod(0, 320, 64)):
+            self.assertFalse(xl._pair_streams([d] * 4, [a, b, other, mods[3]], pairs))
+        for starts in ({2}, {1}, {-1}):
+            with self.assertRaises(ValueError):
+                xl.link([d] * 4, pairs=pairs, staged=True, pair_streams=starts)
+        for n in (4, 6, 8):
+            bindings = [mod(0, 64, 128 + 64 * i) for i in range(n)]
+            pairs = xl.find_pairs([d] * n, bindings, staged=True)
+            starts = xl._pair_streams([d] * n, bindings, pairs)
+            self.assertEqual(starts, set(range(0, n - 3, 4)))
+            image = xl.link(
+                [d] * n,
+                pairs=pairs,
+                staged=True,
+                pair_streams=starts,
+                reuse=True,
+                indexed=True,
+            )
+            self.assertEqual(
+                np.count_nonzero(np.frombuffer(image, "<u4") == xl._EXIT), 32
+            )
         for m in (a, mod(128, 192, 256), mod(0, 192, 160), mod(0, 192, 32)):
             self.assertEqual(xl.find_pairs([d, d], [a, m]), {})
         self.assertIsNone(xl._split_code(formatted(1024)))

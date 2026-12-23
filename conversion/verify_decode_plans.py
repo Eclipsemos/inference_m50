@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+from functools import partial
 import json
 from pathlib import Path
 
@@ -116,7 +117,7 @@ def measure(model, candidate, rounds, count):
     )
 
 
-def benchmark(path, device, rounds, count, control):
+def benchmark(path, device, rounds, count, control, *, pair_streams=False):
     model = TextModel(
         parallel_attention(load(path)),
         device,
@@ -145,9 +146,10 @@ def benchmark(path, device, rounds, count, control):
             "Use an even number of rounds and at least two tokens within model capacity"
         )
     model.bind()
+
     model.greedy = Greedy(
         model.session,
-        linker=ProfilePlan,
+        linker=partial(ProfilePlan, stream_pairs=not pair_streams),
         dual=True,
         reuse=True,
         staged=True,
@@ -158,12 +160,15 @@ def benchmark(path, device, rounds, count, control):
         overlap=True,
     )
     p = model.greedy.linked
-    candidate = ProfilePlan(
-        p.blobs, p.modules, share_selection=not control, **p.options
-    )
+    options = dict(p.options, share_selection=not (control or pair_streams))
+    if pair_streams:
+        options["stream_pairs"] = True
+    candidate = ProfilePlan(p.blobs, p.modules, **options)
     result = measure(model, candidate, rounds, count)
     if bool(result["shared_slots"]) == control:
-        raise ValueError("Unexpected code difference or no eligible selection worker")
+        raise ValueError("Unexpected code difference or no eligible projection group")
+    if pair_streams:
+        result["starts"] = [sorted(part.pair_streams) for part in candidate.parts]
     return result
 
 
@@ -173,7 +178,13 @@ if __name__ == "__main__":
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--tokens", type=int, default=32)
-    parser.add_argument(
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument(
+        "--pair-streams",
+        action="store_true",
+        help="Compare independent pairs against buffered pairs of 1024-column projections",
+    )
+    variant.add_argument(
         "--control",
         action="store_true",
         help="Compare identical code instead of sharing selection routines",
@@ -184,7 +195,14 @@ if __name__ == "__main__":
         parser.error("Output exists")
     digest = sha(args.program)
     before = rt.free_bytes(args.device)
-    data = benchmark(args.program, args.device, args.rounds, args.tokens, args.control)
+    data = benchmark(
+        args.program,
+        args.device,
+        args.rounds,
+        args.tokens,
+        args.control,
+        pair_streams=args.pair_streams,
+    )
     after = rt.free_bytes(args.device)
     if before != after:
         raise RuntimeError("Device memory changed")
@@ -195,7 +213,8 @@ if __name__ == "__main__":
                     device=args.device,
                     chunk=4,
                     device_greedy=True,
-                    share_selection=not args.control,
+                    share_selection=not (args.control or args.pair_streams),
+                    compare_pair_streams=args.pair_streams,
                     program_sha256=digest,
                     free_before=before,
                     free_after=after,

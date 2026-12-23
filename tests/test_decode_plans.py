@@ -84,6 +84,41 @@ class SharedCodeTests(unittest.TestCase):
             ):
                 SharedCode(self.a, other)
 
+    def test_pair_comparison_only_changes_pair_streams(self):
+        from conversion import verify_decode_plans as vp
+
+        def plan(blobs, modules, **options):
+            return SimpleNamespace(
+                blobs=blobs,
+                modules=modules,
+                options=options,
+                parts=[
+                    SimpleNamespace(
+                        pair_streams={4, 0} if options["stream_pairs"] else set()
+                    )
+                ],
+            )
+
+        def bind(session, *, linker, **options):
+            return SimpleNamespace(linked=linker([], [], **options))
+
+        with (
+            patch.object(vp, "load"),
+            patch.object(vp, "parallel_attention"),
+            patch.object(vp, "TextModel", return_value=Mock(capacity=256)),
+            patch.object(vp, "ProfilePlan", side_effect=plan),
+            patch.object(vp, "Greedy", side_effect=bind),
+            patch.object(vp, "measure", return_value=dict(shared_slots=1)) as test,
+        ):
+            result = vp.benchmark(None, 0, 2, 8, False, pair_streams=True)
+        self.assertEqual(result["starts"], [[0, 4]])
+        model, candidate, _, _ = test.call_args.args
+        self.assertFalse(model.greedy.linked.options["stream_pairs"])
+        self.assertEqual(
+            candidate.options,
+            dict(model.greedy.linked.options, stream_pairs=True, share_selection=False),
+        )
+
     def test_alternate_and_check_results(self):
         model = SimpleNamespace(greedy=SimpleNamespace(linked=self.a))
         result = dict(seconds=[1, 0.5], tokens=[1, 2], state={"a": 1})
