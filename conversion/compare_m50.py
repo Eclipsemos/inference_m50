@@ -15,11 +15,31 @@ from urllib.request import Request, urlopen
 
 import numpy as np
 from inference.engine import QwenEngine
+from inference.sampling import greedy
+from .qwen35_greedy import EOS
 from inference.houmo_gguf import HoumoGGUF
 from inference import xh2_runtime as rt
 from .qwen35 import load, parallel_attention, TextModel, TABLE
 
 PROMPTS = ([760, 6511, 314, 9338, 369], [96328, 102357, 96878])
+
+# Fit both fixed prompts and every decode input in the 256-position package.
+MAX_OUTPUT = 256 - max(map(len, PROMPTS)) + 1
+
+
+def divergence(trials):
+    """Preserve the first differing generated ID for each GGUF request."""
+    result = []
+    for i, (a, b) in enumerate(
+        zip(trials[0]["samples"], trials[1]["samples"], strict=True)
+    ):
+        if a["ids"] != b["ids"] or len(a["tokens"]) != len(b["tokens"]):
+            raise ValueError("Different prompts or output lengths")
+        for j, (x, y) in enumerate(zip(a["tokens"], b["tokens"])):
+            if x != y:
+                result.append(dict(request=i, offset=j, vendor=x, driver=y))
+                break
+    return result
 
 
 def sha(path):
@@ -93,7 +113,7 @@ class Stream(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(size))
         ids = body["prompt"]
         n = body["n_predict"]
-        if ids not in PROMPTS or type(n) is not int or not 2 <= n <= 64:
+        if ids not in PROMPTS or type(n) is not int or not 2 <= n <= MAX_OUTPUT:
             return self.send_error(400)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -141,6 +161,7 @@ def project(
     text=False,
     tokenizer_path=None,
     gguf_greedy=False,
+    suppress_eos=False,
     linked=False,
     history=False,
     device_greedy=False,
@@ -158,6 +179,7 @@ def project(
     paired_qkv=None,
     combined=None,
 ):
+    exclude = EOS if suppress_eos else ()
     if independent:
         programs = parallel_attention(load(path))
         if programs[0].constants[TABLE].shape[1] != 1024:
@@ -166,6 +188,7 @@ def project(
             programs,
             device,
             chunk_size=4,
+            suppress_eos=suppress_eos,
             linked=linked,
             history=history,
             split_rms=split_rms,
@@ -198,7 +221,7 @@ def project(
                 scores = model.forward(token)
                 if not np.isfinite(scores).all():
                     raise ValueError("Invalid scores")
-                token = int(scores.argmax())
+                token = greedy(scores, exclude=exclude)
                 yield token
     else:
         engine = QwenEngine(HoumoGGUF(path), device, mtp=False)
@@ -210,7 +233,9 @@ def project(
             raise ValueError("Set M50_RUNTIME=driver")
 
         def generate(ids, n):
-            yield from engine.generate(ids, set(), n, cache=False)
+            yield from engine.generate(
+                ids, set(), n, cache=False, greedy_exclude=exclude
+            )
             if engine.stats.cached:
                 raise ValueError("Unexpected cache hit")
 
@@ -298,6 +323,7 @@ def run(
     text=False,
     tokenizer_path=None,
     gguf_greedy=False,
+    suppress_eos=False,
     split_rms=False,
     te_controls=False,
     paired_conv=False,
@@ -311,7 +337,10 @@ def run(
     paired_mlp=None,
     paired_qkv=None,
     combined=None,
+    diagnostics=None,
 ):
+    if suppress_eos and gguf_greedy:
+        raise ValueError("GGUF device greedy does not support EOS suppression")
     vp_update |= early_vp
     vp_attention |= early_vp
     vp_history = vp_history or vp_update or vp_attention
@@ -344,7 +373,7 @@ def run(
         or te_controls
         or paired_conv
     )
-    if rounds < 1 or not 2 <= n <= 64:
+    if rounds < 1 or type(n) is not int or not 2 <= n <= MAX_OUTPUT:
         raise ValueError("Invalid trial length")
     before = [rt.free_bytes(d) for d in (0, 1)]
     trials = []
@@ -364,6 +393,7 @@ def run(
                 text=text,
                 tokenizer_path=tokenizer_path,
                 gguf_greedy=gguf_greedy,
+                suppress_eos=suppress_eos,
                 linked=linked,
                 history=history,
                 device_greedy=device_greedy,
@@ -402,14 +432,13 @@ def run(
             )
         )
         print(backend, "finished", flush=True)
-    if [s["tokens"] for s in trials[0]["samples"]] != [
-        s["tokens"] for s in trials[1]["samples"]
-    ]:
-        raise ValueError("Same GGUF produced different token IDs")
+    mismatches = divergence(trials)
     if text and any(not s["content"] for t in trials for s in t["samples"]):
         raise ValueError("Missing streamed text")
-    return dict(
+    report = dict(
+        gguf_divergence=mismatches,
         project_text=text,
+        project_excluded_ids=EOS if suppress_eos else (),
         gguf_greedy=gguf_greedy,
         device=0,
         compiled_options=None
@@ -442,6 +471,13 @@ def run(
         server_sha256=sha(root / "bin/llama-server"),
     )
 
+    if mismatches:
+        if diagnostics is not None:
+            with diagnostics.open("x", encoding="utf8") as f:
+                print(json.dumps(report), file=f)
+        raise ValueError(f"Same GGUF produced different token IDs: {mismatches}")
+    return report
+
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
@@ -472,6 +508,11 @@ if __name__ == "__main__":
         "--tokenizer",
         type=Path,
         help="tokenizer.json matching the independent .xh2 model",
+    )
+    p.add_argument(
+        "--suppress-eos",
+        action="store_true",
+        help="Exclude Qwen3.5 end tokens on project paths to match ignore_eos",
     )
     p.add_argument("--linked", action="store_true")
     p.add_argument("--te-controls", action="store_true")
@@ -547,6 +588,7 @@ if __name__ == "__main__":
         text=args.text,
         tokenizer_path=args.tokenizer,
         gguf_greedy=args.gguf_greedy,
+        suppress_eos=args.suppress_eos,
         linked=args.linked,
         history=args.history,
         split_rms=args.split_rms,
@@ -563,6 +605,7 @@ if __name__ == "__main__":
         paired_qkv=args.paired_qkv,
         combined=args.combined,
         device_greedy=args.device_greedy,
+        diagnostics=args.o.with_suffix(".mismatch.json"),
     )
     with args.o.open("x") as f:
         print(json.dumps(row), file=f)

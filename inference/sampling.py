@@ -37,7 +37,14 @@ class Sampling:
             )
 
 
-def greedy(logits):
+def greedy(logits, *, exclude=()):
+    if exclude:
+        winner = greedy(logits)
+        if winner not in exclude:
+            return winner
+        scores = logits.reshape(-1).copy()
+        scores[list(exclude)] = -np.inf
+        return greedy(scores)
     if logits.dtype == np.float16:
         # Positive halves are ordered as signed integers, above all negatives.
         # Check both NaN signs and fall back on zeros (including -0 ties).

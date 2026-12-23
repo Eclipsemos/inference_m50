@@ -292,7 +292,15 @@ class QwenEngine:
         return next_tokens, anchor
 
     def generate(
-        self, ids, stop_ids, limit, *, settings=Sampling(), cache=False, visual=None
+        self,
+        ids,
+        stop_ids,
+        limit,
+        *,
+        settings=Sampling(),
+        cache=False,
+        visual=None,
+        greedy_exclude=(),
     ):
         if not ids or limit < 1 or len(ids) + limit + self.block - 1 > self.context:
             raise ValueError(
@@ -301,8 +309,18 @@ class QwenEngine:
         self.stats = Stats()
         sampler = Sampler(settings)
         select = self.device_greedy and visual is None and sampler.plain_greedy
+        choose = sampler.sample
+        if greedy_exclude:
+            from .sampling import greedy
+
+            if self.block != 1 or select or not sampler.plain_greedy:
+                raise ValueError("Exclusions require single-token CPU greedy selection")
+
+            def choose(scores):
+                return greedy(scores, exclude=greedy_exclude)
+
         logits, anchor = self._prompt(ids, cache, visual)
-        pending = [sampler.sample(logits)]
+        pending = [choose(logits)]
         start = len(ids)
         remaining = limit
         while remaining:
@@ -327,5 +345,5 @@ class QwenEngine:
                 else:
                     self._run(self.decode, [token], start, visual)
                     scores = self.decode.get_output("logits").numpy()[0]
-                pending = [sampler.sample(scores)]
+                pending = [choose(scores)]
                 start += 1

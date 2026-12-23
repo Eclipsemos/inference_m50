@@ -489,6 +489,7 @@ class TextModel:
         stream_projections=True,
         stream_mlp=True,
         overlap=True,
+        suppress_eos=False,
         trim_mlp=True,
         packed_inputs=True,
         packed_norm=True,
@@ -738,6 +739,7 @@ class TextModel:
         self.packed_inputs = linked and packed_inputs
         self.decode_inputs = None
         self.greedy = None
+        self.suppress_eos = suppress_eos
         self.linked = linked
         self.link_prefill = linked if link_prefill is None else link_prefill
         if self.link_prefill and not linked:
@@ -874,6 +876,7 @@ class TextModel:
                 self.session,
                 linker=Segmented if self.batched_history else Linked,
                 overlap=self.overlap,
+                suppress_eos=self.suppress_eos,
                 tiled_capacity=self.tiled_scores,
                 dual=self.dual,
                 reuse=self.reuse_code,

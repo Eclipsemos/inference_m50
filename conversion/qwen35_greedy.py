@@ -15,13 +15,16 @@ from .qwen35_kernels import partition, parallel, Kernel, tensor
 from inference.xh2_vector import _branch
 
 
+EOS = (248044, 248046)
+
+
 def _branch_if(c, a, b, off, kind="bge"):
     kind = {"bne": 1, "blt": 4, "bge": 5}[kind]
     c.words.append((_branch(a, b, off) & ~(7 << 12)) | (kind << 12))
 
 
 @lru_cache(None, typed=True)
-def top(sizes, start, *, paired=False, row=False):
+def top(sizes, start, *, paired=False, row=False, suppress_eos=False):
     """Keep one ordered FP32 key and absolute token ID per hart."""
     if (
         type(start) is not int
@@ -35,12 +38,14 @@ def top(sizes, start, *, paired=False, row=False):
         raise ValueError("Expected a full paired shard")
     if row and (paired or sizes != SIZES):
         raise ValueError("Expected one complete single-row shard")
+    if suppress_eos and (paired or row or start % 4):
+        raise ValueError("EOS selection requires aligned wide scores")
     if row:
         return _row_top(start)
-    return parallel(_top_kernel(sizes, start, paired), "qwen35_top")
+    return parallel(_top_kernel(sizes, start, paired, suppress_eos), "qwen35_top")
 
 
-def _top_kernel(sizes, start, paired):
+def _top_kernel(sizes, start, paired, suppress_eos=False):
     ports = sizes[::2] if paired else sizes
     c = Kernel(
         [_rows(f"y{i}", n, 0, 1) for i, n in enumerate(ports)],
@@ -79,6 +84,14 @@ def _top_kernel(sizes, start, paired):
                 c.r("sub", r, 30, r)
                 _branch_if(c, r, 8, 8)
                 c.add(r, 0, 9)
+                if suppress_eos:
+                    # x19 is the absolute ID of lane zero. Preserve invalid
+                    # scores even on excluded lanes for the final check.
+                    for token in EOS:
+                        if start <= token < start + n and token % 4 == j:
+                            c.li(7, token - j)
+                            _branch_if(c, 19, 7, 8, "bne")
+                            _branch_if(c, r, 9, 16, "bne")
                 _branch_if(c, 21, r, 12)
                 c.add(21, 0, r)
                 c.add(27, j, 19)
@@ -207,6 +220,7 @@ class Greedy:
         stream_mlp=False,
         trim_mlp=False,
         overlap=False,
+        suppress_eos=False,
     ):
         steps = session.variants[0].steps
         parts = shards(steps)
@@ -218,7 +232,12 @@ class Greedy:
         start = 0
         for j, (i, s, sizes) in enumerate(parts):
             blobs[i] = top(
-                sizes, start, paired=s.data == paired_join(), row=s.data == expand()
+                sizes,
+                start,
+                paired=s.data == paired_join(),
+                row=s.data == expand(),
+                suppress_eos=suppress_eos
+                and any(start <= token < start + sum(sizes) for token in EOS),
             )
             mod = rt.load_bytes(blobs[i], session.option)
             for arg in mod.inputs:
