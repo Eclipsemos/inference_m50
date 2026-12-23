@@ -31,7 +31,7 @@ def _reconstruct(c, ptr, lanes, *, stride=False):
 
 
 def _unpack4(c, lanes):
-    """Move four packed words in x23..26 into four lanes of FP16 registers."""
+    """Move packed words starting at x23 into four lanes of FP16 registers."""
     for j, regs in enumerate(lanes):
         for i, f in enumerate(reversed(regs)):
             c.word(122 << 25 | (23 + i) << 15 | f << 7 | 83, "fp_raw")
@@ -59,17 +59,18 @@ def paired_four(c, ptr, dst):
     c.r("add", 20, ptr, 22)
     c.i("ld", 23, ptr, 0)
     c.i("ld", 24, 20, 0)
-    for j in range(4):
-        for i, f in enumerate((dst + j, 1 + j)):
-            c.word(122 << 25 | (23 + i) << 15 | f << 7 | 83, "fp_raw")
-            if j < 3:
-                c.i("srli", 23 + i, 23 + i, 16)
+    _unpack4(c, tuple((1 + j, dst + j) for j in range(4)))
+    _combine_pair(c, dst)
+    c.add(ptr, 8)
+
+
+def _combine_pair(c, dst):
+    """Widen the main row and scaled residual with the same rounding as paired_four."""
     for j in range(4):
         for f in (dst + j, 1 + j):
             c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
     for j in range(4):
         c.fma(dst + j, 1 + j, 6)
-    c.add(ptr, 8)
 
 
 def reduce4(c, ptr):

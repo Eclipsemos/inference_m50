@@ -161,34 +161,42 @@ def _taps(c, ring):
         c.fp("add", 12 + i, 12 + i, 0)
 
 
-def _read_group(c):
-    """Read three history slots and the four projection rows for four channels."""
+def _read_group(c, rows):
+    """Read three history slots and two or four projection rows per group."""
     for j in range(6):
         c.i("ld", 14 + j, (13, 10, 27)[j // 2], 8 * (j % 2))
     # x23..26 are busy during SiLU. Keep the next rows in free registers.
     c.li(22, 4096)
     c.add(30, 0, 3)
-    for j, dst in enumerate((20, 21, 6, 31)):
+    for j, dst in enumerate(rows):
         c.i("ld", dst, 30, 0)
-        if j < 3:
+        if j + 1 < len(rows):
             c.r("add", 30, 30, 22)
 
 
-def _ring_stripe(c):
+def _ring_stripe(c, paired):
     """Overlap the next group of reads with the current SiLU and writeback."""
     from inference.xh2_vector import _branch
-    from .qwen35_wide import _unpack4, _combine4
+    from .qwen35_wide import _unpack4, _combine4, _combine_pair
 
-    lanes = tuple((f, f + 1, f + 2, f + 3) for f in (1, 8, 12, 26))
-    _read_group(c)
+    if paired:
+        rows = (20, 21)
+        lanes = tuple((1 + i, 12 + i) for i in range(4))
+    else:
+        rows = (20, 21, 6, 31)
+        lanes = tuple((f, f + 1, f + 2, f + 3) for f in (1, 8, 12, 26))
+    _read_group(c, rows)
     with c.loop(7, 16):
-        for j, src in enumerate((20, 21, 6, 31)):
+        for j, src in enumerate(rows):
             c.add(23 + j, 0, src)
         c.add(3, 8)
         _unpack4(c, lanes)
-        for t in range(4):
-            c.i("ld", 22 + t, 11, 8 * t)
-        _combine4(c, lanes)
+        if paired:
+            _combine_pair(c, 12)
+        else:
+            for t in range(4):
+                c.i("ld", 22 + t, 11, 8 * t)
+            _combine4(c, lanes)
         # Preserve the four weights. Reuse only x26 for the upper half.
         for i, regs in enumerate(lanes):
             low = 20 + i // 2
@@ -200,6 +208,9 @@ def _ring_stripe(c):
                 c.r("add", low, low, x)
         for j in range(2):
             _sd(c, 20 + j, 13, 8 * j)
+        if paired:
+            for t in range(4):
+                c.i("ld", 22 + t, 11, 8 * t)
         _taps(c, True)
         c.add(11, 32)
         for reg in (13, 10, 27):
@@ -208,7 +219,7 @@ def _ring_stripe(c):
         c.li(6, 1)
         skip = len(c.words)
         c.words.append(0)
-        _read_group(c)
+        _read_group(c, rows)
         c.words[skip] = _branch(7, 6, 4 * (len(c.words) - skip)) & ~(1 << 12)
         activation4(c, "silu")
         out4(c, 12, (12, 13, 14, 15))
@@ -314,8 +325,8 @@ def normalized_conv(*, row=0, chunk=1, paired=False, ring=False):
     with c.loop(8, 3):
         if ring:
             _ring_pointers(c)
-        if ring and not paired and chunk == 1:
-            _ring_stripe(c)
+        if ring and chunk == 1:
+            _ring_stripe(c, paired)
         else:
             _stripe(c, paired, ring=ring)
         if ring:
