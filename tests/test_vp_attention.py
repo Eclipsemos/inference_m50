@@ -55,6 +55,9 @@ class VectorAttention(unittest.TestCase):
                 23,
                 24,
                 25,
+                31,
+                32,
+                33,
                 63,
                 64,
                 127,
@@ -131,21 +134,31 @@ class VectorAttention(unittest.TestCase):
                 )
             return 0
 
-        events = [(k, b) for _, k, _, b in walk(image, hart, segments, access=access)]
+        events = [
+            (k, a, b) for _, k, a, b in walk(image, hart, segments, access=access)
+        ]
         self.assertFalse(writes)
         loads = []
         stores = []
         if long and lane == 0:
-            blocks = ((pos - tile % 4) // 4 + 16) // 16 if keys else 1
+            rows = ((pos - tile % 4) // 4 + 8) // 8 * 8 if keys else 64
             passes = 4 if keys else 2 * (1 + pos // 128)
             offset = 0 if keys else 4096
             for j in range(passes):
-                loads.append((ws + offset + 512 * j) // 64)
-                for t in range(blocks):
-                    loads.append((bank + j // 2 * 16384 + t * 4096) // 64)
-                    stores.append((ws + offset + 2048 + j * 8192 + 2048 * t) // 64)
-        self.assertEqual([b for k, b in events if k == 5], loads)
-        self.assertEqual([b for k, b in events if k == 1], stores)
+                loads.append((512, (ws + offset + 512 * j) // 64))
+                if j % 2 == 0:
+                    loads.append((rows * 256, (bank + j // 2 * 16384) // 64))
+                stores.append((rows * 128, (ws + offset + 2048 + j * 8192) // 64))
+        for key, expected in ((5, loads), (1, stores)):
+            packets = []
+            for i, (k, shape, address) in enumerate(events):
+                if k == key:
+                    tag, size, _ = events[i - 1]
+                    self.assertEqual(tag, key + 1)
+                    length = (size >> 36) + 1
+                    self.assertEqual((shape & 0xFFFF) + 1, length // 16)
+                    packets.append((length, address))
+            self.assertEqual(packets, expected)
 
     def test_cache_layout(self):
         from conversion.verify_vp_attention import unpack

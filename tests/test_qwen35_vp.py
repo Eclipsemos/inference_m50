@@ -133,11 +133,12 @@ def expected(cap, pos, hart, update=False):
                         state + 1024 + bank * 512,
                         work + 8 + bank * 256,
                         128,
-                        block=64,
+                        block=128,
                     )
 
 
-def expected_pass(mask, work, state, out, pos, block=16):
+def expected_pass(mask, work, state, out, pos, block=None):
+    block = block or (pos + 7) // 8 * 8
     yield (6, 511 << 36, 0x40000000)
     yield (5, 0x400000000300001F, work)
     yield (4, mask, 0x400000000004D2)
@@ -212,7 +213,7 @@ class VectorHistoryTests(unittest.TestCase):
         ins, outs = _layout(blob)
         sizes = [info.size for _, info in ins + outs]
         image = link([blob])
-        for pos in (-1, 0, 1, 27, 28, 127, 128, 129, 255, 256):
+        for pos in (-1, 0, 1, 8, 9, 27, 28, 64, 65, 127, 128, 129, 255, 256):
             for hart in (0, 1, 2, 3, 16, 28, 30, 31):
                 with self.subTest(pos=pos, hart=hart):
                     check_linked(self, 256, pos, hart, image, sizes, 1, update=True)

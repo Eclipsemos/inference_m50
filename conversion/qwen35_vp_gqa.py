@@ -141,18 +141,12 @@ def _query(c):
     c.i("srli", 5, 16, 6)
     # Each of the four passes writes up to 64 pairs (8192 bytes).
     with c.loop(6, 2):
-        c.add(1, 0, 3)
         with c.loop(27, 2):
-            c.add(7, 15, 19)
-            c.i("srli", 7, 7, 4)
-            _commands(c)
-            c.add(3, 0, 1)
+            c.add(7, 7, 19)
+            c.i("srli", 7, 7, 3)
+            _commands(c, reuse=True)
             c.add(4, 8)
             c.add(5, 128)
-            c.add(7, 15, 19)
-            c.i("srli", 7, 7, 4)
-            _shl(c, 7, 7, 5)
-            c.r("sub", 5, 5, 7)
         c.add(3, 256)
     c.words[skip] = _branch(9, 0, 4 * (len(c.words) - skip))
     c.words.extend(_issue(_barrier(), {}))
@@ -281,10 +275,9 @@ def _project(c):
     with c.countdown(6):
         c.li(27, 2)
         with c.countdown(27):
-            c.li(7, 1)
-            _commands(c, block=64)
+            _commands(c, channels=64, reuse=True)
             c.add(4, 8)
-            c.add(3, -256)
+            c.add(5, 128)
         c.add(3, 256)
     c.words[skip] = _branch(9, 0, 4 * (len(c.words) - skip))
     c.words.extend(_issue(_barrier(), {}))

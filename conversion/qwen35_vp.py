@@ -27,9 +27,11 @@ def _skip(c, pos, reg):
     c.words[pos] = _branch(reg, 0, 4 * (len(c.words) - pos)) & ~(1 << 12)
 
 
-def _commands(c, *, block=BLOCK):
-    if block not in (16, 64):
-        raise ValueError("Expected a history block or a full bank of channels")
+def _commands(c, *, channels=None, reuse=False):
+    # Variable passes use x7 groups of eight rows, up to 256 rows.
+    # A GQA pair shares a single key/value bank over both x27 iterations.
+    if channels not in (None, 64, 128):
+        raise ValueError("Expected a history pass or full channel bank")
     # One producer per tile, with the chip and tile mask derived from hart ID.
     # x3,x4,x5 hold the source, query and destination in 64-byte GM units.
     pool = {}
@@ -57,10 +59,21 @@ def _commands(c, *, block=BLOCK):
     const(23, 0x3F0000100)
     c.r("add", 30, 20, 23)  # _issue uses x20 for wait events.
 
+    def shape(size, shift):
+        if size is not None:
+            const(21, (size - 1) << 36)
+            const(23, SHAPE + size // 16 - 1)
+        else:
+            _shl(c, 21, 7, shift)
+            c.add(21, -1)
+            c.i("srli", 22, 21, 4)
+            const(23, SHAPE)
+            c.r("add", 23, 23, 22)
+            _shl(c, 21, 21, 36)
+
     def load(ptr, addr, size, event):
-        const(21, (size - 1) << 36)
+        shape(size, 11)
         const(22, addr << 14)
-        const(23, SHAPE + size // 16 - 1)
         const(24, (addr << 38) + 0x400 + event)
         _issue_regs(c, 4, 21, 22, 23, ptr, 30, 24)
         c.words.extend(_issue([(60, event)], {}))
@@ -73,39 +86,45 @@ def _commands(c, *, block=BLOCK):
         b = CURRENT + 16 * j
         const(8 + j, b << 14)
         const(10 + j, 0x2FE000000015 + (b << 19))
-    with c.countdown(7):
-        load(3, KEYS, ROW * block, 0xD3)
-        # Per key, advance 16 on-chip blocks for K and two 4-block scores.
-        # The low event field in x23/x24 advances by two and wraps at 16.
-        const(25, (8 << 46) + (16 << 14))
-        const(26, (8 << 38) + (16 << 12) + 2)
-        for j in range(2):
-            y = SCORES + 4 * j
-            const(21 + j, (y << 46) + (KEYS << 14))
-            const(23 + j, 0x5500001140000240 + (KEYS << 12) + (y << 38) + j)
-        # Each batch uses all 16 event IDs, then reuses them only after
-        # the corresponding waits. x2 is free in the inline VP kernels.
-        with c.loop(2, block // 8):
-            for i in range(8):
-                for j in range(2):
-                    lane = (2 * i + j) % 4
-                    _issue_regs(
-                        c, 72 + 16 * lane, 0, 0, 8 + j, 21 + j, 29, 29, 10 + j, 23 + j
-                    )
-                    c.r("add", 21 + j, 21 + j, 25)
-                    c.r("add", 23 + j, 23 + j, 26)
-            c.words.extend(_issue([(60, e) for e in range(0x40, 0x50)], {}))
+    if reuse:
+        c.li(21, 2)
+        skip = len(c.words)
+        c.words.append(0)
+    load(3, KEYS, ROW * channels if channels else None, 0xD3)
+    if reuse:
+        c.words[skip] = _branch(27, 21, 4 * (len(c.words) - skip))
+    # Per key, advance 16 on-chip blocks for K and two 4-block scores.
+    # The low event field in x23/x24 advances by two and wraps at 16.
+    const(25, (8 << 46) + (16 << 14))
+    const(26, (8 << 38) + (16 << 12) + 2)
+    for j in range(2):
+        y = SCORES + 4 * j
+        const(21 + j, (y << 46) + (KEYS << 14))
+        const(23 + j, 0x5500001140000240 + (KEYS << 12) + (y << 38) + j)
+    # Each batch uses all 16 event IDs, then reuses them only after
+    # the corresponding waits. x2 is free in the inline VP kernels.
+    if channels:
+        c.li(2, channels // 8)
+    else:
+        c.add(2, 0, 7)
+    with c.countdown(2):
+        for i in range(8):
             for j in range(2):
-                c.add(23 + j, -16)
-        const(21, (block * 128 - 1) << 36)
-        const(22, SCORES << 14)
-        const(23, SHAPE + block * 8 - 1)
-        const(24, 0x1F80)
-        const(25, 0x5400008E5 + (SCORES << 12))
-        _issue_regs(c, 0, 21, 22, 23, 5, 24, 25)
-        c.words.extend(_issue([(60, 0xE5)], {}))
-        c.add(3, block * ROW // 64)
-        c.add(5, block * 2)
+                lane = (2 * i + j) % 4
+                _issue_regs(
+                    c, 72 + 16 * lane, 0, 0, 8 + j, 21 + j, 29, 29, 10 + j, 23 + j
+                )
+                c.r("add", 21 + j, 21 + j, 25)
+                c.r("add", 23 + j, 23 + j, 26)
+        c.words.extend(_issue([(60, e) for e in range(0x40, 0x50)], {}))
+        for j in range(2):
+            c.add(23 + j, -16)
+    shape(channels * 128 if channels else None, 10)
+    const(22, SCORES << 14)
+    const(24, 0x1F80)
+    const(25, 0x5400008E5 + (SCORES << 12))
+    _issue_regs(c, 0, 21, 22, 23, 5, 24, 25)
+    c.words.extend(_issue([(60, 0xE5)], {}))
     # x31 points to a small read-only literal pool skipped by every hart.
     start = (len(c.words) + 2) & ~1
     delta = 4 * (start - anchor)
@@ -229,8 +248,8 @@ def _dispatch(c, capacity):
     c.i("srli", 4, 18, 6)
     with c.loop(6, 2):
         c.add(5, 8, 4)
-        c.add(7, BLOCK - 1, 15)
-        c.i("srli", 7, 7, 4)
+        c.add(7, 7, 15)
+        c.i("srli", 7, 7, 3)
         c.add(1, 0, 3)
         _commands(c)
         c.li(7, capacity * HEAD_ROW_BYTES // 64)
