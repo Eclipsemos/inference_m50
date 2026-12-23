@@ -133,20 +133,21 @@ def expected(cap, pos, hart, update=False):
                         state + 1024 + bank * 512,
                         work + 8 + bank * 256,
                         128,
+                        block=64,
                     )
 
 
-def expected_pass(mask, work, state, out, pos):
+def expected_pass(mask, work, state, out, pos, block=16):
     yield (6, 511 << 36, 0x40000000)
     yield (5, 0x400000000300001F, work)
     yield (4, mask, 0x400000000004D2)
     yield (60, 0xD2, 0)
-    for row in range(0, pos, 16):
-        yield (6, 4095 << 36, 0x30000000)
-        yield (5, 0x40000000030000FF, state + row * 256 // 64)
+    for row in range(0, pos, block):
+        yield (6, (block * 256 - 1) << 36, 0x30000000)
+        yield (5, 0x4000000003000000 + block * 16 - 1, state + row * 256 // 64)
         yield (4, mask, 0x300000000004D3)
         yield (60, 0xD3, 0)
-        for i in range(32):
+        for i in range(block * 2):
             lane = i % 4
             key = 72 + lane * 16
             offset = 16 * (i // 2)
@@ -165,8 +166,8 @@ def expected_pass(mask, work, state, out, pos):
             if i % 16 == 15:
                 for e in range(0x40, 0x50):
                     yield (60, e, 0)
-        yield (2, 2047 << 36, 0x58000000)
-        yield (1, 0x400000000300007F, out + row * 2)
+        yield (2, (block * 128 - 1) << 36, 0x58000000)
+        yield (1, 0x4000000003000000 + block * 8 - 1, out + row * 2)
         yield (0, 0x1F80, 0x5560008E5)
         yield (60, 0xE5, 0)
 

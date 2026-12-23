@@ -98,8 +98,8 @@ def _dispatch(c):
         c.i("srli", 7, 7, 7)
         c.add(27, 0, 7)
         with c.countdown(27):
-            c.li(7, 8)
-            _commands(c)
+            c.li(7, 2)
+            _commands(c, block=64)
             c.add(4, 8)
         c.li(7, HEAD_ROW_BYTES * CAP // 64)
         c.r("add", 3, 1, 7)

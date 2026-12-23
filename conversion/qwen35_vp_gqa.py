@@ -281,8 +281,8 @@ def _project(c):
     with c.countdown(6):
         c.li(27, 2)
         with c.countdown(27):
-            c.li(7, 4)
-            _commands(c)
+            c.li(7, 1)
+            _commands(c, block=64)
             c.add(4, 8)
             c.add(3, -256)
         c.add(3, 256)

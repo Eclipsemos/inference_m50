@@ -27,7 +27,9 @@ def _skip(c, pos, reg):
     c.words[pos] = _branch(reg, 0, 4 * (len(c.words) - pos)) & ~(1 << 12)
 
 
-def _commands(c):
+def _commands(c, *, block=BLOCK):
+    if block not in (16, 64):
+        raise ValueError("Expected a history block or a full bank of channels")
     # One producer per tile, with the chip and tile mask derived from hart ID.
     # x3,x4,x5 hold the source, query and destination in 64-byte GM units.
     pool = {}
@@ -72,37 +74,38 @@ def _commands(c):
         const(8 + j, b << 14)
         const(10 + j, 0x2FE000000015 + (b << 19))
     with c.countdown(7):
-        load(3, KEYS, ROW * BLOCK, 0xD3)
+        load(3, KEYS, ROW * block, 0xD3)
         # Per key, advance 16 on-chip blocks for K and two 4-block scores.
         # The low event field in x23/x24 advances by two and wraps at 16.
         const(25, (8 << 46) + (16 << 14))
         const(26, (8 << 38) + (16 << 12) + 2)
-        for i in range(BLOCK):
-            for j in range(2):
-                if i == 0:
-                    y = SCORES + 4 * j
-                    const(21 + j, (y << 46) + (KEYS << 14))
-                    const(23 + j, 0x5500001140000240 + (KEYS << 12) + (y << 38) + j)
-                else:
+        for j in range(2):
+            y = SCORES + 4 * j
+            const(21 + j, (y << 46) + (KEYS << 14))
+            const(23 + j, 0x5500001140000240 + (KEYS << 12) + (y << 38) + j)
+        # Each batch uses all 16 event IDs, then reuses them only after
+        # the corresponding waits. x2 is free in the inline VP kernels.
+        with c.loop(2, block // 8):
+            for i in range(8):
+                for j in range(2):
+                    lane = (2 * i + j) % 4
+                    _issue_regs(
+                        c, 72 + 16 * lane, 0, 0, 8 + j, 21 + j, 29, 29, 10 + j, 23 + j
+                    )
                     c.r("add", 21 + j, 21 + j, 25)
                     c.r("add", 23 + j, 23 + j, 26)
-                    if i % 8 == 0:
-                        c.add(23 + j, -16)
-                lane = (2 * i + j) % 4
-                _issue_regs(
-                    c, 72 + 16 * lane, 0, 0, 8 + j, 21 + j, 29, 29, 10 + j, 23 + j
-                )
-            if i % 8 == 7:
-                c.words.extend(_issue([(60, e) for e in range(0x40, 0x50)], {}))
-        const(21, (BLOCK * 128 - 1) << 36)
+            c.words.extend(_issue([(60, e) for e in range(0x40, 0x50)], {}))
+            for j in range(2):
+                c.add(23 + j, -16)
+        const(21, (block * 128 - 1) << 36)
         const(22, SCORES << 14)
-        const(23, SHAPE + BLOCK * 8 - 1)
+        const(23, SHAPE + block * 8 - 1)
         const(24, 0x1F80)
         const(25, 0x5400008E5 + (SCORES << 12))
         _issue_regs(c, 0, 21, 22, 23, 5, 24, 25)
         c.words.extend(_issue([(60, 0xE5)], {}))
-        c.add(3, BLOCK * ROW // 64)
-        c.add(5, BLOCK * 2)
+        c.add(3, block * ROW // 64)
+        c.add(5, block * 2)
     # x31 points to a small read-only literal pool skipped by every hart.
     start = (len(c.words) + 2) & ~1
     delta = 4 * (start - anchor)

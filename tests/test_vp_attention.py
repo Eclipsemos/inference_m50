@@ -136,7 +136,7 @@ class VectorAttention(unittest.TestCase):
         loads = []
         stores = []
         if long and lane == 0:
-            blocks = ((pos - tile % 4) // 4 + 16) // 16 if keys else 4
+            blocks = ((pos - tile % 4) // 4 + 16) // 16 if keys else 1
             passes = 4 if keys else 2 * (1 + pos // 128)
             offset = 0 if keys else 4096
             for j in range(passes):
