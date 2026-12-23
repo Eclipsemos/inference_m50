@@ -48,6 +48,11 @@ def gate_pack(op, *, row=0, chunk=1, paired=False, combine=False):
             c.r("add", 10, 10, 6)
     for ptr, size in [(10, 2 if projected else 4), (11, 4)]:
         partition(c, ptr, GROUP * size)
+    return _pack(c, op, row, paired, combine)
+
+
+def _pack(c, op, row, paired, combine):
+    projected = op == "swiglu"
     # Harts 0..15 fill tile 0. Harts 16..31 fill tile 1.
     if combine:
         second_band(c)
@@ -89,6 +94,81 @@ def gate_pack(op, *, row=0, chunk=1, paired=False, combine=False):
     c.const(9, 1)
     _stripes(c, GROUP, single=combine)
     return parallel(c, "qwen35_te_pack")
+
+
+@lru_cache(None, typed=True)
+def normalized_gate(*, row=0, chunk=1):
+    """Normalize half a DeltaNet head and consume it in the same hart."""
+    from .qwen35_fused import _normalize
+
+    c = Kernel(
+        [_rows("y0", N, row, chunk), tensor("x", (16, 128)), tensor("weight", (128,))],
+        [_rows(k, N, row, chunk) for k in ("te_padded", "te_padded_1")],
+    )
+    # _normalize uses x10..12. Save the projection and both output pointers.
+    for dst, src in ((3, 10), (4, 13), (5, 14), (10, 11), (11, 12)):
+        c.add(dst, 0, src)
+    c.i("csrrs", 28, 0, 0xCF2)
+    c.i("andi", 28, 28, 31)
+    c.i("srli", 29, 28, 1)
+    c.li(6, 512)
+    c.r("mul", 29, 29, 6)
+    c.r("add", 10, 10, 29)
+    # Cancel the output stripe offset applied inside _normalize. Both
+    # siblings write the first 256 bytes of their own private scratch.
+    c.i("andi", 29, 28, 1)
+    c.li(6, 256)
+    c.r("mul", 29, 29, 6)
+    c.li(12, PACK_SCRATCH)
+    c.r("sub", 12, 12, 29)
+    _normalize(c, 10, 11, 12, 128, 64, 1e-6, paired=True, wide=True)
+    for dst, src in ((10, 3), (12, 4), (13, 5)):
+        c.add(dst, 0, src)
+    # The gate reads four factors before overwriting them with four results.
+    c.li(11, PACK_SCRATCH)
+    c.li(19, PACK_SCRATCH)
+    _offset(c, 10, row)
+    partition(c, 10, 128)
+    return _pack(c, "swiglu", row, False, False)
+
+
+def fuse_norm(programs):
+    """Replace adjacent private head normalization and projected SwiGLU packing."""
+    from .qwen35_fused import rms
+
+    p = programs[0]
+    uses = Counter(name for s in p.steps for name in s.inputs)
+    uses.update(p.outputs)
+    norm = rms((16, 128), paired=True, wide=True)
+    target = gate_pack("swiglu")
+    steps = []
+    for s in p.steps:
+        if (
+            s.data == target
+            and steps
+            and steps[-1].data == norm
+            and steps[-1].outputs == s.inputs[1:]
+            and uses[s.inputs[1]] == 1
+        ):
+            steps[-1] = Step(
+                normalized_gate(), (s.inputs[0], *steps[-1].inputs), s.outputs
+            )
+        else:
+            steps.append(s)
+    if len(steps) == len(p.steps):
+        return programs
+    layout = plan(
+        steps,
+        p.constants,
+        p.outputs,
+        separate_tiles=p.plan.get("separate_tiles", False),
+    )
+    if any(
+        layout[k] != p.plan[k]
+        for k in ("feeds", "cache", "cache_bytes", "constant_bytes")
+    ):
+        raise ValueError("Normalized gate changed the graph interface")
+    return {0: replace(p, steps=steps, plan=layout)}
 
 
 def second_band(c):

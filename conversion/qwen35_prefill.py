@@ -13,7 +13,7 @@ from .qwen35_swiglu import swiglu
 from .qwen35_controls import controls
 from .qwen35_rms import scale_pack
 from .qwen35_conv import projected_conv, normalized_conv
-from .qwen35_gate import gate_pack
+from .qwen35_gate import gate_pack, normalized_gate
 from .qwen35_mlp import mlp_pack
 from .qwen35_layout import product as formatted_product
 from . import qwen35_wide as wide
@@ -109,6 +109,11 @@ def expand(steps, chunk=CHUNK):
                 raise ValueError("Unexpected MLP inputs")
             builder, args = mlp_pack, ()
             options.update(chunk=1, paired=paired, combine=len(outs) == 2)
+        elif s.data == normalized_gate():
+            if s.inputs[0] not in products or products.intersection(s.inputs[1:]):
+                raise ValueError("Unexpected normalized gate inputs")
+            builder, args = normalized_gate, ()
+            options["chunk"] = 1
         elif outs[0][0] == "te_padded" and (
             len(outs) == 2 or (len(outs) == 1 and len(ins) == 2 and ins[1][0] == "b")
         ):

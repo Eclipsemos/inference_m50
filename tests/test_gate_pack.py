@@ -72,3 +72,34 @@ class PackedGateTests(unittest.TestCase):
                     gate_pack(op, row=chunk, chunk=chunk)
         with self.assertRaises(ValueError):
             gate_pack("silu")
+
+    def test_fuse_head_norm(self):
+        from conversion.qwen35_fused import rms
+        from conversion.qwen35_gate import fuse_norm, normalized_gate
+
+        def graph(*, shared=False, wide=True):
+            p = fuse(program("swiglu"))[0]
+            scale = rms((16, 128), paired=True, wide=wide)
+            steps = [
+                p.steps[0],
+                Step(scale, ("delta", "scale"), ("context",)),
+                p.steps[1],
+            ]
+            outputs = p.outputs + (("context",) if shared else ())
+            return {0: Program(steps, {}, outputs, plan(steps, {}, outputs), {})}
+
+        for original in (graph(shared=True), graph(wide=False)):
+            self.assertIs(fuse_norm(original), original)
+        p = graph()
+        q = fuse_norm(p)
+        self.assertIs(fuse_norm(q), q)
+        new = q[0].steps[-1]
+        self.assertEqual(
+            new, Step(normalized_gate(), ("gate.te0", "delta", "scale"), p[0].outputs)
+        )
+        self.assertTrue(link([new.data] * 2, indexed=True))
+        for k in (4, 8, 16):
+            seq = expand(q[0].steps, k)
+            self.assertIsNone(next(seq)[1])
+            for i in range(k):
+                self.assertEqual(next(seq), (new, i, normalized_gate(chunk=k, row=i)))
