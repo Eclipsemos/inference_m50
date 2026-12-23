@@ -155,18 +155,28 @@ def select(groups):
     )
     c.li(21, -2147483648)
     c.li(9, 2139095040)
-    with c.loop(6, groups * 32):
-        c.i("lw", 23, 10, 0)
-        c.i("lw", 24, 10, 4)
-        c.add(10, 8)
-        _branch_if(c, 21, 23, 12, "blt")
-        _branch_if(c, 21, 23, 16, "bne")
-        _branch_if(c, 24, 27, 12)
-        c.add(21, 0, 23)
-        c.add(27, 0, 24)
+    # Each aligned pair holds a signed score key below a nonnegative ID.
+    # Shift the key into the high word for signed comparison. Only extract
+    # an ID when the key can win, including ties across different stripes.
+    for reg in (9, 21):
+        c.word(32 << 20 | reg << 15 | 1 << 12 | reg << 7 | 19, "slli")
+    with c.loop(6, groups * 4):
+        for j in range(8):
+            c.i("ld", 12 + j, 10, 8 * j)
+        c.add(10, 64)
+        for j in range(8):
+            c.word(32 << 20 | (12 + j) << 15 | 1 << 12 | (22 + j) << 7 | 19, "slli")
+        for j in range(8):
+            key = 22 + j
+            _branch_if(c, key, 21, 24, "blt")
+            c.i("srli", 20, 12 + j, 32)
+            _branch_if(c, 21, key, 8, "blt")
+            _branch_if(c, 20, 30, 12)
+            c.add(21, 0, key)
+            c.add(30, 0, 20)
     _branch_if(c, 21, 9, 8, "blt")
-    c.li(27, -1)
-    c.store_word(27, 11)
+    c.li(30, -1)
+    c.store_word(30, 11)
     return c.build("qwen35_select")
 
 

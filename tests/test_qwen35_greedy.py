@@ -25,6 +25,38 @@ class GreedyTests(unittest.TestCase):
             set(paired_shards(True)) - set(paired_shards(False)), {1, 2, 3, 4}
         )
 
+    def test_select_stripes(self):
+        import struct
+        from conversion.trace_matmul import BASE, IO, PARAM, RELOCATED, SCHED, walk
+        from conversion.xh2_link import _section
+        from inference.xh2_packet import parameters
+
+        # Trace the real integer comparisons. Replace the final store with
+        # a trace event carrying the same pointer and token register.
+        rng = np.random.default_rng(296)
+        for groups in (1, 3, 16):
+            words = _section(select(groups))[1].copy()
+            self.assertEqual(words[-3] & 0x707F, 0x2023)
+            words[-3] = (int(words[-3]) & 0x1FF8000) | 0x307B
+            image = words.tobytes()
+            src, dst = RELOCATED[:2]
+            segments = [
+                (PARAM, parameters(SCHED, 0, IO, 2)),
+                (IO, struct.pack("<QQ", src, dst)),
+                (BASE, image),
+            ]
+            for score in (-2139095039, -1, 0, 2139095039, 2139095040):
+                pairs = np.empty((32 * groups, 2), dtype="<i4")
+                pairs[:, 0] = max(-2139095039, score - 1)
+                pairs[:, 1] = rng.permutation(len(pairs)) + 246000
+                pairs[[0, -1], 0] = score
+                pairs[-1, 1] = 73
+                events = list(walk(image, 0, [*segments, (src, pairs.tobytes())]))
+                self.assertEqual(
+                    [(x, y & 0xFFFFFFFF) for _, op, x, y in events if op == 0],
+                    [(dst, 0xFFFFFFFF if score == 2139095040 else 73)],
+                )
+
     def test_layout(self):
         for sizes, start in [((2048,) * 8, 0), ((2048, 512), 245760)]:
             data = top(sizes, start)
