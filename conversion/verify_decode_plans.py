@@ -127,6 +127,7 @@ def benchmark(
     pair_streams=False,
     packed_qk=False,
     local_residuals=False,
+    local_values=False,
 ):
     model = TextModel(
         parallel_attention(load(path)),
@@ -163,6 +164,7 @@ def benchmark(
             ProfilePlan,
             stream_pairs=not pair_streams,
             local_residuals=not local_residuals,
+            local_values=not (local_values or packed_qk),
         ),
         dual=True,
         reuse=True,
@@ -177,12 +179,16 @@ def benchmark(
     p = model.greedy.linked
     options = dict(
         p.options,
-        share_selection=not (control or pair_streams or packed_qk or local_residuals),
+        share_selection=not (
+            control or pair_streams or packed_qk or local_residuals or local_values
+        ),
     )
     if pair_streams:
         options["stream_pairs"] = True
     if local_residuals:
         options["local_residuals"] = True
+    if local_values:
+        options["local_values"] = True
     blobs = list(p.blobs)
     if packed_qk:
         from .qwen35_greedy import pack_queries
@@ -197,6 +203,8 @@ def benchmark(
         result["starts"] = [sorted(part.pair_streams) for part in candidate.parts]
     if local_residuals:
         result["starts"] = [part.local_residuals for part in candidate.parts]
+    if local_values:
+        result["starts"] = [part.local_values for part in candidate.parts]
     return result
 
 
@@ -216,6 +224,11 @@ if __name__ == "__main__":
         "--local-residuals",
         action="store_true",
         help="Keep residual stripes on the private stack until RMS packing",
+    )
+    variant.add_argument(
+        "--local-values",
+        action="store_true",
+        help="Keep convolution V on the private stack until history update",
     )
     variant.add_argument(
         "--packed-qk",
@@ -242,6 +255,7 @@ if __name__ == "__main__":
         pair_streams=args.pair_streams,
         packed_qk=args.packed_qk,
         local_residuals=args.local_residuals,
+        local_values=args.local_values,
     )
     after = rt.free_bytes(args.device)
     if before != after:
@@ -258,9 +272,11 @@ if __name__ == "__main__":
                         or args.pair_streams
                         or args.packed_qk
                         or args.local_residuals
+                        or args.local_values
                     ),
                     compare_packed_qk=args.packed_qk,
                     compare_local_residuals=args.local_residuals,
+                    compare_local_values=args.local_values,
                     compare_pair_streams=args.pair_streams,
                     program_sha256=digest,
                     free_before=before,

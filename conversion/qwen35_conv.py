@@ -252,13 +252,17 @@ def _stripe(c, paired, *, ring=False):
 
 
 @lru_cache(None, typed=True)
-def normalized_conv(*, row=0, chunk=1, paired=False, ring=False, packed_qk=False):
+def normalized_conv(
+    *, row=0, chunk=1, paired=False, ring=False, packed_qk=False, local_v=False
+):
     """Convolve one complete Q or K head per hart and a 64-channel V stripe."""
     from inference.xh2_vector import _branch
     from .qwen35_fused import _normalize
-    from .qwen35_te import STACK_TOP
+    from .qwen35_te import STACK_TOP, VALUE_SCRATCH
     from .qwen35_vp import workspace
 
+    if local_v and not packed_qk:
+        raise ValueError("Local V requires packed Q/K")
     if packed_qk and (not ring or chunk != 1 or paired):
         raise ValueError("Packed queries require unpaired single-step ring convolution")
 
@@ -306,7 +310,10 @@ def normalized_conv(*, row=0, chunk=1, paired=False, ring=False, packed_qk=False
     partition(c, 12, 128)
     partition(c, 16, 256)
     c.add(4, 0, 12)
-    c.add(5, 0, 16)
+    if local_v:
+        c.li(5, VALUE_SCRATCH)
+    else:
+        c.add(5, 0, 16)
     c.add(1, 0, 13)
     c.add(2, 0, 17)
     c.add(11, 0, 13)

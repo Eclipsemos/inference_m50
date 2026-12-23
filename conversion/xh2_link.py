@@ -598,6 +598,39 @@ def link(
     return b"".join(parts)
 
 
+def _local_values(blobs, modules):
+    """Forward private V only in a complete packed greedy group, within one launch."""
+    from .qwen35_greedy import _vp_history
+    from .qwen35_conv import normalized_conv
+    from .qwen35_controls import controls
+    from .qwen35_layout import product
+
+    out = list(blobs)
+    matches = []
+    conv = normalized_conv(ring=True, packed_qk=True)
+    for i in range(len(blobs) - 3):
+        if (
+            blobs[i] != conv
+            or blobs[i + 1] != product(32, resident=True, strided=True, burst=True)
+            or blobs[i + 2] != controls()
+            or blobs[i + 3] != _vp_history(True)
+        ):
+            continue
+        # pack_queries already checked the unique consumer. These two
+        # intervening kernels use neither a stack frame nor private scratch.
+        producer, consumer = modules[i], modules[i + 3]
+        if any(
+            producer.get_dev_output(k).buffer().ipu
+            != consumer.get_dev_input(k).buffer().ipu
+            for k in ("q", "k", "v")
+        ):
+            continue
+        out[i] = normalized_conv(ring=True, packed_qk=True, local_v=True)
+        out[i + 3] = _vp_history(True, local_v=True)
+        matches.append(i)
+    return out, matches
+
+
 def _local_residuals(blobs, modules):
     """Forward each hart's 32 residuals only within the same launch."""
     from .qwen35_rms import scale_pack
@@ -636,6 +669,7 @@ class Linked:
         stream_projections=False,
         stream_pairs=True,
         local_residuals=True,
+        local_values=True,
         stream_mlp=False,
         trim_mlp=False,
         share_selection=False,
@@ -658,6 +692,9 @@ class Linked:
             mod.sync()
             mod._prepare()
             self.bindings.append((mod, mod.io))
+        self.local_values = []
+        if staged and stream_projections and local_values:
+            blobs, self.local_values = _local_values(blobs, modules)
         self.local_residuals = []
         if staged and stream_projections and local_residuals:
             blobs, self.local_residuals = _local_residuals(blobs, modules)
@@ -775,6 +812,7 @@ class Segmented:
         stream_projections=False,
         stream_pairs=True,
         local_residuals=True,
+        local_values=True,
         stream_mlp=False,
         trim_mlp=False,
         share_selection=False,
@@ -805,6 +843,7 @@ class Segmented:
                 stream_projections=stream_projections,
                 stream_pairs=stream_pairs,
                 local_residuals=local_residuals,
+                local_values=local_values,
                 stream_mlp=stream_mlp,
                 trim_mlp=trim_mlp,
                 share_selection=share_selection,

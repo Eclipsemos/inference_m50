@@ -20,6 +20,8 @@ CHUNKS = (4, 8, 16)
 # the last 64 FP32 values below the initial SP for one hart's activation.
 STACK_TOP = 0x1007E00
 PACK_SCRATCH = STACK_TOP - GROUP * 4
+# The ring convolution uses 512 bytes for Q or K. Keep the V stripe below it.
+VALUE_SCRATCH = STACK_TOP - (128 + GROUP) * 4
 
 
 def _offset(c, ptr, row):

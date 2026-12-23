@@ -617,7 +617,10 @@ def history(
     vp_update=False,
     early_vp=False,
     packed_qk=False,
+    local_v=False,
 ):
+    if local_v and not packed_qk:
+        raise ValueError("Local V requires packed Q/K")
     if packed_qk and not vp_update:
         raise ValueError("Packed queries require VP update")
     stride = 544 if half else 1056
@@ -657,8 +660,13 @@ def history(
         ],
     )
     # Two harts per head, each responsible for 64 output values.
-    for ptr in (12, 16):
-        partition(c, ptr, 256)
+    if local_v:
+        from .qwen35_te import VALUE_SCRATCH
+
+        c.li(12, VALUE_SCRATCH)
+    else:
+        partition(c, 12, 256)
+    partition(c, 16, 256)
     c.i("lw", 15, 15, 0)
     c.li(6, capacity)
     if shared:

@@ -308,6 +308,8 @@ class ProjectedConvTests(unittest.TestCase):
             self.assertEqual(pack_queries(steps, bad), 0)
             self.assertEqual(bad, before)
         blobs = original.copy()
+        extra = Step(controls(), ("v",), ())
+        self.assertEqual(pack_queries([*steps, extra], blobs), 0)
         wrong = replace(steps[-1], inputs=("k", "q", "v"))
         self.assertEqual(pack_queries([*steps[:-1], wrong], blobs), 0)
         self.assertEqual(blobs, original)
@@ -322,3 +324,90 @@ class ProjectedConvTests(unittest.TestCase):
             ],
         )
         self.assertEqual([s.data for s in steps], original)
+
+    def test_local_values(self):
+        import struct
+        from collections import Counter
+        from types import SimpleNamespace
+        from conversion.qwen35_conv import normalized_conv
+        from conversion.qwen35_greedy import _vp_history
+        from conversion.qwen35_controls import controls
+        from conversion.qwen35_layout import product
+        from conversion.qwen35_te import STACK_TOP, VALUE_SCRATCH
+        from conversion.trace_matmul import BASE, IO, PARAM, SCHED, walk
+        from conversion.xh2_link import _local_values, link
+        from inference.xh2_packet import parameters
+
+        def addr(j):
+            return 0x1100000000 + (j << 24)
+
+        def tensor(j):
+            return SimpleNamespace(buffer=lambda: SimpleNamespace(ipu=addr(j)))
+
+        self.assertEqual(VALUE_SCRATCH + 256, STACK_TOP - 512)
+        code = [
+            normalized_conv(ring=True, packed_qk=True),
+            product(32, resident=True, strided=True, burst=True),
+            controls(),
+            _vp_history(True),
+        ]
+        inputs = dict(zip("qkv", map(tensor, (5, 6, 7)), strict=True))
+        modules = [
+            SimpleNamespace(get_dev_output=inputs.copy().__getitem__),
+            None,
+            None,
+            SimpleNamespace(get_dev_input=inputs.__getitem__),
+        ]
+        for end in range(1, 4):
+            self.assertEqual(_local_values(code[:end], modules[:end]), (code[:end], []))
+        for j, key in enumerate("qkv", 5):
+            inputs[key] = tensor(33)
+            self.assertEqual(_local_values(code, modules), (code, []))
+            inputs[key] = tensor(j)
+        new, starts = _local_values(code, modules)
+        self.assertEqual(starts, [0])
+        self.assertEqual(new[1:3], code[1:3])
+        self.assertEqual(list(map(_layout, new)), list(map(_layout, code)))
+        images = [link(b, indexed=True, staged=True) for b in (code, new)]
+        tables = [
+            range(9),
+            (9, 10, 11),
+            (11, 12, 13, 14, 15),
+            (5, 6, 7, 14, 15, 4, 16, 17),
+        ]
+        t = IO + 4096
+        segments = [
+            (PARAM, parameters(SCHED, 0x1500000000, IO, 4)),
+            (IO, struct.pack("<4Q", *[t + 1024 * j for j in range(4)])),
+            *(
+                (t + 1024 * j, struct.pack(f"<{len(v)}Q", *map(addr, v)))
+                for j, v in enumerate(tables)
+            ),
+        ]
+
+        def trace(image, hart, pos):
+            visits = Counter()
+
+            def record(a, n, w):
+                visits[a, n, w] += 1
+                return pos if a == addr(4) else 0
+
+            events = [
+                (k, a, b)
+                for _, k, a, b in walk(
+                    image, hart, [*segments, (BASE, image)], access=record
+                )
+            ]
+            return visits, events
+
+        for pos in (0, 13, 14, 128, 129, 255):
+            for hart in range(32) if pos in (0, 14) else (0, 1, 2, 3, 31):
+                before, events = trace(images[0], hart, pos)
+                after, other = trace(images[1], hart, pos)
+                removed = Counter(
+                    (addr(7) + hart * 256 + 8 * j, 8, w)
+                    for j in range(32)
+                    for w in (True, False)
+                )
+                self.assertEqual(events, other)
+                self.assertEqual(before, after + removed)

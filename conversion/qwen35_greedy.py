@@ -216,7 +216,7 @@ def shards(steps):
 
 
 @lru_cache(None)
-def _vp_history(packed):
+def _vp_history(packed, *, local_v=False):
     from .qwen35_history import history
 
     return history(
@@ -231,6 +231,7 @@ def _vp_history(packed):
         vp_update=True,
         early_vp=True,
         packed_qk=packed,
+        local_v=local_v,
     )
 
 
@@ -240,6 +241,9 @@ def pack_queries(steps, blobs):
     from .qwen35_controls import controls
     from .qwen35_layout import product
 
+    from collections import Counter
+
+    uses = Counter(key for s in steps for key in s.inputs)
     original = normalized_conv(ring=True)
     changed = 0
     for i, step in enumerate(steps[: len(blobs) - 3]):
@@ -252,6 +256,7 @@ def pack_queries(steps, blobs):
             or blobs[i + 2] != controls()
             or blobs[i + 3] != _vp_history(False)
             or steps[i + 3].inputs[:3] != step.outputs[:3]
+            or uses[step.outputs[2]] != 1
         ):
             continue
         blobs[i] = normalized_conv(ring=True, packed_qk=True)
