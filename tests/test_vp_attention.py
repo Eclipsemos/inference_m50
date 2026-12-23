@@ -95,6 +95,8 @@ class VectorAttention(unittest.TestCase):
         ws = WORK + tile * stride
         bank = state + 262144 + tile * 32768
         writes = set()
+        softmax = []
+        scores = []
 
         def reserve(base, n):
             writes.update(range(base, base + n))
@@ -133,9 +135,14 @@ class VectorAttention(unittest.TestCase):
             if WORK <= addr < WORK + 8 * stride:
                 if long:
                     self.assertTrue(ws <= addr <= ws + stride - n)
+                    if not keys and addr < ws + 4096:
+                        softmax.append((addr - ws - lane * 1024, n, write))
                 else:
                     self.assertFalse(keys)
                     self.assertLessEqual(addr + n, WORK + 32768)
+            elif long and not keys and PTR[0] <= addr < PTR[0] + 8192:
+                self.assertFalse(write)
+                scores.append((addr - PTR[0] - (head * 4 + lane) * 1024, n))
             elif write:
                 for x in range(n):
                     writes.remove(addr + x)
@@ -152,6 +159,16 @@ class VectorAttention(unittest.TestCase):
             (k, a, b) for _, k, a, b in walk(image, hart, segments, access=access)
         ]
         self.assertFalse(writes)
+        if long and not keys:
+            # Each lane owns the active prefix of one softmax row. The
+            # maximum and exponential passes never read a padded score.
+            full = (pos + 1) // 4 * 16
+            spans = [(i, 8) for i in range(0, full, 8)]
+            spans += [(i, 4) for i in range(full, 4 * (pos + 1), 4)]
+            self.assertEqual(scores, [(0, 4), *spans, *spans])
+            self.assertEqual(
+                softmax, [(i, n, w) for w in (True, False) for i, n in spans]
+            )
         loads = []
         stores = []
         if long and lane == 0:

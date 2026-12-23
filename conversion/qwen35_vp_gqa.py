@@ -331,26 +331,35 @@ def _exponentials(c, src, dst, length):
     """Compute four exponentials at a time, preserving the serial sum in f13."""
     c.add(26, 0, src)
     c.load(12, src)
-    c.add(28, 0, length)
+    c.i("srli", 28, length, 2)
+    with c.countdown(28):
+        _pairs(c, 26, 8, 23)
+        c.fp("max", 8, 8, 9)
+        c.fp("max", 10, 10, 11)
+        c.fp("max", 12, 12, 8)
+        c.fp("max", 12, 12, 10)
+        c.add(26, 16)
+    c.i("andi", 28, length, 3)
+    tail = len(c.words)
+    c.words.append(0)
     with c.countdown(28):
         c.load(2, 26)
         c.fp("max", 12, 12, 2)
         c.add(26, 4)
+    _skip(c, tail, 28)
     c.add(14, 0, src)
     c.add(15, 0, dst)
     c.fp("bits", 13, 0)
     c.i("srli", 28, length, 2)
     with c.countdown(28):
-        for i in range(4):
-            c.load(8 + i, 14, 4 * i)
+        _pairs(c, 14, 8, 23)
         for i in range(4):
             c.fp("sub", 8 + i, 8 + i, 12)
         exp_negative4(c)
         for i in range(4):
             c.fp("add", 13, 13, 8 + i)
-            c.store(8 + i, 15, 4 * i)
+        out4(c, 15, (8, 9, 10, 11))
         c.add(14, 16)
-        c.add(15, 16)
     c.i("andi", 28, length, 3)
     skip = len(c.words)
     c.words.append(0)
