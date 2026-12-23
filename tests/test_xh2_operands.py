@@ -102,6 +102,49 @@ class OperandTests(unittest.TestCase):
 
                     self.assertLess(loads(after), loads(before) // 2)
 
+    def _stream_packets(self, rows):
+        """Resolve each distribution back to DDR, independent of DMA grouping."""
+        ready = {}
+        pending = {}
+        events = []
+        reads = []
+        for row in rows:
+            op = row[0]
+            if op == 4 and row[2]:
+                _, length, dst, shape, src, mask, signal = row
+                n = (length >> 36) + 1
+                self.assertIn(n, (128 << 10, 256 << 10, 512 << 10))
+                self.assertEqual(shape, 0x4000000003000000 + n // 16 - 1)
+                self.assertEqual(length, (n - 1) << 36)
+                self.assertEqual(signal >> 24, dst)
+                event = signal & 511
+                self.assertIn(event, (0x162, 0x163))
+                self.assertNotIn(event, pending)
+                self.assertEqual(signal & 0xFFFFFF, 0x400 + event)
+                self.assertIn(dst, (0x20000000, 0x30000000, 0xC0000000, 0xD0000000))
+                local = dst >> 10
+                self.assertLessEqual(local % (512 << 10) + n, 512 << 10)
+                blocks = {}
+                for j in range(0, n, 2048):
+                    ready.pop(local + j, None)
+                    blocks[local + j] = 64 * src + j
+                    reads.append((64 * src + j, mask))
+                pending[event] = blocks
+            elif op == 60 and row[1] in (0x162, 0x163):
+                ready.update(pending.pop(row[1]))
+            elif op == 44 and row[2]:
+                _, shape, src, mask, signal = row
+                n = 2048 if shape == 0x400000004201F003 else 6144
+                local = src >> 10
+                start = ready[local]
+                for j in range(0, n, 2048):
+                    self.assertEqual(ready[local + j], start + j)
+                events.append((op, shape, start, mask, signal - (src >> 2)))
+            elif op in (0, 4, 8, 44, 68, 72) or row in ((60, 7), (60, 0xE5)):
+                events.append(row)
+        self.assertFalse(pending)
+        return reads, events
+
     def test_streamed_operands(self):
         opts = dict(
             rows=4,
@@ -118,18 +161,13 @@ class OperandTests(unittest.TestCase):
             list(cg.program(h, **(opts | dict(direct_cols=1536)))) for h in range(32)
         ]
         for count, trim in ((2, False), (4, False), (8, False), (2, True), (4, True)):
-            pool = cg._strided_pool(plans + (tails[16::4] if trim else []))
+            pool = cg._strided_pool(
+                plans + (tails[16::4] if trim else []) + list(cg._stream_constants())
+            )
             for h, plan in enumerate(plans):
                 words = []
                 cg._stream_projection(words, plan, pool, h, count, trim_mlp=trim)
                 actual = replay(words, pool, count)
-
-                def packets(rows, kind):
-                    return [
-                        tuple(x % (1 << 64) for x in row)
-                        for row in rows
-                        if row[0] == kind
-                    ]
 
                 # Resolve each projection's physical bindings independently.
                 expected = []
@@ -156,12 +194,9 @@ class OperandTests(unittest.TestCase):
                         if not j
                         or (row[0] != 68 and (row[0] != 4 or row[4].index != 0))
                     )
-                for op in (0, 4, 8, 44, 68, 72):
-                    self.assertEqual(packets(actual, op), packets(expected, op))
-                for event in (0x162, 0x163, 7, 0xE5):
-                    self.assertEqual(
-                        actual.count((60, event)), expected.count((60, event))
-                    )
+                self.assertEqual(
+                    self._stream_packets(actual), self._stream_packets(expected)
+                )
                 self.assertEqual(actual.count((0xFC0,)), 1)
         for kw in (
             dict(projections=3),

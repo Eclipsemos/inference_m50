@@ -7,7 +7,7 @@ import struct
 
 from .xh2_isa import Instruction, PACKETS, F3, SYSTEM, decode
 from .xh2_te import Address, N, LARGE, program
-from .xh2_vector import IO_OFFSET, _emit, _branch
+from .xh2_vector import IO_OFFSET, _emit
 
 WORKSPACE_OFFSET = 296
 PAGE = 2048
@@ -259,14 +259,78 @@ def _strided(words, plan, constants):
         spare.extend(tmp)
 
 
-def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False):
-    """Use one A conversion and prefetch the next B during the second K half.
+# Each tile keeps two disjoint 512 KiB B windows at 3 MiB and 512 KiB.
+# A uses the base and 1 MiB, Y starts at 2 MiB. Only four-row streams
+# have this layout. Local byte offsets are shifted left by 10.
+_B_WINDOWS = (0xC0000000, 0x20000000)
 
-    x3 points into the linked IO table, x4 holds the next binding. The
-    direct schedule needs no workspace address, leaving x17 for the loop.
-    x2 remains the shared routine's return address.
+
+def _stream_load(core, tile, slot, slab, groups):
+    from .xh2_te import _load_halves
+
+    lo, wait, hi = _load_halves(core, tile, slab, groups)
+    base = _B_WINDOWS[slot]
+    if groups == 8:
+        # All four blocks in each half are live, so fetch them in one DMA.
+        full = (
+            4,
+            0x7FFFF000000000,
+            base,
+            0x4000000003007FFF,
+            lo[4],
+            lo[5],
+            (base << 24) + 0x562,
+        )
+        return [full], wait
+    # The two 128 KiB reads are separated by a 128 KiB gap in the slab.
+    if groups != 4:
+        raise ValueError("Unexpected stream width")
+
+    def move(row):
+        delta = base - _B_WINDOWS[0]
+        return (*row[:2], row[2] + delta, *row[3:6], row[6] + (delta << 24))
+
+    return [move(lo), wait, move(hi)], (60, 0x163)
+
+
+def _stream_body(core, tile, slot, groups):
+    from .xh2_te import _sync, _paired_groups
+
+    delta = _B_WINDOWS[slot] - _B_WINDOWS[0]
+    for half in (0, 1):
+        if half:
+            yield (60, 7)
+            yield from _sync(core, tile)
+        for row in _paired_groups(core, tile, half, groups, 4):
+            if row[0] == 44 and row[2] >= _B_WINDOWS[0]:
+                # Adjust both source fields, leaving the zero padding alone.
+                row = (*row[:2], row[2] + delta, row[3], row[4] + (delta >> 2))
+            yield row
+
+
+@lru_cache(None)
+def _stream_constants():
+    """Cover both windows and both source slabs, including the swapped MLP tail."""
+    extra = []
+    for core in (0, 1):
+        for tile in range(4):
+            for slot in (0, 1):
+                for slab in (0, 1):
+                    for groups in (4, 8):
+                        loads, wait = _stream_load(core, tile, slot, slab, groups)
+                        extra.append(
+                            (*loads, wait, *_stream_body(core, tile, slot, groups))
+                        )
+    return tuple(extra)
+
+
+def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False):
+    """Convert A once. Fetch B for the next product while computing both K halves.
+
+    x3 points into the linked IO table, x4 holds the next binding. x2
+    remains the shared routine's return address. Only advance Y after store.
     """
-    from .xh2_te import _sync, _load_halves, _paired_groups
+    from .xh2_te import _sync, _load_halves
 
     if hart % 4:
         _strided(words, plan, constants)
@@ -277,85 +341,57 @@ def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False):
     sync = list(_sync(core, tile))
     loads = list(_load_halves(core, tile, core, 8))
     begin = plan.index(loads[0])
-    first = list(_paired_groups(core, tile, 0, 8, 4))
-    second = list(_paired_groups(core, tile, 1, 8, 4))
-    launch = [*loads, *sync, (64, signal + 11 + core)]
-    before = [*first, (60, 7), (60, 0x163), *sync]
+    start = (64, signal + 11 + core)
+    launch = [*loads, *sync, start]
     done = [(64, signal + 9), (60, 7), (64, (signal if core else route) + 10), *sync]
-    end = plan.index((60, 0xE5)) + 1
-    store = plan[end - 2 : end]
+    end = plan.index((60, 0xE5))
+    store = plan[end - 1]
     if (
-        plan[begin:end] != [*launch, *before, *second, *done, *store]
-        or store[0][0] != 0
+        plan[begin : begin + len(launch)] != launch
+        or plan[end - 1 - len(done) : end - 1] != done
+        or store[0] != 0
         or any(isinstance(v, Address) and v.index == 3 for row in plan for v in row)
     ):
         raise ValueError("Unexpected staged projection schedule")
-    # The inter-core entry and exit events are issued once for the group.
-    # Each iteration still waits for all consumers of the first half before
-    # overwriting it, and completes the current store before changing Y.
-    _strided(words, plan[: begin + len(launch)], constants)
-    if trim_mlp and (core == 1 or count == 4):
-        # Both odd products have 512 columns in slab 1. Swap slabs for the
-        # final one so each core processes 3584 columns across four products.
-        # Keep the event routing on the executing core.
-        slabs = (core, core, core, 1 - core)[:count]
-        widths = [4 if i % 2 and slab else 8 for i, slab in enumerate(slabs)]
-        for i, groups in enumerate(widths):
-            lo, hi = [
-                list(_paired_groups(core, tile, half, groups, 4)) for half in (0, 1)
+
+    def block(i):
+        # Swap the final slab of a quartet so the two cores do equal work.
+        slab = 1 - core if trim_mlp and i == 3 else core
+        groups = 4 if trim_mlp and i % 2 and slab else 8
+        return slab, groups
+
+    first, wait = _stream_load(core, tile, 0, core, 8)
+    _strided(words, [*plan[:begin], *first, wait, *sync, start], constants)
+    for i in range(count):
+        slab, groups = block(i)
+        body = list(_stream_body(core, tile, i % 2, groups))
+        if i == count - 1:
+            if slab != core:
+                target = Address(2, store[4].addend + (slab - core) * 32)
+                store = (*store[:4], target, *store[5:])
+            _strided(words, [*body, *done, store, *plan[end:]], constants)
+            break
+        words.extend(
+            [
+                _emit(Instruction("ld", 4, 3, None, 8 * (i + 1))),
+                _emit(Instruction("ld", 15, 4, None, 8)),
+                _emit(Instruction("srli", 15, 15, None, 6)),
             ]
-            ready = [*lo, (60, 7), (60, 0x163), *sync]
-            if i == count - 1:
-                if slabs[i] != core:
-                    packet, wait = store
-                    delta = (slabs[i] - core) * (1024 * 2 // 64)
-                    target = Address(2, packet[4].addend + delta)
-                    store = [(*packet[:4], target, *packet[5:]), wait]
-                _strided(words, [*ready, *hi, *done, *store, *plan[end:]], constants)
-            else:
-                _next_projection(
-                    words,
-                    constants,
-                    ready,
-                    hi,
-                    sync,
-                    store,
-                    list(_load_halves(core, tile, slabs[i + 1], widths[i + 1])),
-                    8 * (i + 1),
-                )
-        return
-    words.append(_emit(Instruction("addi", 17, 0, None, count - 1)))
-    loop = len(words)
-    _next_projection(words, constants, before, second, sync, store, loads, 8)
-    words.extend(
-        [
-            _emit(Instruction("addi", 3, 3, None, 8)),
-            _emit(Instruction("addi", 17, 17, None, -1)),
-            _branch(17, 0, 8) & ~(1 << 12),
-        ]
-    )
-    words.append(_jump(4 * (loop - len(words))))
-    _strided(words, plan[begin + len(launch) :], constants)
-
-
-def _next_projection(words, constants, before, second, sync, store, loads, offset):
-    """Prefetch the next two B halves without changing the current Y."""
-    _strided(words, before, constants)
-    words.extend(
-        [
-            _emit(Instruction("ld", 4, 3, None, offset)),
-            _emit(Instruction("ld", 15, 4, None, 8)),
-            _emit(Instruction("srli", 15, 15, None, 6)),
-        ]
-    )
-    _strided(words, [loads[0], *second, (60, 7), *sync, *store], constants)
-    words.extend(
-        [
-            _emit(Instruction("ld", 16, 4, None, 16)),
-            _emit(Instruction("srli", 16, 16, None, 6)),
-        ]
-    )
-    _strided(words, [*loads[1:], *sync], constants)
+        )
+        read, wait = _stream_load(core, tile, (i + 1) % 2, *block(i + 1))
+        # All tiles must finish the current output and the next load before
+        # swapping windows. The compute and store waits remain per product.
+        _strided(
+            words,
+            [*read, *body, (60, 7), *sync, store, (60, 0xE5), wait, *sync],
+            constants,
+        )
+        words.extend(
+            [
+                _emit(Instruction("ld", 16, 4, None, 16)),
+                _emit(Instruction("srli", 16, 16, None, 6)),
+            ]
+        )
 
 
 def _lower(words, plan, constants, symbols, hart):
@@ -465,6 +501,8 @@ def assemble(
             )
             for h in range(16, 32, 4)
         ]
+    if projections > 1:
+        pool_plans = [*pool_plans, *_stream_constants()]
     constants = (
         _strided_pool(pool_plans)
         if strided
