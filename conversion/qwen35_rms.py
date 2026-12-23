@@ -72,15 +72,23 @@ def _inverse(c):
 
 
 @lru_cache(None, typed=True)
-def scale_pack(*, row=0, chunk=1, local_stripe=False):
+def scale_pack(*, row=0, chunk=1, local_stripe=False, two_rows=False):
     """Normalize one 32-value stripe per hart. Share peak with its sibling."""
     from inference.xh2_te_codegen import WORKSPACE_OFFSET, _issue
     from inference.xh2_te import _barrier
-    from .qwen35_te import N, PACK_SCRATCH, _rows, _offset, _split_scale, _stripes
+    from .qwen35_te import (
+        N,
+        PACK_SCRATCH,
+        _rows,
+        _offset,
+        _split_scale,
+        _stripes,
+        _stripe_pointers,
+    )
 
     c = Kernel(
         [tensor("x", (1, WIDTH)), tensor("weight", (WIDTH,)), tensor("sums", (32,))],
-        [_rows("te_padded", N, row, chunk)],
+        [_rows("te_padded", N, row, chunk, two_rows=two_rows)],
     )
     # Keep the stripe private. Only the peaks cross the tile barrier.
     c.li(19, PACK_SCRATCH)
@@ -126,9 +134,7 @@ def scale_pack(*, row=0, chunk=1, local_stripe=False):
     c.add(11, 0, 13)
     _offset(c, 11, row)
     partition(c, 11, 64)
-    for j in (2, 5, 7):
-        c.li(6, j * WIDTH * 2)
-        c.r("add", 11 + j, 11, 6)
+    _stripe_pointers(c, two_rows=two_rows)
     c.i("andi", 28, 28, 1)
     c.li(6, 8)
     c.r("mul", 28, 28, 6)
@@ -138,7 +144,7 @@ def scale_pack(*, row=0, chunk=1, local_stripe=False):
     c.fp("max", 1, 1, 16)
     _split_scale(c, True)
     c.const(9, 1)
-    _stripes(c)
+    _stripes(c, two_rows=two_rows)
     return parallel(c, "qwen35_te_pack", workspace=128)
 
 

@@ -3,7 +3,7 @@
 from functools import lru_cache
 
 from inference import xh2_runtime as rt
-from .block import launch_groups, view, PADDED_PORTS
+from .block import launch_groups, view, ZERO_PADDED_PORTS
 from . import compact_te
 from .build_te import build_shape
 from .graph import _layout
@@ -275,6 +275,7 @@ class Prefill:
         reuse=False,
         staged=False,
         indexed=False,
+        original_steps=None,
     ):
         if type(chunk) is not int or chunk not in CHUNKS:
             raise ValueError("Invalid chunk size")
@@ -299,7 +300,7 @@ class Prefill:
             if (
                 ".te" in s.outputs[0]
                 or ".ct" in s.outputs[0]
-                or _layout(s.data)[1][0][0] == "te_padded"
+                or _layout(s.data)[1][0][0] in ZERO_PADDED_PORTS
             ):
                 continue
             for name in s.outputs:
@@ -313,7 +314,10 @@ class Prefill:
             for slot, size in sizes.items()
             for i in range(chunk)
         }
-        for step, i, data in expand(p.steps[:-tail], chunk):
+        # Chunked products retain the ordinary four-row packing and have
+        # dedicated padded slots. Only the single-step graph can fold rows.
+        steps = p.steps if original_steps is None else original_steps
+        for step, i, data in expand(steps[:-tail], chunk):
             if data not in kernels:
                 kernels[data] = rt.load_bytes(data, session.option)
             mod = kernels[data].new_binding()
@@ -339,7 +343,7 @@ class Prefill:
             ):
                 if name in session.state:
                     mod.set_dev_output(arg, view(session.state[name], info))
-                elif arg in PADDED_PORTS:
+                elif arg in ZERO_PADDED_PORTS:
                     slot = p.plan["allocation"][name]["slot"]
                     if slot not in slots:
                         slots[slot] = mod.device.allocate(info.size)

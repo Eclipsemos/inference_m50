@@ -174,6 +174,7 @@ def project(
     vp_update=False,
     vp_attention=False,
     early_vp=False,
+    two_rows=False,
     ring_conv=False,
     row_head=False,
     paired_mlp=None,
@@ -201,6 +202,7 @@ def project(
             vp_update=vp_update,
             vp_attention=vp_attention,
             early_vp=early_vp,
+            two_rows=two_rows,
             ring_conv=ring_conv,
             row_head=row_head,
             paired_mlp=paired_mlp,
@@ -335,6 +337,7 @@ def run(
     vp_update=False,
     vp_attention=False,
     early_vp=False,
+    two_rows=False,
     ring_conv=False,
     row_head=False,
     paired_mlp=None,
@@ -357,6 +360,8 @@ def run(
         raise ValueError("Paired QKV requires a compiled package")
     if paired_mlp is not None and gguf_only:
         raise ValueError("Paired MLP requires a compiled package")
+    if two_rows and gguf_only:
+        raise ValueError("Two-row projections require a compiled package")
     if ring_conv and gguf_only:
         raise ValueError("Ring convolution requires a compiled package")
     if row_head and gguf_only:
@@ -368,6 +373,7 @@ def run(
     history = history or batched_history
     linked = (
         linked
+        or two_rows
         or ring_conv
         or row_head
         or paired_mlp is not None
@@ -412,6 +418,7 @@ def run(
                 vp_update=vp_update,
                 vp_attention=vp_attention,
                 early_vp=early_vp,
+                two_rows=two_rows,
                 ring_conv=ring_conv,
                 row_head=row_head,
                 paired_mlp=paired_mlp,
@@ -464,6 +471,7 @@ def run(
             vp_update=vp_update,
             vp_attention=vp_attention,
             early_vp=early_vp,
+            two_rows=two_rows,
             ring_conv=ring_conv,
             row_head=row_head,
             paired_mlp_sha256=sha(paired_mlp) if paired_mlp is not None else None,
@@ -538,6 +546,11 @@ if __name__ == "__main__":
         help="Experimental FP16 VP dots, implies half history",
     )
     p.add_argument("--history", action="store_true")
+    p.add_argument(
+        "--two-rows",
+        action="store_true",
+        help="Fold residual-weight products in the 0.8B decoder (changes rounding)",
+    )
     p.add_argument(
         "--ring-conv",
         action="store_true",
@@ -614,6 +627,7 @@ if __name__ == "__main__":
         vp_update=args.vp_update,
         vp_attention=args.vp_attention,
         early_vp=args.early_vp,
+        two_rows=args.two_rows,
         ring_conv=args.ring_conv,
         row_head=args.row_head,
         paired_mlp=args.paired_mlp,

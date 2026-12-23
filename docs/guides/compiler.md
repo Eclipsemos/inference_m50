@@ -50,6 +50,15 @@ python3 -m conversion.qwen35 run paired567-d005.xh2 "$MODEL/tokenizer.json" \
   --device-greedy --split-rms --te-controls --early-vp --ring-conv
 ```
 
+在上面的 0.8B 命令末尾加 `--two-rows` 可复现 [M11.184](../reports/qwen35/m11.md#m11184-两行累加扩展至前馈门控和上投影)。该实验开关也适用于 `conversion.serve_qwen35` 和 `conversion.compare_m50`。保留 `--split-rms --te-controls --early-vp --ring-conv --device-greedy`，使用原主干，省略配对主干权重选项。模型文件无需重建。它改变浮点累加顺序，长输出可能分叉，切换时请新建会话。
+
+```bash
+M50_RUNTIME=driver OPENBLAS_NUM_THREADS=1 taskset -c 4-7 python3 -m conversion.compare_m50 \
+  "$VENDOR_SERVER" "$VENDOR_GGUF" paired567-d005.xh2 --te-controls --ring-conv \
+  --early-vp --split-rms --device-greedy --text --tokenizer "$MODEL/tokenizer.json" \
+  --rounds 5 --tokens 32 --two-rows -o two-rows-stream.json
+```
+
 同一包可用[固定地址对照](../../conversion/verify_decode_plans.py)检查连续两对下投影的预读。`--pair-streams` 让第一组分别执行两对，第二组用双缓冲区。两组均使用相同的设备选词和分段边界，每对检查完整输出 ID 和缓存摘要。`starts` 记录每段内成功合并的起始下标。结果是直接解码时间，未包含 HTTP。测量见 [M11.172](../reports/qwen35/m11.md#m11172-双核下投影的双缓冲)。
 
 ```bash

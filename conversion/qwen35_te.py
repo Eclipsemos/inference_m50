@@ -63,7 +63,11 @@ def _float(c, ptr, f):
     c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
 
 
-def _rows(name, n, row, chunk):
+def _rows(name, n, row, chunk, *, two_rows=False):
+    if two_rows:
+        if row or chunk != 1 or not name.startswith("te_padded"):
+            raise ValueError("Expected a single-step padded output")
+        name = name.replace("te_padded", "te_folded")
     if chunk is None:
         return _matrix(name, N, (ROWS, n))
     if (
@@ -100,8 +104,41 @@ def _peak(c):
     c.fp("max", 1, 10, 10)
 
 
-def _stripes(c, count=WIDTH // 32, *, single=False):
-    """Split four values at a time and convert each FP16 result only once."""
+def _store_halves(c, first, stores):
+    for j in range(8):
+        c.word(34 << 25 | (first + j) << 15 | 7 << 12 | (first + j) << 7 | 83, "fp_raw")
+    for j in range(8):
+        c.word(114 << 25 | (first + j) << 15 | (22 + j) << 7 | 83, "fp_raw")
+    # Clear sign extension of each fmv.x.h before combining four halves.
+    for j in range(8):
+        x = 22 + j
+        c.word(48 << 20 | x << 15 | 1 << 12 | x << 7 | 19, "slli")
+    for j in range(8):
+        if j % 4 != 3:
+            c.i("srli", 22 + j, 22 + j, 48 - 16 * (j % 4))
+    for base in (22, 26):
+        c.r("add", base, base, base + 1)
+        c.r("add", base + 2, base + 2, base + 3)
+        c.r("add", base, base, base + 2)
+    for ptr, base in stores:
+        c.word(base << 20 | ptr << 15 | 3 << 12 | 35, "sd")
+        c.add(ptr, 8)
+
+
+def _stripe_pointers(c, *, single=False, two_rows=False):
+    """Address the two K halves independently. x11 already points to row zero."""
+    if two_rows and single:
+        raise ValueError("Cannot fold a combined projection")
+    offsets = (2, 1, 3) if two_rows else (2,) if single else (2, 5, 7)
+    for reg, offset in zip((13, 16, 18), offsets):
+        c.li(6, offset * WIDTH * 2)
+        c.r("add", reg, 11, 6)
+
+
+def _stripes(c, count=WIDTH // 32, *, single=False, two_rows=False):
+    """Fold the weight correction into the first two rows by scaling their right halves."""
+    if two_rows:
+        c.const(7, 1 / 64)
     with c.loop(6, count // 4):
         for j in range(2):
             c.i("ld", 22 + j, 10, 8 * j)
@@ -123,27 +160,15 @@ def _stripes(c, count=WIDTH // 32, *, single=False):
             c.fp("sub", 10 + j, 10 + j, 14 + j)
         for j in range(4):
             c.fp("mul", 10 + j, 10 + j, 5)
-        for j in range(8):
-            c.word(34 << 25 | (10 + j) << 15 | 7 << 12 | (10 + j) << 7 | 83, "fp_raw")
-        for j in range(8):
-            c.word(114 << 25 | (10 + j) << 15 | (22 + j) << 7 | 83, "fp_raw")
-        # Clear sign extension of each fmv.x.h before combining four halves.
-        for j in range(8):
-            x = 22 + j
-            c.word(48 << 20 | x << 15 | 1 << 12 | x << 7 | 19, "slli")
-        for j in range(8):
-            if j % 4 != 3:
-                c.i("srli", 22 + j, 22 + j, 48 - 16 * (j % 4))
-        for base in (22, 26):
-            c.r("add", base, base, base + 1)
-            c.r("add", base + 2, base + 2, base + 3)
-            c.r("add", base, base, base + 2)
-        stores = ((11, 26), (13, 22))
-        if not single:
-            stores += ((16, 26), (18, 22))
-        for ptr, base in stores:
-            c.word(base << 20 | ptr << 15 | 3 << 12 | 35, "sd")
-            c.add(ptr, 8)
+        primary = ((11, 26), (13, 22))
+        other = ((16, 26), (18, 22))
+        if two_rows:
+            for j in range(8):
+                c.fp("mul", 18 + j, 10 + j, 7)
+            _store_halves(c, 10, primary)
+            _store_halves(c, 18, other)
+        else:
+            _store_halves(c, 10, primary if single else primary + other)
         c.add(10, 16)
 
 

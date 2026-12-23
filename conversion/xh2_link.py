@@ -643,8 +643,9 @@ def _local_gates(blobs, modules):
     out = list(blobs)
     matches = []
     history = _vp_history(True, local_v=True)
+    gates = {normalized_gate(two_rows=b): b for b in (False, True)}
     for i in range(len(blobs) - 1):
-        if blobs[i] != history or blobs[i + 1] != normalized_gate():
+        if blobs[i] != history or blobs[i + 1] not in gates:
             continue
         if (
             modules[i].get_dev_output("y").buffer().ipu
@@ -652,7 +653,7 @@ def _local_gates(blobs, modules):
         ):
             continue
         out[i] = _vp_history(True, local_v=True, local_gate=True)
-        out[i + 1] = normalized_gate(local_gate=True)
+        out[i + 1] = normalized_gate(local_gate=True, two_rows=gates[blobs[i + 1]])
         matches.append(i)
     return out, matches
 
@@ -675,9 +676,16 @@ def _local_residuals(blobs, modules):
     ):
         opts = dict(residual=True, sums=True, combine=combine, split_columns=split)
         rows[tile(1024, n, **opts)] = tile(1024, n, **opts, keep_stripe=True)
+    for n in (2, 4):
+        opts = dict(residual=True, sums=True, two_rows=True)
+        rows[tile(1024, n, **opts)] = tile(1024, n, **opts, keep_stripe=True)
+    scales = {
+        scale_pack(two_rows=b): scale_pack(two_rows=b, local_stripe=True)
+        for b in (False, True)
+    }
     for i in range(len(blobs) - 1):
         replacement = rows.get(blobs[i])
-        if replacement is None or blobs[i + 1] != scale_pack():
+        if replacement is None or blobs[i + 1] not in scales:
             continue
         a, b = modules[i : i + 2]
         if any(
@@ -686,7 +694,7 @@ def _local_residuals(blobs, modules):
         ):
             continue
         out[i] = replacement
-        out[i + 1] = scale_pack(local_stripe=True)
+        out[i + 1] = scales[blobs[i + 1]]
         matches.append(i)
     return out, matches
 

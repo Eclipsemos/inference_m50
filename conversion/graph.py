@@ -7,7 +7,14 @@ import numpy as np
 
 from inference.hmm import _Reader, _graph
 from inference.xh2_runtime import Info
-from .block import CACHE_PORTS, PADDED_PORTS, Config, Step, lower_block
+from .block import (
+    CACHE_PORTS,
+    ZERO_PADDED_PORTS,
+    FOLDED_PORTS,
+    Config,
+    Step,
+    lower_block,
+)
 from .build_te import build_shape
 from .norms import build_rms, build_rope, build_softmax
 from .pointwise import build_pointwise, BINARY, UNARY
@@ -40,7 +47,7 @@ def plan(steps, constants, outputs, *, separate_tiles=False):
     first = {}
     feeds = set()
     cache = set()
-    padded = set()
+    padded = {}
     for i, step in enumerate(steps):
         inputs, results = _layout(step.data)
         for name, (_, info) in zip(step.inputs, inputs, strict=True):
@@ -65,8 +72,8 @@ def plan(steps, constants, outputs, *, separate_tiles=False):
             if name in infos or name in constants:
                 raise ValueError(f"Redefined output {name}")
             infos[name] = info
-            if port in PADDED_PORTS:
-                padded.add(name)
+            if port in ZERO_PADDED_PORTS:
+                padded[name] = "folded" if port in FOLDED_PORTS else "standard"
             if port in CACHE_PORTS:
                 cache.add(name)
             else:
@@ -83,7 +90,7 @@ def plan(steps, constants, outputs, *, separate_tiles=False):
     sizes = []
     ends = []
     alloc = {}
-    pad_slots = set()
+    pad_slots = {}
     # Prevent small, long-lived vocabulary shards from pinning entire TE tiles.
     tile_bytes = 8 * 1024 * 1024
     for name, start in first.items():
@@ -93,7 +100,7 @@ def plan(steps, constants, outputs, *, separate_tiles=False):
             j
             for j, end in enumerate(ends)
             if end < start
-            and (j in pad_slots) == (name in padded)
+            and pad_slots.get(j) == padded.get(name)
             and (not separate_tiles or (sizes[j] >= tile_bytes) == (n >= tile_bytes))
         ]
         if free:
@@ -105,7 +112,7 @@ def plan(steps, constants, outputs, *, separate_tiles=False):
             sizes.append(n)
             ends.append(last[name])
             if name in padded:
-                pad_slots.add(slot)
+                pad_slots[slot] = padded[name]
         alloc[name] = dict(slot=slot, first=start, last=last[name], size=n)
     live = max(
         sum(a["size"] for a in alloc.values() if a["first"] <= i <= a["last"])

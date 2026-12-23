@@ -84,6 +84,7 @@ class Worker:
         vp_attention=False,
         early_vp=False,
         ring_conv=False,
+        two_rows=False,
     ):
         self.device = device
         self.model = TextModel(
@@ -100,6 +101,7 @@ class Worker:
             vp_update=vp_update,
             vp_attention=vp_attention,
             early_vp=early_vp,
+            two_rows=two_rows,
             ring_conv=ring_conv,
         )
         self.model.bind()
@@ -277,6 +279,7 @@ def build(
     vp_attention=False,
     early_vp=False,
     ring_conv=False,
+    two_rows=False,
 ):
     from tokenizers import Tokenizer
 
@@ -295,7 +298,15 @@ def build(
     half_history = half_history or vp_history
     batched_history = batched_history or half_history
     history = history or batched_history
-    linked = linked or ring_conv or history or device_greedy or split_rms or te_controls
+    linked = (
+        linked
+        or two_rows
+        or ring_conv
+        or history
+        or device_greedy
+        or split_rms
+        or te_controls
+    )
     if parallel or linked:
         programs = parallel_attention(programs)
     workers = [
@@ -314,6 +325,7 @@ def build(
             vp_update=vp_update,
             vp_attention=vp_attention,
             early_vp=early_vp,
+            two_rows=two_rows,
             ring_conv=ring_conv,
         )
         for d in devices
@@ -353,6 +365,11 @@ if __name__ == "__main__":
         help="Use fused multiply-add in DeltaNet history (changes FP32 rounding)",
     )
     parser.add_argument("--linked", action="store_true")
+    parser.add_argument(
+        "--two-rows",
+        action="store_true",
+        help="Fold residual-weight products in the 0.8B decoder (changes rounding)",
+    )
     parser.add_argument(
         "--ring-conv",
         action="store_true",
@@ -409,6 +426,7 @@ if __name__ == "__main__":
         vp_update=args.vp_update,
         vp_attention=args.vp_attention,
         early_vp=args.early_vp,
+        two_rows=args.two_rows,
         ring_conv=args.ring_conv,
     ) as service:
         print(

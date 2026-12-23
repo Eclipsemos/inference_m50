@@ -206,7 +206,10 @@ def tile(
     combine=False,
     split_columns=False,
     keep_stripe=False,
+    two_rows=False,
 ):
+    if two_rows and (not sums or combine or chunk != 1 or row != 0):
+        raise ValueError("Expected a single-step residual with original weights")
     if keep_stripe and (not sums or chunk != 1 or row != 0):
         raise ValueError("Expected a single-step residual with RMS partials")
     if split_columns and (not combine or count != 1 or chunk != 1 or row != 0):
@@ -260,7 +263,12 @@ def tile(
                     for j in range(4):
                         c.fp("add", j, j, 11 + 4 * j)
             else:
-                reduce4(c, 10 + i)
+                if two_rows:
+                    from .qwen35_head import reduce2
+
+                    reduce2(c, 10 + i, fused=True)
+                else:
+                    reduce4(c, 10 + i)
                 for j in range(4):
                     c.fp("add", j, j, 11 + 4 * j)
         if residual:

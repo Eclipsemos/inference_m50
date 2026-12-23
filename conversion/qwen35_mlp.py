@@ -5,8 +5,8 @@ from inference.xh2_vector import _branch
 from .qwen35_kernels import Kernel, parallel
 from .qwen35_te import (
     N,
-    WIDTH,
     GROUP,
+    _stripe_pointers,
     PACK_SCRATCH,
     _rows,
     _offset,
@@ -20,14 +20,16 @@ from .pointwise import activation4, exp_setup
 
 
 @lru_cache(None, typed=True)
-def mlp_pack(*, row=0, chunk=1, paired=False, combine=False):
+def mlp_pack(*, row=0, chunk=1, paired=False, combine=False, two_rows=False):
+    if two_rows and (paired or combine):
+        raise ValueError("Two-row MLP requires original weights")
     widths = (2048, 1536) if paired else (2048, 1536) * 2
     ports = ("te_padded", "te_padded_1", "te_padded_2", "te_padded_3")
     if combine:
         ports = ports[:2]
     c = Kernel(
         [_rows(f"part{i}", n, row, chunk) for i, n in enumerate(widths)],
-        [_rows(k, N, row, chunk) for k in ports],
+        [_rows(k, N, row, chunk, two_rows=two_rows) for k in ports],
         pointers=(*range(10, 10 + len(widths)), *range(14, 14 + len(ports))),
     )
     c.li(19, PACK_SCRATCH)
@@ -80,7 +82,7 @@ def mlp_pack(*, row=0, chunk=1, paired=False, combine=False):
         c.li(22, 2 * N)
         c.li(21, 0x37800000)  # peak floor 2**-16
         if chunk == 1 and paired == combine:
-            _prefetch_gate(c, mlp=True, paired=paired)
+            _prefetch_gate(c, mlp=True, paired=paired or two_rows)
         else:
             with c.loop(7, 16):
                 if paired:
@@ -95,11 +97,9 @@ def mlp_pack(*, row=0, chunk=1, paired=False, combine=False):
         c.add(19, -4 * GROUP)
         c.add(10, 0, 19)
         c.add(11, 0, 12)
-        for j in (2,) if combine else (2, 5, 7):
-            c.li(6, j * WIDTH * 2)
-            c.r("add", 11 + j, 11, 6)
+        _stripe_pointers(c, single=combine, two_rows=two_rows)
         _split_scale(c, True)
-        _stripes(c, GROUP, single=combine)
+        _stripes(c, GROUP, single=combine, two_rows=two_rows)
         for j, (src, _) in enumerate(saved):
             dst = 10 + j
             c.add(dst, 0, src)

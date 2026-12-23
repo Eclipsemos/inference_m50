@@ -508,6 +508,7 @@ class TextModel:
         normalized_conv=True,
         ring_conv=False,
         normalized_gate=True,
+        two_rows=False,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -766,6 +767,12 @@ class TextModel:
             or not 1 <= self.group_size <= MAX_GROUP_SIZE
         ):
             raise ValueError("Invalid launch group size")
+        self.prefill_steps = None
+        if two_rows:
+            from .qwen35_two_rows import fold
+
+            self.prefill_steps = programs[0].steps
+            programs = {0: fold(programs[0])}
         self.session = Session(programs, device)
         self.position = 0
 
@@ -803,6 +810,7 @@ class TextModel:
                 reuse=self.reuse_code,
                 staged=self.staged,
                 indexed=self.indexed,
+                original_steps=self.prefill_steps,
             )
 
         pipe = self.session.pipelines[0]
@@ -1021,6 +1029,11 @@ if __name__ == "__main__":
         help="Experimental calibrated gate/up weights for this 0.8B model, changes scores",
     )
     run.add_argument(
+        "--two-rows",
+        action="store_true",
+        help="Fold residual-weight products in the 0.8B decoder (changes rounding)",
+    )
+    run.add_argument(
         "--ring-conv",
         action="store_true",
         help="Rotate the three convolution history slots on the 0.8B decoder",
@@ -1100,6 +1113,7 @@ if __name__ == "__main__":
         args.history |= args.batched_history
         args.linked |= (
             args.history
+            or args.two_rows
             or args.ring_conv
             or args.row_head
             or args.paired_mlp is not None
@@ -1125,6 +1139,7 @@ if __name__ == "__main__":
                 vp_attention=args.vp_attention,
                 early_vp=args.early_vp,
                 ring_conv=args.ring_conv,
+                two_rows=args.two_rows,
                 row_head=args.row_head,
                 paired_mlp=args.paired_mlp,
                 paired_qkv=args.paired_qkv,

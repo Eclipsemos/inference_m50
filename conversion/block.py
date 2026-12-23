@@ -12,7 +12,9 @@ from .pointwise import build_pointwise
 from .quant_linear import Weights, build_linear
 from .xh2_scalar import shape_size
 
+FOLDED_PORTS = frozenset(("te_folded", "te_folded_1", "te_folded_2", "te_folded_3"))
 PADDED_PORTS = frozenset(("te_padded", "te_padded_1", "te_padded_2", "te_padded_3"))
+ZERO_PADDED_PORTS = PADDED_PORTS | FOLDED_PORTS
 CACHE_PORTS = frozenset(("keys", "values", "delta_state", "conv_state"))
 
 
@@ -212,7 +214,7 @@ class Pipeline:
                 elif slots and name in slots:
                     mod.set_dev_output(arg, rt.Tensor(info, slots[name]))
                 self.values[name] = mod.get_dev_output(arg)
-                if arg in PADDED_PORTS:
+                if arg in ZERO_PADDED_PORTS:
                     buf = self.values[name].buffer()
                     if (buf.ipu, buf.size) not in cleared:
                         buf.zero()
