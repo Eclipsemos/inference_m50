@@ -64,11 +64,11 @@ def measure(device, chunk, row):
     )
 
 
-def measure_normalized(device, k, i):
+def measure_normalized(device, k, i, *, paired=False):
     from .qwen35_fused import qkv_norm
     from .qwen35_conv import normalized_conv
 
-    opts = dict(chunk=k, row=i)
+    opts = dict(chunk=k, row=i, paired=paired)
     blobs = (
         projected_conv(**opts),
         qkv_norm(wide=True, unit=True),
@@ -131,13 +131,19 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare fused Q/K normalization and V output",
     )
+    p.add_argument("--paired", action="store_true")
     args = p.parse_args()
-    run = measure_normalized if args.normalized else measure
+    if args.paired and not args.normalized:
+        p.error("--paired requires --normalized")
     before = rt.free_bytes(args.device)
     tests = []
     for k in (1, 4, 8, 16):
         for i in sorted({0, k // 2, k - 1}):
-            row = run(args.device, k, i)
+            row = (
+                measure_normalized(args.device, k, i, paired=args.paired)
+                if args.normalized
+                else measure(args.device, k, i)
+            )
             tests.append(row)
             print(row, flush=True)
     after = rt.free_bytes(args.device)
@@ -149,6 +155,7 @@ if __name__ == "__main__":
                 dict(
                     device=args.device,
                     normalized=args.normalized,
+                    paired=args.paired,
                     free_before=before,
                     free_after=after,
                     tests=tests,

@@ -81,3 +81,52 @@ class PairedQKVTest(unittest.TestCase):
         packed[next(iter(packed))] = np.zeros(1)
         with self.assertRaises(ValueError):
             upgrade({0: p}, packed)
+
+    def test_paired_normalization(self):
+        from conversion.qwen35_conv import fuse_norm, normalized_conv
+        from conversion.qwen35_fused import qkv_norm, rms
+        from conversion.qwen35_gate import fuse_norm as fuse_gate, normalized_gate
+
+        p, packed = fixture()
+        first, second, conv, gate = upgrade({0: p}, packed)[0].steps[:4]
+        w = {"unit": np.full(128, 128**-0.5, "f")}
+        for combine in (False, True):
+            outputs = gate.outputs[:1] if combine else gate.outputs
+            steps = [
+                first,
+                second,
+                conv,
+                Step(
+                    qkv_norm(wide=True, unit=True),
+                    (conv.outputs[0], "unit"),
+                    ("q", "k", "v"),
+                ),
+                Step(
+                    rms((16, 128), paired=True, wide=True),
+                    ("x", "weight"),
+                    gate.inputs[1:],
+                ),
+                Step(
+                    gate_pack("swiglu", paired=True, combine=combine),
+                    gate.inputs,
+                    outputs,
+                ),
+            ]
+            graph = {0: Program(steps, w, outputs, plan(steps, w, outputs), {})}
+            result = fuse_gate(fuse_norm(graph))[0]
+            self.assertEqual(len(result.steps), 4)
+            self.assertEqual(result.plan["cache"], graph[0].plan["cache"])
+            self.assertEqual(result.steps[-1].inputs, (*second.outputs, "x", "weight"))
+            for k in (4, 8, 16):
+                it = expand(result.steps, k)
+                next(it)
+                next(it)
+                for row in range(k):
+                    self.assertEqual(
+                        next(it)[2], normalized_conv(paired=True, row=row, chunk=k)
+                    )
+                for row in range(k):
+                    self.assertEqual(
+                        next(it)[2],
+                        normalized_gate(paired=True, combine=combine, row=row, chunk=k),
+                    )

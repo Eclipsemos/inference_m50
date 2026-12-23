@@ -97,16 +97,21 @@ def _pack(c, op, row, paired, combine):
 
 
 @lru_cache(None, typed=True)
-def normalized_gate(*, row=0, chunk=1):
+def normalized_gate(*, row=0, chunk=1, paired=False, combine=False):
     """Normalize half a DeltaNet head and consume it in the same hart."""
     from .qwen35_fused import _normalize
 
     c = Kernel(
         [_rows("y0", N, row, chunk), tensor("x", (16, 128)), tensor("weight", (128,))],
-        [_rows(k, N, row, chunk) for k in ("te_padded", "te_padded_1")],
+        [
+            _rows(k, N, row, chunk)
+            for k in (("te_padded",) if combine else ("te_padded", "te_padded_1"))
+        ],
     )
-    # _normalize uses x10..12. Save the projection and both output pointers.
-    for dst, src in ((3, 10), (4, 13), (5, 14), (10, 11), (11, 12)):
+    # _normalize uses x10..12. Save the projection and output pointers.
+    if not combine:
+        c.add(5, 0, 14)
+    for dst, src in ((3, 10), (4, 13), (10, 11), (11, 12)):
         c.add(dst, 0, src)
     c.i("csrrs", 28, 0, 0xCF2)
     c.i("andi", 28, 28, 31)
@@ -122,14 +127,19 @@ def normalized_gate(*, row=0, chunk=1):
     c.li(12, PACK_SCRATCH)
     c.r("sub", 12, 12, 29)
     _normalize(c, 10, 11, 12, 128, 64, 1e-6, paired=True, wide=True)
-    for dst, src in ((10, 3), (12, 4), (13, 5)):
+    if not combine:
+        c.add(13, 0, 5)
+    for dst, src in ((10, 3), (12, 4)):
         c.add(dst, 0, src)
     # The gate reads four factors before overwriting them with four results.
     c.li(11, PACK_SCRATCH)
     c.li(19, PACK_SCRATCH)
     _offset(c, 10, row)
+    if paired:
+        c.li(6, 4 * N)
+        c.r("add", 10, 10, 6)
     partition(c, 10, 128)
-    return _pack(c, "swiglu", row, False, False)
+    return _pack(c, "swiglu", row, paired, combine)
 
 
 def fuse_norm(programs):
@@ -140,18 +150,22 @@ def fuse_norm(programs):
     uses = Counter(name for s in p.steps for name in s.inputs)
     uses.update(p.outputs)
     norm = rms((16, 128), paired=True, wide=True)
-    target = gate_pack("swiglu")
+    targets = {
+        gate_pack("swiglu", paired=p, combine=b): normalized_gate(paired=p, combine=b)
+        for p in (False, True)
+        for b in (False, True)
+    }
     steps = []
     for s in p.steps:
         if (
-            s.data == target
+            s.data in targets
             and steps
             and steps[-1].data == norm
             and steps[-1].outputs == s.inputs[1:]
             and uses[s.inputs[1]] == 1
         ):
             steps[-1] = Step(
-                normalized_gate(), (s.inputs[0], *steps[-1].inputs), s.outputs
+                targets[s.data], (s.inputs[0], *steps[-1].inputs), s.outputs
             )
         else:
             steps.append(s)

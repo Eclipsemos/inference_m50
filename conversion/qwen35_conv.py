@@ -159,15 +159,16 @@ def _stripe(c, paired):
 
 
 @lru_cache(None, typed=True)
-def normalized_conv(*, row=0, chunk=1):
+def normalized_conv(*, row=0, chunk=1, paired=False):
     """Convolve one complete Q or K head per hart and a 64-channel V stripe."""
     from inference.xh2_vector import _branch
     from .qwen35_fused import _normalize
     from .qwen35_te import STACK_TOP
 
+    products = 2 if paired else 3
     c = Kernel(
         [
-            *[_rows(f"y{i}", N, row, chunk) for i in range(3)],
+            *[_rows(f"y{i}", N, row, chunk) for i in range(products)],
             tensor("w", (1536, 4, 4), "int16"),
         ],
         [
@@ -175,8 +176,14 @@ def normalized_conv(*, row=0, chunk=1):
             tensor("conv_state", (6144, 3)),
         ],
     )
-    for j in range(3):
+    for j in range(products):
         _offset(c, 10 + j, row)
+    if paired:
+        # Restore the unpaired pointer layout. K occupies rows 2/3 of Q.
+        for reg in range(17, 11, -1):
+            c.add(reg, 0, reg - 1)
+        c.li(6, 4 * N)
+        c.r("add", 11, 10, 6)
     # Harts 0..15 own Q and 16..31 own K. x3 and x9 point to the
     # projection rows and the normalized result of the selected head.
     c.i("csrrs", 28, 0, 0xCF2)
@@ -209,7 +216,7 @@ def normalized_conv(*, row=0, chunk=1):
     c.const(6, 1 / 64)
     exp_setup(c)
     with c.loop(8, 3):
-        _stripe(c, False)
+        _stripe(c, paired)
         # Only after the second stripe, switch from private Q/K to V.
         c.li(6, 2)
         skip = len(c.words)
@@ -244,7 +251,7 @@ def fuse_norm(programs):
     skip = set()
     weights = p.constants.copy()
     for i, s in enumerate(p.steps):
-        if s.data == projected_conv():
+        if s.data in (projected_conv(), projected_conv(paired=True)):
             source[s.outputs[0]] = i
         if s.data != target:
             continue
@@ -254,7 +261,9 @@ def fuse_norm(programs):
         j = source[x]
         producer = p.steps[j]
         changes[j] = Step(
-            normalized_conv(), producer.inputs, (*s.outputs, producer.outputs[1])
+            normalized_conv(paired=producer.data == projected_conv(paired=True)),
+            producer.inputs,
+            (*s.outputs, producer.outputs[1]),
         )
         skip.add(i)
         uses[key] -= 1

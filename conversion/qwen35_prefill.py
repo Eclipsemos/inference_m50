@@ -109,11 +109,14 @@ def expand(steps, chunk=CHUNK):
                 raise ValueError("Unexpected MLP inputs")
             builder, args = mlp_pack, ()
             options.update(chunk=1, paired=paired, combine=len(outs) == 2)
-        elif s.data == normalized_gate():
+        elif outs[0][0] == "te_padded" and len(ins) == 3 and ins[0][0] == "y0":
             if s.inputs[0] not in products or products.intersection(s.inputs[1:]):
                 raise ValueError("Unexpected normalized gate inputs")
             builder, args = normalized_gate, ()
-            options["chunk"] = 1
+            paired = s.inputs[0] in paired_values
+            if paired:
+                paired_values.remove(s.inputs[0])
+            options.update(chunk=1, paired=paired, combine=len(outs) == 1)
         elif outs[0][0] == "te_padded" and (
             len(outs) == 2 or (len(outs) == 1 and len(ins) == 2 and ins[1][0] == "b")
         ):
@@ -139,7 +142,7 @@ def expand(steps, chunk=CHUNK):
                 options.update(sparse_write=True, wide=True)
             elif s.data == pack(*args, sparse_write=True, **options):
                 options["sparse_write"] = True
-        elif s.data == projected_conv(paired=True):
+        elif s.data in (projected_conv(paired=True), normalized_conv(paired=True)):
             if (
                 len(s.inputs) != 3
                 or len(set(s.inputs[:2])) != 2
@@ -150,7 +153,12 @@ def expand(steps, chunk=CHUNK):
                 raise ValueError("Expected two paired QK and value/gate products")
             paired_products.update(s.inputs[:2])
             paired_values.add(s.inputs[1])
-            builder, args = projected_conv, ()
+            builder = (
+                normalized_conv
+                if s.data == normalized_conv(paired=True)
+                else projected_conv
+            )
+            args = ()
             options.update(chunk=1, paired=True)
         elif s.data in (projected_conv(), normalized_conv()):
             if not products.issuperset(s.inputs[:3]) or s.inputs[3] in products:
