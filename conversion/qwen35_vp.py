@@ -122,7 +122,7 @@ def workspace(capacity):
     return 16 * (capacity * 136 + 512)
 
 
-def dots(c, capacity):
+def dots(c, capacity, *, vp_update=False):
     from .qwen35_history import _pairs, _compress, _current_dot, _wide_update
 
     # x17 points to the current key, x19 to this hart's delta half.
@@ -169,19 +169,28 @@ def dots(c, capacity):
     c.li(7, 128 * capacity)
     c.r("add", 18, 18, 7)
     c.load(30, 18, 8 * capacity - 8)
-    _wide_update(c, True, vp=True)
+    if vp_update:
+        from .qwen35_delta import update
+
+        update(c)
+    else:
+        _wide_update(c, True, vp=True)
 
 
-def scale_dots(c):
+def scale_dots(c, *, planar=False):
     """Even and odd harts scale K and Q respectively, newest row first."""
-    # x19 addresses a private 128-byte delta half. Both harts read the
+    # Planar x19 points directly at the current decay. Otherwise x19
+    # addresses a private 128-byte delta half. Both harts read the
     # same decay at byte 256. Raw K/Q scores are 64 bytes apart, scaled
     # K/Q results are adjacent FP32 words. Preserve f30's saved bits in x8.
     c.i("csrrs", 28, 0, 0xCF2)
     c.i("andi", 28, 28, 1)
     c.li(27, 128)
     c.r("mul", 27, 28, 27)
-    c.r("sub", 20, 19, 27)
+    if planar:
+        c.add(20, 0, 19)
+    else:
+        c.r("sub", 20, 19, 27)
     c.i("srli", 27, 27, 1)
     c.r("add", 3, 3, 27)
     c.i("srli", 27, 27, 4)
@@ -191,9 +200,9 @@ def scale_dots(c):
     c.words.append(0)
     c.load(26, 13)
     with c.countdown(21):
-        c.add(20, -288)
+        c.add(20, -4 if planar else -288)
         c.add(3, -128)
-        c.load(23, 20, 256)
+        c.load(23, 20, 0 if planar else 256)
         c.load(24, 3)
         c.fp("mul", 24, 24, 26)
         c.fp("mul", 26, 26, 23)

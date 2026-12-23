@@ -71,6 +71,16 @@ class Service(unittest.TestCase):
                     "vp_history",
                 ):
                     self.assertIs(model.call_args.kwargs[key], vp)
+                self.assertFalse(model.call_args.kwargs["vp_update"])
+            service.build("model", "tokenizer", [0], 0, vp_update=True)
+            for key in (
+                "vp_update",
+                "vp_history",
+                "half_history",
+                "batched_history",
+                "linked",
+            ):
+                self.assertTrue(model.call_args.kwargs[key])
 
     def test_worker_failure(self):
         worker = Worker.__new__(Worker)

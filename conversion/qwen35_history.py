@@ -7,7 +7,8 @@ The changed FP32 reduction order makes this path opt-in. Optional FP16
 storage rounds K and delta only on write, preserving FP32 decay and math.
 Each compact row contains 256 halfwords and 32 bytes for decay and padding.
 VP history stores the same data as two contiguous planes per head so that
-all keys start at a 64-byte aligned address.
+all keys start at a 64-byte aligned address. The optional second VP pass
+uses the transposed layout described in qwen35_delta.
 """
 
 from dataclasses import replace
@@ -326,15 +327,19 @@ def _scale_dots(c, half=False):
     c.words.extend(_issue(_barrier(), {}))
 
 
-def _wide_update(c, half=False, vp=False):
-    stride = 288 if vp else 544 if half else 1056
+def _wide_update(c, half=False, vp=False, mirrored=False):
+    stride = 256 if mirrored else 288 if vp else 544 if half else 1056
     from .qwen35_wide import out4
 
     c.word(112 << 25 | 30 << 15 | 8 << 7 | 83, "fp_raw")
     if vp:
         from .qwen35_vp import scale_dots
 
-        scale_dots(c)
+        scale_dots(c, planar=mirrored)
+        if mirrored:
+            from .qwen35_delta import mirror_pointers, mirror_store
+
+            mirror_pointers(c)
     else:
         _scale_dots(c, half)
     # Keep the Q.K bits in x8 across the stripes. Each 12-column pass
@@ -384,6 +389,8 @@ def _wide_update(c, half=False, vp=False):
                     c.fp("mul", 24 + j, 24 + j, 31)
                 if half:
                     _compress(c, 19, 24)
+                    if mirrored:
+                        mirror_store(c)
                 else:
                     out4(c, 19, (24, 25, 26, 27))
                 for j in range(4):
@@ -607,8 +614,11 @@ def history(
     wide=False,
     half=False,
     vp=False,
+    vp_update=False,
 ):
     stride = 544 if half else 1056
+    if vp_update and (not vp or capacity != 256):
+        raise ValueError("VP update requires 256 rows of VP history")
     if vp and not half:
         raise ValueError("VP dots require FP16 history")
     if half and not wide:
@@ -667,7 +677,11 @@ def history(
     c.const(3, 128**-0.5)
     c.const(0, 0)
     # Write K and d; only hart 0 in each pair writes the decay.
-    if vp:
+    if vp_update:
+        from .qwen35_delta import decay
+
+        decay(c)
+    elif vp:
         # x17 is K[pos]. x9 is delta[pos] in the separate 288-byte plane.
         c.li(9, capacity * 256)
         c.r("add", 9, 9, 17)
@@ -675,7 +689,10 @@ def history(
         c.r("mul", 6, 15, 6)
         c.r("add", 9, 9, 6)
     c.words.append(_branch(27, 0, 8))
-    c.store(1, 9 if vp else 17, 256 if vp else 512 if half else 1024)
+    if vp:
+        c.store(1, 9, 0 if vp_update else 256)
+    else:
+        c.store(1, 17, 512 if half else 1024)
     c.r("add", 18, 11, 27)
     if half:
         c.i("srli", 27, 27, 1)
@@ -685,7 +702,9 @@ def history(
             _pairs(c, 18, 8, 23)
             _compress(c, 19, 8)
             c.add(18, 16)
-        if vp:
+        if vp_update:
+            c.add(19, 0, 9)
+        elif vp:
             c.r("add", 19, 9, 27)
         else:
             c.add(19, 128)
@@ -708,7 +727,7 @@ def history(
         from .qwen35_vp import dots, workspace
 
         size = workspace(capacity)
-        dots(c, capacity)
+        dots(c, capacity, vp_update=vp_update)
     elif fused:
         _shared_prefix(c, capacity, columns, True, batched, wide, half)
     else:
@@ -812,6 +831,7 @@ def upgrade(
     wide=False,
     half=False,
     vp=False,
+    vp_update=False,
 ):
     p = programs[0]
     old = recurrent(unroll=8, block=4)
@@ -825,6 +845,7 @@ def upgrade(
         wide=wide,
         half=half,
         vp=vp,
+        vp_update=vp_update,
     )
     if sum(s.data == old for s in p.steps) != 18:
         raise ValueError("History requires all 18 scheduled delta kernels")

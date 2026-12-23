@@ -80,6 +80,7 @@ class Worker:
         batched_history=False,
         half_history=False,
         vp_history=False,
+        vp_update=False,
     ):
         self.device = device
         self.model = TextModel(
@@ -93,6 +94,7 @@ class Worker:
             batched_history=batched_history,
             half_history=half_history,
             vp_history=vp_history,
+            vp_update=vp_update,
         )
         self.model.bind()
         self.device_greedy = device_greedy
@@ -265,6 +267,7 @@ def build(
     batched_history=False,
     half_history=False,
     vp_history=False,
+    vp_update=False,
 ):
     from tokenizers import Tokenizer
 
@@ -277,6 +280,7 @@ def build(
     ):
         raise ValueError("Check Qwen3.5 tokenizer")
     programs = load(model)
+    vp_history = vp_history or vp_update
     half_history = half_history or vp_history
     batched_history = batched_history or half_history
     history = history or batched_history
@@ -296,6 +300,7 @@ def build(
             batched_history,
             half_history,
             vp_history=vp_history,
+            vp_update=vp_update,
         )
         for d in devices
     ]
@@ -351,6 +356,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Use XH2 vector history dots (implies FP16 history, changes rounding, capacity must be a multiple of 16 up to 256)",
     )
+    parser.add_argument(
+        "--vp-update",
+        action="store_true",
+        help="Use VP weighted histories with 256-row capacity",
+    )
     args = parser.parse_args()
     with build(
         args.model,
@@ -367,6 +377,7 @@ if __name__ == "__main__":
         args.batched_history,
         args.half_history,
         vp_history=args.vp_history,
+        vp_update=args.vp_update,
     ) as service:
         print(
             f"Serving {service.model_id} on http://127.0.0.1:{service.server_port}",

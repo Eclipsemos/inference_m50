@@ -152,10 +152,13 @@ def replay(items, labels, group):
     return expanded, extra
 
 
-def run(path, device, *, segmented=False, vp_history=False, position=20):
+def run(
+    path, device, *, segmented=False, vp_history=False, vp_update=False, position=20
+):
     prompt = PROMPTS[0]
     if not len(prompt) <= position <= 240:
         raise ValueError("Expected a starting position within the 256-token cache")
+    vp_history = vp_history or vp_update
     segmented = segmented or vp_history
     m = TextModel(
         parallel_attention(load(path)),
@@ -181,6 +184,7 @@ def run(path, device, *, segmented=False, vp_history=False, position=20):
         packed_mlp=vp_history,
         half_history=vp_history,
         vp_history=vp_history,
+        vp_update=vp_update,
         interleaved=segmented,
     )
     m.bind()
@@ -296,6 +300,7 @@ def run(path, device, *, segmented=False, vp_history=False, position=20):
         pairs=base.pairs,
         streams=[p.streams for p in base.parts] if segmented else [],
         vp_history=vp_history,
+        vp_update=vp_update,
         tiled_positions=[
             p for p in range(position, position + width) if m.greedy.plan(p) is tiled
         ],
@@ -323,6 +328,11 @@ if __name__ == "__main__":
     p.add_argument("--position", type=int, default=20)
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
+    p.add_argument(
+        "--vp-update",
+        action="store_true",
+        help="Experimental weighted histories (capacity 256). Profiling can trigger driver timeouts and card resets.",
+    )
     args = p.parse_args()
     before = rt.free_bytes(args.device)
     result = run(
@@ -330,6 +340,7 @@ if __name__ == "__main__":
         args.device,
         segmented=args.segmented,
         vp_history=args.vp_history,
+        vp_update=args.vp_update,
         position=args.position,
     )
     after = rt.free_bytes(args.device)

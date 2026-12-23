@@ -125,7 +125,16 @@ def replay_gguf(path, device, source):
     )
 
 
-def run(path, device, *, batched_history=False, half_history=False, vp_history=False):
+def run(
+    path,
+    device,
+    *,
+    batched_history=False,
+    half_history=False,
+    vp_history=False,
+    vp_update=False,
+):
+    vp_history = vp_history or vp_update
     half_history = half_history or vp_history
     batched_history = batched_history or half_history
     m = TextModel(
@@ -137,6 +146,7 @@ def run(path, device, *, batched_history=False, half_history=False, vp_history=F
         batched_history=batched_history,
         half_history=half_history,
         vp_history=vp_history,
+        vp_update=vp_update,
         split_rms=True,
         te_controls=True,
     )
@@ -172,6 +182,7 @@ def run(path, device, *, batched_history=False, half_history=False, vp_history=F
         batched_history=batched_history,
         half_history=half_history,
         vp_history=vp_history,
+        vp_update=vp_update,
     )
 
 
@@ -196,7 +207,13 @@ if __name__ == "__main__":
         type=Path,
         help="Measure a GGUF with the token history from an independent .xh2 trace",
     )
+    p.add_argument(
+        "--vp-update",
+        action="store_true",
+        help="Use VP weighted histories with 256-row capacity",
+    )
     args = p.parse_args()
+    args.vp_history |= args.vp_update
     if args.replay_trace and (
         args.vp_history or args.half_history or args.batched_history
     ):
@@ -211,6 +228,7 @@ if __name__ == "__main__":
             batched_history=args.batched_history,
             half_history=args.half_history,
             vp_history=args.vp_history,
+            vp_update=args.vp_update,
         )
     )
     after = rt.free_bytes(args.device)

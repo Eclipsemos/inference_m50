@@ -13,7 +13,7 @@ from inference.xh2_runtime import Module
 from inference.xh2_packet import parameters
 
 
-def check_linked(test, cap, pos, hart, image, ports, repeat):
+def check_linked(test, cap, pos, hart, image, ports, repeat, *, update=False):
     # Trace the linked table indirection and the entire kernel, including
     # scalar FP memory addresses, the literal pool, and the jump to the next step.
     work = RELOCATED[3]
@@ -42,15 +42,36 @@ def check_linked(test, cap, pos, hart, image, ports, repeat):
     if valid:
         reserve(pointers[6] + 256 * hart, 256)
         reserve(row + 128 * half, 128)
-        reserve(delta + 128 * half, 128)
+        if update:
+            if pos < 28:
+                reserve(plane + 132096 + pos * 256 + 128 * half, 128)
+            for j in range(64):
+                reserve(
+                    plane
+                    + 65536
+                    + pos // 128 * 32768
+                    + (64 * half + j) * 256
+                    + pos % 128 * 2,
+                    2,
+                )
+        else:
+            reserve(delta + 128 * half, 128)
         reserve(scratch + 128 * half, 128)
         reserve(scratch + 256 + 128 * half, 128)
         if half:
             reserve(scratch + 512 + 136 * cap - 8, 4)
         else:
-            reserve(delta + 256, 4)
-        for j in range(pos):
-            reserve(scratch + 512 + 128 * cap + 8 * j + 4 * half, 4)
+            reserve(plane + 131072 + 4 * pos if update else delta + 256, 4)
+        tail = scratch + 512 + 128 * cap
+        if update and pos >= 28:
+            for bank in range(2):
+                start = tail + 512 * bank + 256 * half
+                reserve(start, 256)
+                for byte in range(2 * max(0, min(pos - 128 * bank, 128))):
+                    writes[start + byte] += repeat
+        else:
+            for j in range(pos):
+                reserve(tail + 8 * j + 4 * half, 4)
     sizes = dict(zip(pointers, ports, strict=True))
     sizes[work] = workspace(cap)
 
@@ -85,48 +106,69 @@ def check_linked(test, cap, pos, hart, image, ports, repeat):
             in_body = True
         elif in_body and k not in (57, 58, 0xF20, 0xFC0, 0xFF0):
             actual.append((k, a, b))
-    test.assertEqual(actual, list(expected(cap, pos if valid else 0, hart)) * repeat)
+    test.assertEqual(
+        actual, list(expected(cap, pos if valid else 0, hart, update)) * repeat
+    )
 
 
-def expected(cap, pos, hart):
+def expected(cap, pos, hart, update=False):
     if not hart % 4 and pos:
         tile, core = hart // 4 % 4, hart // 16
         mask = (tile << 52) + 0x3F0000100 + (1 << (16 + 2 * tile + core))
-        for head in (hart // 2, hart // 2 + 1):
-            work = (RELOCATED[3] + head * (512 + 136 * cap)) // 64
-            state = (RELOCATED[0] + head * 544 * cap) // 64
-            yield (6, 511 << 36, 0x40000000)
-            yield (5, 0x400000000300001F, work)
-            yield (4, mask, 0x400000000004D2)
-            yield (60, 0xD2, 0)
-            for row in range(0, pos, 16):
-                yield (6, 4095 << 36, 0x30000000)
-                yield (5, 0x40000000030000FF, state + row * 256 // 64)
-                yield (4, mask, 0x300000000004D3)
-                yield (60, 0xD3, 0)
-                for i in range(32):
-                    lane = i % 4
-                    key = 72 + lane * 16
-                    offset = 16 * (i // 2)
-                    yield (key + 3, 0, 0)
-                    yield (
-                        key + 2,
-                        0x40000000 + (i % 2 << 18),
-                        0x5800000030000000 + (i << 48) + (offset << 14),
+        heads = [
+            (
+                RELOCATED[3] // 64 + h * (512 + 136 * cap) // 64,
+                RELOCATED[0] // 64 + h * 544 * cap // 64,
+            )
+            for h in (hart // 2, hart // 2 + 1)
+        ]
+        for work, state in heads:
+            yield from expected_pass(mask, work, state, work + 8, pos)
+        if update and pos >= 28:
+            for work, state in heads:
+                for bank in range((pos + 127) // 128):
+                    yield from expected_pass(
+                        mask,
+                        work + 520 + bank * 8,
+                        state + 1024 + bank * 512,
+                        work + 8 + bank * 256,
+                        128,
                     )
-                    yield (key + 1, 0x400000000300000F, 0x400000000300000F)
-                    yield (
-                        key,
-                        0x2FE800000015 + (i % 2 << 23),
-                        0x555800114C000240 + (offset << 12) + (i << 40) + i % 16,
-                    )
-                    if i % 16 == 15:
-                        for e in range(0x40, 0x50):
-                            yield (60, e, 0)
-                yield (2, 2047 << 36, 0x58000000)
-                yield (1, 0x400000000300007F, work + 8 + row * 2)
-                yield (0, 0x1F80, 0x5560008E5)
-                yield (60, 0xE5, 0)
+
+
+def expected_pass(mask, work, state, out, pos):
+    yield (6, 511 << 36, 0x40000000)
+    yield (5, 0x400000000300001F, work)
+    yield (4, mask, 0x400000000004D2)
+    yield (60, 0xD2, 0)
+    for row in range(0, pos, 16):
+        yield (6, 4095 << 36, 0x30000000)
+        yield (5, 0x40000000030000FF, state + row * 256 // 64)
+        yield (4, mask, 0x300000000004D3)
+        yield (60, 0xD3, 0)
+        for i in range(32):
+            lane = i % 4
+            key = 72 + lane * 16
+            offset = 16 * (i // 2)
+            yield (key + 3, 0, 0)
+            yield (
+                key + 2,
+                0x40000000 + (i % 2 << 18),
+                0x5800000030000000 + (i << 48) + (offset << 14),
+            )
+            yield (key + 1, 0x400000000300000F, 0x400000000300000F)
+            yield (
+                key,
+                0x2FE800000015 + (i % 2 << 23),
+                0x555800114C000240 + (offset << 12) + (i << 40) + i % 16,
+            )
+            if i % 16 == 15:
+                for e in range(0x40, 0x50):
+                    yield (60, e, 0)
+        yield (2, 2047 << 36, 0x58000000)
+        yield (1, 0x400000000300007F, out + row * 2)
+        yield (0, 0x1F80, 0x5560008E5)
+        yield (60, 0xE5, 0)
 
 
 class VectorHistoryTests(unittest.TestCase):
@@ -150,6 +192,29 @@ class VectorHistoryTests(unittest.TestCase):
                 for h in range(32):
                     with self.subTest(cap=cap, pos=pos, hart=h):
                         check_linked(self, cap, pos, h, image, sizes, repeat)
+
+    def test_weighted_packets(self):
+        opts = dict(
+            shared=True,
+            columns=True,
+            fused=True,
+            batched=True,
+            wide=True,
+            half=True,
+            vp_update=True,
+        )
+        with self.assertRaises(ValueError):
+            history(256, **opts)
+        with self.assertRaises(ValueError):
+            history(64, vp=True, **opts)
+        blob = history(256, vp=True, **opts)
+        ins, outs = _layout(blob)
+        sizes = [info.size for _, info in ins + outs]
+        image = link([blob])
+        for pos in (-1, 0, 1, 27, 28, 127, 128, 129, 255, 256):
+            for hart in (0, 1, 2, 3, 16, 28, 30, 31):
+                with self.subTest(pos=pos, hart=hart):
+                    check_linked(self, 256, pos, hart, image, sizes, 1, update=True)
 
     def test_contract(self):
         opts = dict(
@@ -304,6 +369,111 @@ class VectorHistoryTests(unittest.TestCase):
             for key in ("tokens", "cache", "changes"):
                 self.assertEqual(row[key], [])
 
+    def test_weighted_layout(self):
+        import numpy as np
+        from conversion.verify_history import unpack_history, check_weighted
+
+        rng = np.random.default_rng(166)
+        rows = np.zeros((16, 256, 272), "i2")
+        rows[..., :256] = rng.normal(size=(16, 256, 256)).astype("f2").view("i2")
+        rows[..., 256:258] = rng.random((16, 256, 1)).astype("f").view("i2")
+        delta = rows[..., 128:256]
+        planes = [
+            rows[..., :128],
+            delta.reshape(16, 2, 128, 128).transpose(0, 1, 3, 2),
+            rows[..., 256:258],
+            delta[:, :28],
+        ]
+        state = np.concatenate([x.reshape(16, -1) for x in planes], axis=1).reshape(
+            rows.shape
+        )
+        unpacked = unpack_history(state, vp=True, vp_update=True)
+        np.testing.assert_array_equal(unpacked, unpack_history(rows))
+        state[0, -1, -1] ^= 1
+        with self.assertRaises(AssertionError):
+            unpack_history(state, vp=True, vp_update=True)
+        raw = np.zeros((16, 35328), "u1")
+        # Select one time slice from each bank.
+        raw.view("f2")[:, 16640] = 1
+        raw.view("f2")[:, 17024] = 1
+        for i in (0, 1):
+            raw.view("f")[:, 128 + i * 4096 + i * 16 : 128 + (i + 1) * 4096 : 32] = (
+                unpacked[:, 128 * i, 128:256]
+            )
+        self.assertEqual(check_weighted(raw, unpacked[..., 128:256], 129), 0)
+        with self.assertRaises(AssertionError):
+            check_weighted(raw, unpacked[..., 128:256], 128)
+
+    def test_weighted_runs(self):
+        import json
+        from pathlib import Path
+
+        base = Path(__file__).resolve().parents[1] / "conversion/baselines/m166"
+
+        def read(name):
+            return json.loads((base / f"{name}.jsonl").read_text())
+
+        k = read("kernels")
+        self.assertTrue(k["vp_update"] and k["guards"])
+        self.assertEqual(k["free_before"], k["free_after"])
+        for key, limit in (
+            ("weighted", 1e-6),
+            ("dots", 1e-6),
+            ("y", 1e-4),
+            ("delta_state", 3e-3),
+        ):
+            self.assertLessEqual(k["peaks"][key], limit)
+        for name in ("greedy", "context"):
+            log = read(name)
+            self.assertEqual([s["vp_update"] for s in log["specs"]], [False, True])
+            for j, pair in enumerate(log["pairs"]):
+                for variant in ("original", "scheduled"):
+                    for key in ("state", "tokens", "ids"):
+                        self.assertEqual(
+                            log["pairs"][j % 2][variant][key], pair[variant][key]
+                        )
+                if name == "greedy":
+                    self.assertEqual(
+                        pair["scheduled"]["tokens"], pair["original"]["tokens"]
+                    )
+            for pair in log["full"]:
+                self.assertEqual(
+                    pair["original"]["logits"], pair["scheduled"]["logits"]
+                )
+            checks = [step for sample in log["reference"] for step in sample["results"]]
+            self.assertEqual(len(checks), 8)
+            for step in checks:
+                self.assertEqual(step["token"], step["expected"])
+                self.assertLessEqual(step["rmse"], 0.03)
+                self.assertGreaterEqual(step["cosine"], 0.9999)
+        context = read("context")
+        cpu = read("reference")
+        forced = read("forced")
+        self.assertEqual(len(forced["pairs"]), 4)
+        for j, row in enumerate(cpu["rows"]):
+            self.assertEqual(row["tokens"], context["pairs"][j]["original"]["tokens"])
+            self.assertEqual(len(row["top"]), 192)
+            for variant, key in enumerate(("original", "scheduled")):
+                full = forced["full"][j][variant]
+                misses = [
+                    i
+                    for i, (top, t) in enumerate(
+                        zip(row["top"], full["tokens"], strict=True)
+                    )
+                    if top[0] != t
+                ]
+                self.assertEqual(misses, full["misses"])
+                self.assertEqual(misses, ([], [168] if not variant else [135, 168])[j])
+                for pair in forced["pairs"][j::2]:
+                    self.assertEqual(full["tokens"], pair[key]["tokens"])
+        for name in ("trace", "gguf"):
+            trace = read(name)
+            self.assertEqual(trace["free_before"], trace["free_after"])
+            for trial in trace["runs"]:
+                for step in trial["samples"]:
+                    self.assertEqual(step["node"], "/dev/xh2a_ipu0")
+                    self.assertEqual(step["counts"]["execute"], 1)
+
     def test_comparison_requires_reference(self):
         from conversion.compare_schedule import run
         from conversion.compare_m50 import run as compare
@@ -312,6 +482,8 @@ class VectorHistoryTests(unittest.TestCase):
             run([], 0, 4, 2, 32, vp_history=True)
         with self.assertRaisesRegex(ValueError, "compiled package"):
             compare(None, None, None, 0, 3, 32, vp_history=True, gguf_only=True)
+        with self.assertRaisesRegex(ValueError, "compiled package"):
+            compare(None, None, None, 0, 3, 32, vp_update=True, gguf_only=True)
 
     def test_alignment(self):
         m = Module.__new__(Module)

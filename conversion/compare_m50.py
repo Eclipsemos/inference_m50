@@ -134,6 +134,7 @@ def project(
     batched_history=False,
     half_history=False,
     vp_history=False,
+    vp_update=False,
 ):
     if independent:
         programs = parallel_attention(load(path))
@@ -151,6 +152,7 @@ def project(
             batched_history=batched_history,
             half_history=half_history,
             vp_history=vp_history,
+            vp_update=vp_update,
         )
         model.bind()
         if device_greedy:
@@ -257,7 +259,9 @@ def run(
     batched_history=False,
     half_history=False,
     vp_history=False,
+    vp_update=False,
 ):
+    vp_history = vp_history or vp_update
     if vp_history and gguf_only:
         raise ValueError("VP history requires a compiled package")
     half_history = half_history or vp_history
@@ -290,6 +294,7 @@ def run(
                 batched_history=batched_history,
                 half_history=half_history,
                 vp_history=vp_history,
+                vp_update=vp_update,
             )
         ) as url:
             resident = [rt.free_bytes(d) for d in (0, 1)]
@@ -329,6 +334,7 @@ def run(
             batched_history=batched_history,
             half_history=half_history,
             vp_history=vp_history,
+            vp_update=vp_update,
         ),
         free_before=before,
         rounds=rounds,
@@ -373,7 +379,13 @@ if __name__ == "__main__":
         action="store_true",
         help="Store DeltaNet keys and updates in FP16 (implies batched history, changes results)",
     )
+    p.add_argument(
+        "--vp-update",
+        action="store_true",
+        help="Use VP weighted histories with 256-row capacity",
+    )
     args = p.parse_args()
+    args.vp_history |= args.vp_update
     row = run(
         args.root.resolve(),
         args.gguf,
@@ -390,6 +402,7 @@ if __name__ == "__main__":
         batched_history=args.batched_history,
         half_history=args.half_history,
         vp_history=args.vp_history,
+        vp_update=args.vp_update,
         device_greedy=args.device_greedy,
     )
     with args.o.open("x") as f:

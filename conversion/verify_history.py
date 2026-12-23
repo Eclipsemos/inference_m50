@@ -90,11 +90,30 @@ def validate(device):
     )
 
 
-def unpack_history(bits, *, vp=False):
+def unpack_history(bits, *, vp=False, vp_update=False):
     """Read 128 half keys, 128 half deltas and eight FP32 words per head and row."""
     if bits.dtype != np.int16 or bits.ndim != 3 or bits.shape[-1] != 272:
         raise ValueError("Expected a packed history")
-    if vp:
+    if vp_update:
+        from .qwen35_delta import CAP, PREFIX
+
+        if not vp or bits.shape != (16, CAP, 272):
+            raise ValueError("Expected 256-row VP history")
+        flat = bits.reshape(16, -1)
+        keys = flat[:, :32768].reshape(16, CAP, 128)
+        delta = (
+            flat[:, 32768:65536]
+            .reshape(16, 2, 128, 128)
+            .transpose(0, 1, 3, 2)
+            .reshape(16, CAP, 128)
+        )
+        np.testing.assert_array_equal(
+            delta[:, :PREFIX], flat[:, 66048:].reshape(16, PREFIX, 128)
+        )
+        tail = np.zeros((16, CAP, 16), np.int16)
+        tail[..., :2] = flat[:, 65536:66048].reshape(16, CAP, 2)
+        bits = np.concatenate((keys, delta, tail), axis=-1)
+    elif vp:
         cap = bits.shape[1]
         flat = bits.reshape(16, -1)
         bits = np.concatenate(
@@ -125,6 +144,28 @@ def check_vp_scores(raw, keys, q, k, pos):
     return float(np.max(np.abs(dots - expected)))
 
 
+def check_weighted(raw, delta, pos):
+    """Check both VP outputs against the stored FP16 operands in each active bank."""
+    head = raw.view("u1").reshape(16, -1)
+    coeff = (
+        head[:, 512 + 32768 : 512 + 32768 + 1024]
+        .copy()
+        .view("f2")
+        .reshape(16, 2, 2, 128)
+    )
+    ordered = coeff.transpose(0, 2, 1, 3).reshape(16, 2, 256)
+    np.testing.assert_array_equal(ordered[..., pos:], 0)
+    values = delta.reshape(16, 2, 128, 128)
+    expected = np.einsum("hbkt,hbtd->hbdk", coeff.astype("d"), values.astype("d"))
+    outputs = (
+        head[:, 512 : 512 + 32768].copy().view("f").reshape(16, 2, 128, 2, 16)[..., 0]
+    )
+    n = (pos + 127) // 128
+    a, b = outputs[:, :n], expected[:, :n]
+    np.testing.assert_allclose(a, b, rtol=0, atol=1e-6)
+    return float(np.max(np.abs(a - b)))
+
+
 def compare_rows(
     device,
     *,
@@ -135,11 +176,13 @@ def compare_rows(
     wide=False,
     half=False,
     vp=False,
+    vp_update=False,
     cap=64,
 ):
     from statistics import median
     from .xh2_link import Linked
 
+    vp = vp or vp_update
     half = half or vp
     wide = wide or half
     batched = batched or wide
@@ -154,7 +197,8 @@ def compare_rows(
             batched=wide or (batched and i),
             wide=half or (wide and i),
             half=vp or (half and i),
-            vp=vp and i,
+            vp=vp_update or (vp and i),
+            vp_update=vp_update and i,
         )
         for i in (False, True)
     ]
@@ -176,8 +220,8 @@ def compare_rows(
         a, b = [m.get_output(name).numpy() for m in mods]
         if half and name == "delta_state":
             if vp:
-                a = unpack_history(a)
-            b = unpack_history(b, vp=vp)
+                a = unpack_history(a, vp=vp_update)
+            b = unpack_history(b, vp=vp, vp_update=vp_update)
             np.testing.assert_array_equal(
                 a[..., :128].astype("f2").astype("f"), b[..., :128]
             )
@@ -201,6 +245,7 @@ def compare_rows(
                 np.testing.assert_array_equal(
                     a[..., region].view("u4"), b[..., region].view("u4")
                 )
+        return b
 
     if vp:
         raw = np.empty(mods[1].workspace_size, np.uint8)
@@ -236,11 +281,22 @@ def compare_rows(
                         f"First invocation timed out at position {i}, variant {j}"
                     ) from e
             for name in mods[0].outputs:
-                check(name, f"first {i}")
+                result = check(name, f"first {i}")
+                if vp_update and name == "delta_state":
+                    delta = result[..., 128:256]
             if vp:
-                mods[1].manager.workspace.copy_to_host(raw)
+                mods[0 if vp_update else 1].manager.workspace.copy_to_host(raw)
                 err = check_vp_scores(raw, keys, current["q"], current["k"], i)
                 peaks["dots"] = max(peaks.get("dots", 0.0), err)
+                if vp_update:
+                    from .qwen35_delta import PREFIX
+
+                    mods[1].manager.workspace.copy_to_host(raw)
+                    if i >= PREFIX:
+                        error = check_weighted(raw, delta, i)
+                        peaks["weighted"] = max(peaks.get("weighted", 0.0), error)
+                    else:
+                        check_vp_scores(raw, keys, current["q"], current["k"], i)
                 keys[:, i] = current["k"]
         times = [[], []]
         for r in range(
@@ -282,6 +338,7 @@ def compare_rows(
         bitwise=not half and (not batched or wide),
         half=half,
         vp=vp,
+        vp_update=vp_update,
         wide=wide,
         guards=True,
     )
@@ -375,7 +432,15 @@ if __name__ == "__main__":
     p.add_argument("--tokens", type=int, default=6)
     p.add_argument("--refs", nargs="+", type=Path)
     p.add_argument("-o", type=Path, required=True)
+    p.add_argument(
+        "--vp-update",
+        action="store_true",
+        help="Use VP weighted histories with 256-row capacity",
+    )
     args = p.parse_args()
+    if args.vp_update and args.capacity != 256:
+        p.error("--vp-update requires --capacity 256")
+    args.vp_history |= args.vp_update
     if (
         sum(
             (
@@ -420,6 +485,7 @@ if __name__ == "__main__":
                 wide=args.wide_history,
                 half=args.half_history,
                 vp=args.vp_history,
+                vp_update=args.vp_update,
                 cap=args.capacity,
             )
             if args.paired

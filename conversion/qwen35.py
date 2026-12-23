@@ -433,6 +433,7 @@ class TextModel:
         batched_history=False,
         half_history=False,
         vp_history=False,
+        vp_update=False,
         wide_history=True,
         interleaved=True,
         grouped_attention=True,
@@ -488,6 +489,8 @@ class TextModel:
             or (chunk_size > 1 and not self.fused)
         ):
             raise ValueError("Invalid prefill chunk size or program")
+        if vp_update and not vp_history:
+            raise ValueError("VP update requires VP history")
         if vp_history and not half_history:
             raise ValueError("VP history requires FP16 history")
         if half_history and not (batched_history and wide_history):
@@ -509,6 +512,7 @@ class TextModel:
                 wide=batched_history and wide_history,
                 half=half_history,
                 vp=vp_history,
+                vp_update=vp_update,
             )
         self.paired = linked if paired is None else paired
         if self.paired:
@@ -830,8 +834,14 @@ if __name__ == "__main__":
         action="store_true",
         help="Use XH2 vector history dots (implies FP16 history, changes rounding, capacity must be a multiple of 16 up to 256)",
     )
+    run.add_argument(
+        "--vp-update",
+        action="store_true",
+        help="Use VP weighted histories with 256-row capacity",
+    )
     args = parser.parse_args()
     if args.action == "run":
+        args.vp_history |= args.vp_update
         args.half_history |= args.vp_history
     if args.action == "run" and args.half_history and args.second_device is not None:
         parser.error("--half-history requires a single device")
@@ -883,6 +893,7 @@ if __name__ == "__main__":
                 batched_history=args.batched_history,
                 half_history=args.half_history,
                 vp_history=args.vp_history,
+                vp_update=args.vp_update,
                 split_rms=args.split_rms,
                 te_controls=args.te_controls,
             )
