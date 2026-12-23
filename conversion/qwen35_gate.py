@@ -12,15 +12,17 @@ from .pointwise import activation4, exp_setup, gate4
 from .qwen35_history import _pairs
 from .qwen35_kernels import Kernel, parallel, partition, tensor
 from .qwen35_te import N, WIDTH, GROUP, _rows, _offset, _split_scale, _stripes, pack
-from .qwen35_wide import out4, reconstruct4, tile
+from .qwen35_wide import out4, reconstruct4, tile, paired_four
 
 
 @lru_cache(None, typed=True)
-def gate_pack(op, *, row=0, chunk=1):
+def gate_pack(op, *, row=0, chunk=1, paired=False):
     """Each hart owns one complete 64-channel group, including its scale."""
     if op not in ("swiglu", "sigmoid_mul"):
         raise ValueError("Unknown attention gate")
     projected = op == "swiglu"
+    if paired and not projected:
+        raise ValueError("Only projected gates can share a value product")
     x = _rows("y0", N, row, chunk) if projected else tensor("x", (1, N))
     c = Kernel(
         [x, tensor("b", (1, N))],
@@ -29,6 +31,9 @@ def gate_pack(op, *, row=0, chunk=1):
     c.i("ld", 19, 5, WORKSPACE_OFFSET)
     if projected:
         _offset(c, 10, row)
+        if paired:
+            c.li(6, 4 * N)
+            c.r("add", 10, 10, 6)
     for ptr, size in [(10, 2 if projected else 4), (11, 4), (19, 4)]:
         partition(c, ptr, GROUP * size)
     # Harts 0..15 fill tile 0. Harts 16..31 fill tile 1.
@@ -45,7 +50,10 @@ def gate_pack(op, *, row=0, chunk=1):
     exp_setup(c)
     c.li(21, 0x37800000)  # FP32 2**-16, the packer's peak floor.
     with c.loop(7, GROUP // 4):
-        if projected:
+        if paired:
+            c.li(22, 2 * N)
+            paired_four(c, 10, 12)
+        elif projected:
             reconstruct4(c, 10)
             for i, f in enumerate((4, 11, 15, 29)):
                 c.fp("add", 12 + i, 0, f)

@@ -5,29 +5,10 @@ from inference.xh2_te_codegen import WORKSPACE_OFFSET
 from inference.xh2_vector import _branch
 from .qwen35_kernels import Kernel, parallel, partition
 from .qwen35_te import N, WIDTH, GROUP, _rows, _offset, _split_scale, _stripes
-from .qwen35_wide import out4
+from .qwen35_wide import out4, paired_four
 from .qwen35_gate import _peak4
 from .qwen35_swiglu import _two_inputs, swiglu
 from .pointwise import activation4, exp_setup
-
-
-def _paired_inputs(c, gate, up):
-    """Read two FP16 rows for each result, preserving exp_setup constants."""
-    for ptr, dst in ((gate, 12), (up, 26)):
-        c.r("add", 20, ptr, 22)
-        c.i("ld", 23, ptr, 0)
-        c.i("ld", 24, 20, 0)
-        for j in range(4):
-            for i, f in enumerate((dst + j, 1 + j)):
-                c.word(122 << 25 | (23 + i) << 15 | f << 7 | 83, "fp_raw")
-                if j < 3:
-                    c.i("srli", 23 + i, 23 + i, 16)
-        for j in range(4):
-            for f in (dst + j, 1 + j):
-                c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
-        for j in range(4):
-            c.fma(dst + j, 1 + j, 6)
-        c.add(ptr, 8)
 
 
 @lru_cache(None, typed=True)
@@ -86,7 +67,8 @@ def mlp_pack(*, row=0, chunk=1, paired=False):
         c.li(21, 0x37800000)  # peak floor 2**-16
         with c.loop(7, 16):
             if paired:
-                _paired_inputs(c, 10, 11)
+                paired_four(c, 10, 12)
+                paired_four(c, 11, 26)
             else:
                 _two_inputs(c, 10, 11)
             activation4(c, "swiglu")

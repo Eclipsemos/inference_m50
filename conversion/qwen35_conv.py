@@ -19,13 +19,19 @@ def packed_weights(w):
     return bits.reshape(-1, 4, 4).swapaxes(1, 2).copy()
 
 
-def _state_pair(c, ptr):
+def _state_pair(c, ptr, paired):
     # f16..25 hold activation constants. Reconstruct the four channels
     # using the same order as reduce4 and pack two pairs for the state shift.
-    from .qwen35_wide import reconstruct4
+    from .qwen35_wide import reconstruct4, paired_four
 
-    reconstruct4(c, ptr)
-    for i, f in enumerate((4, 11, 15, 29)):
+    if paired:
+        c.li(22, 2 * N)
+        paired_four(c, ptr, 12)
+        regs = (12, 13, 14, 15)
+    else:
+        reconstruct4(c, ptr)
+        regs = (4, 11, 15, 29)
+    for i, f in enumerate(regs):
         c.word(112 << 25 | f << 15 | (23 + i) << 7 | 83, "fp_raw")
         c.word(32 << 20 | (23 + i) << 15 | 1 << 12 | (23 + i) << 7 | 19, "slli")
     for j in range(2):
@@ -34,20 +40,26 @@ def _state_pair(c, ptr):
 
 
 @lru_cache(None, typed=True)
-def projected_conv(*, row=0, chunk=1):
+def projected_conv(*, row=0, chunk=1, paired=False):
+    products = 2 if paired else 3
     c = Kernel(
         [
-            *[_rows(f"y{i}", N, row, chunk) for i in range(3)],
+            *[_rows(f"y{i}", N, row, chunk) for i in range(products)],
             tensor("w", (1536, 4, 4), "int16"),
         ],
         [tensor("y", (1, 6144)), tensor("conv_state", (6144, 3))],
     )
-    for j in range(3):
+    for j in range(products):
         _offset(c, 10 + j, row)
         partition(c, 10 + j, 128)
         c.add(3 + j, 0, 10 + j)
+    if paired:
+        # Q and K occupy successive two-row bands. V starts the other product.
+        c.li(6, 4 * N)
+        c.add(5, 0, 4)
+        c.r("add", 4, 3, 6)
     for j, width in enumerate((8, 4, 12)):
-        c.add(11 + j, 0, 13 + j)
+        c.add(11 + j, 0, 10 + products + j)
         partition(c, 11 + j, width * 64)
     c.const(0, 0)
     c.const(6, 1 / 64)
@@ -56,7 +68,7 @@ def projected_conv(*, row=0, chunk=1):
         with c.loop(7, 16):
             for j in range(6):
                 c.i("ld", 14 + j, 13, 8 * j)
-            _state_pair(c, 3)
+            _state_pair(c, 3, paired)
             for j in range(2):
                 _shift_history(c, start=14 + 3 * j, current=20 + j, offset=24 * j)
             for t in range(4):

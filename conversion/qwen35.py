@@ -495,6 +495,7 @@ class TextModel:
         packed_mlp=True,
         row_head=False,
         paired_mlp=None,
+        paired_qkv=None,
         unit_norm=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
@@ -643,6 +644,15 @@ class TextModel:
                 raise ValueError("Paired MLP requires linked resident packed decoding")
             with np.load(paired_mlp, allow_pickle=False) as tiles:
                 programs = pair_mlp(programs, tiles)
+        if paired_qkv is not None:
+            from .qwen35_paired_qkv import upgrade as pair_qkv
+
+            if not (linked and self.resident and projected_conv and packed_gate):
+                raise ValueError(
+                    "Paired QKV requires linked resident projected convolution and packed gates"
+                )
+            with np.load(paired_qkv, allow_pickle=False) as tiles:
+                programs = pair_qkv(programs, tiles)
         if row_head:
             from .qwen35_row import upgrade as upgrade_head
 
@@ -921,6 +931,11 @@ if __name__ == "__main__":
     run.add_argument("--linked", action="store_true")
     run.add_argument("--row-head", action="store_true")
     run.add_argument(
+        "--paired-qkv",
+        type=Path,
+        help="Experimental calibrated QK and value/gate weights, changes scores",
+    )
+    run.add_argument(
         "--paired-mlp",
         type=Path,
         help="Experimental calibrated gate/up weights for this 0.8B model, changes scores",
@@ -995,6 +1010,7 @@ if __name__ == "__main__":
             args.history
             or args.row_head
             or args.paired_mlp is not None
+            or args.paired_qkv is not None
             or args.device_greedy
             or args.split_rms
             or args.te_controls
@@ -1015,6 +1031,7 @@ if __name__ == "__main__":
                 vp_attention=args.vp_attention,
                 row_head=args.row_head,
                 paired_mlp=args.paired_mlp,
+                paired_qkv=args.paired_qkv,
                 split_rms=args.split_rms,
                 te_controls=args.te_controls,
             )

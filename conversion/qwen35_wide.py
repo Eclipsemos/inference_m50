@@ -44,6 +44,24 @@ def _reconstruct(c, ptr, lanes, *, stride=False):
         c.fma(out, b, 6)
 
 
+def paired_four(c, ptr, dst):
+    """Reduce two FP16 rows with stride x22 and scale f6. Preserve exp constants."""
+    c.r("add", 20, ptr, 22)
+    c.i("ld", 23, ptr, 0)
+    c.i("ld", 24, 20, 0)
+    for j in range(4):
+        for i, f in enumerate((dst + j, 1 + j)):
+            c.word(122 << 25 | (23 + i) << 15 | f << 7 | 83, "fp_raw")
+            if j < 3:
+                c.i("srli", 23 + i, 23 + i, 16)
+    for j in range(4):
+        for f in (dst + j, 1 + j):
+            c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
+    for j in range(4):
+        c.fma(dst + j, 1 + j, 6)
+    c.add(ptr, 8)
+
+
 def reduce4(c, ptr):
     """Read four columns of four FP16 rows, with x22 preloaded."""
     reconstruct4(c, ptr, (8, 12, 16, 20), stride=False)

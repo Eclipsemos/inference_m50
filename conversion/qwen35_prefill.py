@@ -41,6 +41,7 @@ def expand(steps, chunk=CHUNK):
         raise ValueError("Invalid batch of positions")
     products = set()
     paired_products = set()
+    paired_values = set()
     compact = set()
     for s in steps:
         ins, outs = _layout(s.data)
@@ -98,6 +99,9 @@ def expand(steps, chunk=CHUNK):
             projected = ins[0][0] == "y0"
             if (s.inputs[0] in products) != projected or s.inputs[1] in products:
                 raise ValueError("Unexpected attention gate inputs")
+            if s.inputs[0] in paired_values:
+                options["paired"] = True
+                paired_values.remove(s.inputs[0])
             builder, args = gate_pack, ("swiglu" if projected else "sigmoid_mul",)
             options["chunk"] = 1
         elif s.data == mlp_pack(paired=True):
@@ -128,6 +132,19 @@ def expand(steps, chunk=CHUNK):
                 options.update(sparse_write=True, wide=True)
             elif s.data == pack(*args, sparse_write=True, **options):
                 options["sparse_write"] = True
+        elif s.data == projected_conv(paired=True):
+            if (
+                len(s.inputs) != 3
+                or len(set(s.inputs[:2])) != 2
+                or not products.issuperset(s.inputs[:2])
+                or s.inputs[2] in products
+                or paired_products.intersection(s.inputs[:2])
+            ):
+                raise ValueError("Expected two paired QK and value/gate products")
+            paired_products.update(s.inputs[:2])
+            paired_values.add(s.inputs[1])
+            builder, args = projected_conv, ()
+            options.update(chunk=1, paired=True)
         elif s.data == projected_conv():
             if not products.issuperset(s.inputs[:3]) or s.inputs[3] in products:
                 raise ValueError("Unexpected projected convolution inputs")
@@ -179,7 +196,9 @@ def expand(steps, chunk=CHUNK):
             options["chunk"] = chunk
         for i in range(chunk):
             yield s, i, builder(*args, row=i, **options) if builder else s.data
-    # Each paired gate/up product replaces two logical projections.
+    if paired_values:
+        raise ValueError("Missing paired attention gate")
+    # Each paired product replaces two logical projections.
     count = len(products) + len(paired_products)
     controls_count = sum(n.endswith(".ab.te") for n in products)
     if controls_count and (controls_count, count, len(compact)) != (18, 354, 0):

@@ -31,7 +31,11 @@ CALIBRATION = [
 ]
 
 
-def collect(path, tokenizer, device, *, mlp=False):
+def collect(path, tokenizer, device, *, mlp=False, qkv=False):
+    from .qwen35_paired_qkv import LAYERS
+
+    if mlp and qkv:
+        raise ValueError("Choose one projection family")
     from tokenizers import Tokenizer
 
     model = TextModel(
@@ -52,6 +56,8 @@ def collect(path, tokenizer, device, *, mlp=False):
     # Keep final alive across the vocabulary kernels. The normal planner may
     # reuse its storage once the projection input is packed.
     keys = [f"layers.{j}.ff_gate.a0" for j in range(24)] if mlp else ["final"]
+    if qkv:
+        keys = [f"layers.{i}.qkv.a0" for i in LAYERS]
     outputs = (*p.outputs, *keys)
     layout = plan(
         p.steps,
@@ -68,7 +74,7 @@ def collect(path, tokenizer, device, *, mlp=False):
         for token in tok.encode(text, add_special_tokens=False).ids:
             model.forward(token)
             pipe = model.session.pipelines[0]
-            if mlp:
+            if mlp or qkv:
                 a = np.stack(
                     [
                         pipe.read(k).view(np.float16).reshape(4, 2048)[:2, :1024]
@@ -78,10 +84,10 @@ def collect(path, tokenizer, device, *, mlp=False):
                 rows.append(a[:, 0] + a[:, 1] / 64)
             else:
                 rows.append(pipe.read("final").copy())
-    if mlp:
+    if mlp or qkv:
         x = np.stack(rows)
         if not np.isfinite(x).all():
-            raise ValueError("Nonfinite feedforward input")
+            raise ValueError("Nonfinite projection input")
         return x
     x = np.concatenate(rows)
     if not np.isfinite(x).all() or x.shape[1] != 1024 or x.dtype != np.float32:
@@ -93,7 +99,13 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path)
     parser.add_argument("tokenizer", type=Path)
-    parser.add_argument(
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--qkv",
+        action="store_true",
+        help="Collect inputs of all 18 linear attention layers",
+    )
+    group.add_argument(
         "--mlp",
         action="store_true",
         help="Collect packed gate/up inputs for all 24 layers",
@@ -102,7 +114,7 @@ if __name__ == "__main__":
     parser.add_argument("-o", type=Path, required=True)
     args = parser.parse_args()
     before = rt.free_bytes(args.device)
-    values = collect(args.path, args.tokenizer, args.device, mlp=args.mlp)
+    values = collect(args.path, args.tokenizer, args.device, mlp=args.mlp, qkv=args.qkv)
     if before != rt.free_bytes(args.device):
         raise ValueError("Device memory changed")
     with args.o.open("xb") as f:
