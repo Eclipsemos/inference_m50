@@ -1,10 +1,18 @@
 """Pack the MLP result directly from residual or paired TE projections."""
 
 from functools import lru_cache
-from inference.xh2_te_codegen import WORKSPACE_OFFSET
 from inference.xh2_vector import _branch
-from .qwen35_kernels import Kernel, parallel, partition
-from .qwen35_te import N, WIDTH, GROUP, _rows, _offset, _split_scale, _stripes
+from .qwen35_kernels import Kernel, parallel
+from .qwen35_te import (
+    N,
+    WIDTH,
+    GROUP,
+    PACK_SCRATCH,
+    _rows,
+    _offset,
+    _split_scale,
+    _stripes,
+)
 from .qwen35_wide import out4, paired_four
 from .qwen35_gate import _peak4, second_band
 from .qwen35_swiglu import _two_inputs, swiglu
@@ -22,8 +30,7 @@ def mlp_pack(*, row=0, chunk=1, paired=False, combine=False):
         [_rows(k, N, row, chunk) for k in ports],
         pointers=(*range(10, 10 + len(widths)), *range(14, 14 + len(ports))),
     )
-    c.i("ld", 19, 5, WORKSPACE_OFFSET)
-    partition(c, 19, 4 * GROUP)
+    c.li(19, PACK_SCRATCH)
     for i in range(4):
         if i < len(widths):
             _offset(c, 10 + i, row)
@@ -93,7 +100,7 @@ def mlp_pack(*, row=0, chunk=1, paired=False, combine=False):
         for j, (src, _) in enumerate(saved):
             dst = 10 + j
             c.add(dst, 0, src)
-    return parallel(c, "qwen35_te_pack", workspace=N * 4)
+    return parallel(c, "qwen35_te_pack")
 
 
 def fuse(programs):

@@ -10,7 +10,6 @@ from inference import xh2_runtime as rt
 from .qwen35_te import pack
 from .qwen35_gate import gate_pack, gate4, tile
 from .verify_history import guarded, check_guards
-from .verify_te import PAD, FILL
 from .xh2_link import Linked
 
 
@@ -27,10 +26,8 @@ def measure(device, chunk, row, op):
     option = rt.Option(device)
     *mods, m = [rt.load_bytes(d, option) for d in [*data, fused]]
     guards = [g for mod in [*mods, m] for g in guarded(mod)]
-    b = m.device.allocate(m.workspace_size + 2 * PAD)
-    b.copy_from_host(np.full(b.size, FILL, np.uint8))
-    m.manager.workspace = b.slice(PAD, m.workspace_size)
-    guards.append(b)
+    if m.workspace_size:
+        raise ValueError("Expected hart-local activation storage")
     gate = mods[-3]
     if projected:
         mods[0].set_dev_input("y0", m.get_dev_input("y0"))

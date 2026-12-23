@@ -11,7 +11,6 @@ from .qwen35_te import pack_down
 from .qwen35_mlp import mlp_pack
 from .qwen35_swiglu import swiglu
 from .verify_history import guarded, check_guards
-from .verify_te import PAD, FILL
 from .xh2_link import Linked
 
 
@@ -23,10 +22,8 @@ def measure(device, chunk, row, *, paired=False):
     option = rt.Option(device)
     *mods, m = [rt.load_bytes(d, option) for d in [*data, fused]]
     guards = [g for mod in [*mods, m] for g in guarded(mod)]
-    b = m.device.allocate(m.workspace_size + 2 * PAD)
-    b.copy_from_host(np.full(b.size, FILL, np.uint8))
-    m.manager.workspace = b.slice(PAD, m.workspace_size)
-    guards.append(b)
+    if m.workspace_size:
+        raise ValueError("Expected hart-local activation storage")
     if not paired:
         for k in m.inputs:
             mods[0].set_dev_input(k, m.get_dev_input(k))

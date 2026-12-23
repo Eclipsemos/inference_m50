@@ -41,7 +41,7 @@ class ScalePackTests(unittest.TestCase):
         self.assertEqual(
             _layout(scale_pack())[1], _layout(original[0].steps[1].data)[1]
         )
-        self.assertEqual(_section(scale_pack())[0]["workspace"]["size"], 4224)
+        self.assertEqual(_section(scale_pack())[0]["workspace"]["size"], 128)
         self.assertIs(fuse_packing(fused), fused)
         self.assertTrue(link([scale_pack(), scale_pack()]))
 

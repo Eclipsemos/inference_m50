@@ -23,7 +23,7 @@ def verify(device, chunk, row, gate):
     option = rt.Option(device)
     a, b = [rt.load_bytes(d, option) for d in codes]
     guards = [g for mod in (a, b) for g in guarded(mod)]
-    if gate:
+    if b.workspace_size:
         work = b.device.allocate(b.workspace_size + 2 * PAD)
         work.copy_from_host(np.full(work.size, FILL, np.uint8))
         b.manager.workspace = work.slice(PAD, b.workspace_size)

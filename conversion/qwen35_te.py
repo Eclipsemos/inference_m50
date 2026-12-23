@@ -15,6 +15,12 @@ CHUNK = 4
 CHUNKS = (4, 8, 16)
 
 
+# The XH2 startup code initializes each hart's private stack at 0x1007e00.
+# Generated packing kernels are leaf routines with no stack frame. Reserve
+# the last 64 FP32 values below the initial SP for one hart's activation.
+PACK_SCRATCH = 0x1007E00 - GROUP * 4
+
+
 def _offset(c, ptr, row):
     if type(row) is not int or not 0 <= row < max(CHUNKS):
         raise ValueError("Invalid prefill row")

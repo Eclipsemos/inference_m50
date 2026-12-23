@@ -76,20 +76,17 @@ def scale_pack(*, row=0, chunk=1):
     """Normalize one 32-value stripe per hart. Share peak with its sibling."""
     from inference.xh2_te_codegen import WORKSPACE_OFFSET, _issue
     from inference.xh2_te import _barrier
-    from .qwen35_te import N, _rows, _offset, _split_scale, _stripes
+    from .qwen35_te import N, PACK_SCRATCH, _rows, _offset, _split_scale, _stripes
 
     c = Kernel(
         [tensor("x", (1, WIDTH)), tensor("weight", (WIDTH,)), tensor("sums", (32,))],
         [_rows("te_padded", N, row, chunk)],
     )
-    c.i("ld", 19, 5, WORKSPACE_OFFSET)
-    # Each hart writes 128 bytes and one peak. Adjacent harts in a pair
-    # share a tile, so the peak exchange needs only a tile barrier.
-    for ptr in (10, 11, 19):
+    # Keep the stripe private. Only the peaks cross the tile barrier.
+    c.li(19, PACK_SCRATCH)
+    for ptr in (10, 11):
         partition(c, ptr, 128)
     c.i("ld", 20, 5, WORKSPACE_OFFSET)
-    c.li(6, 4096)
-    c.r("add", 20, 20, 6)
     partition(c, 20, 4)
     _inverse(c)
     c.const(0, 0)
@@ -132,7 +129,7 @@ def scale_pack(*, row=0, chunk=1):
     _split_scale(c, True)
     c.const(9, 1)
     _stripes(c)
-    return parallel(c, "qwen35_te_pack", workspace=4096 + 128)
+    return parallel(c, "qwen35_te_pack", workspace=128)
 
 
 def fuse_packing(programs):

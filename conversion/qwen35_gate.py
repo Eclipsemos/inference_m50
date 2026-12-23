@@ -4,14 +4,23 @@ from collections import Counter
 from dataclasses import replace
 from functools import lru_cache
 
-from inference.xh2_te_codegen import WORKSPACE_OFFSET
 from inference.xh2_vector import _branch
 from .block import Step
 from .graph import plan
 from .pointwise import activation4, exp_setup, gate4
 from .qwen35_history import _pairs
 from .qwen35_kernels import Kernel, parallel, partition, tensor
-from .qwen35_te import N, WIDTH, GROUP, _rows, _offset, _split_scale, _stripes, pack
+from .qwen35_te import (
+    N,
+    WIDTH,
+    GROUP,
+    PACK_SCRATCH,
+    _rows,
+    _offset,
+    _split_scale,
+    _stripes,
+    pack,
+)
 from .qwen35_wide import out4, reconstruct4, tile, paired_four
 
 
@@ -31,13 +40,13 @@ def gate_pack(op, *, row=0, chunk=1, paired=False, combine=False):
             for k in (("te_padded",) if combine else ("te_padded", "te_padded_1"))
         ],
     )
-    c.i("ld", 19, 5, WORKSPACE_OFFSET)
+    c.li(19, PACK_SCRATCH)
     if projected:
         _offset(c, 10, row)
         if paired:
             c.li(6, 4 * N)
             c.r("add", 10, 10, 6)
-    for ptr, size in [(10, 2 if projected else 4), (11, 4), (19, 4)]:
+    for ptr, size in [(10, 2 if projected else 4), (11, 4)]:
         partition(c, ptr, GROUP * size)
     # Harts 0..15 fill tile 0. Harts 16..31 fill tile 1.
     if combine:
@@ -79,7 +88,7 @@ def gate_pack(op, *, row=0, chunk=1, paired=False, combine=False):
     _split_scale(c, True)
     c.const(9, 1)
     _stripes(c, GROUP, single=combine)
-    return parallel(c, "qwen35_te_pack", workspace=4 * N)
+    return parallel(c, "qwen35_te_pack")
 
 
 def second_band(c):
