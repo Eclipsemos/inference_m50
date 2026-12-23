@@ -48,6 +48,7 @@ def profile(
     count,
     *,
     early_vp=False,
+    ring_conv=False,
     paired_mlp=None,
     paired_qkv=None,
     combined=None,
@@ -67,6 +68,7 @@ def profile(
         vp_update=True,
         vp_attention=True,
         early_vp=early_vp,
+        ring_conv=ring_conv,
         paired_mlp=paired_mlp,
         paired_qkv=paired_qkv,
         combined=combined,
@@ -132,6 +134,7 @@ def main():
     parser.add_argument("--paired-qkv", type=Path)
     parser.add_argument("--combined", type=Path)
     parser.add_argument("--early-vp", action="store_true")
+    parser.add_argument("--ring-conv", action="store_true")
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--tokens", type=int, default=24)
     parser.add_argument("-o", "--output", type=Path, required=True)
@@ -147,9 +150,18 @@ def main():
     from .compare_m50 import sha
 
     data = profile(
-        args.program, args.device, args.tokens, early_vp=args.early_vp, **weights
+        args.program,
+        args.device,
+        args.tokens,
+        early_vp=args.early_vp,
+        ring_conv=args.ring_conv,
+        **weights,
     )
-    data.update(early_vp=args.early_vp, program_sha256=sha(args.program))
+    data.update(
+        early_vp=args.early_vp,
+        ring_conv=args.ring_conv,
+        program_sha256=sha(args.program),
+    )
     if weights:
         data["weight_sha256"] = {name: sha(p) for name, p in weights.items()}
     after = rt.free_bytes(args.device)
