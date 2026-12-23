@@ -70,16 +70,8 @@ def activation_value(c, op, *, register=False):
         c.fp("mul", 3, 3, 2)
 
 
-def activation4(c, op):
-    """Four independent activations, f12..15 gates, f26..29 multipliers.
-    f16..25 retain exp_setup constants. Preserves f0, f6 and x22.
-    """
-    if op not in ("silu", "swiglu", "sigmoid_mul"):
-        raise ValueError("Unsupported interleaved activation")
-    for i in range(4):
-        c.fp("sub", 8 + i, 0, 12 + i)
-    for i in range(4):
-        c.fp("min", 8 + i, 8 + i, 12 + i)
+def exp_negative4(c):
+    """Independent exp(f8..11). Preserves f0, f6, f12..29 and x22."""
     for i in range(4):
         c.fp("max", 8 + i, 8 + i, 16)
     for i in range(4):
@@ -108,6 +100,19 @@ def activation4(c, op):
         c.fp("add", 1 + i, 1 + i, 25)
     for i in range(4):
         c.fp("mul", 8 + i, 1 + i, 8 + i)
+
+
+def activation4(c, op):
+    """Four independent activations, f12..15 gates, f26..29 multipliers.
+    f16..25 retain exp_setup constants. Preserves f0, f6 and x22.
+    """
+    if op not in ("silu", "swiglu", "sigmoid_mul"):
+        raise ValueError("Unsupported interleaved activation")
+    for i in range(4):
+        c.fp("sub", 8 + i, 0, 12 + i)
+    for i in range(4):
+        c.fp("min", 8 + i, 8 + i, 12 + i)
+    exp_negative4(c)
     for i in range(4):
         c.fp("add", 1 + i, 25, 8 + i)
     for i in range(4):

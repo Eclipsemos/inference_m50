@@ -74,7 +74,7 @@ def replay(model, row, *, full=False):
     return dict(tokens=tokens, seconds=seconds, misses=misses, scores=scores)
 
 
-def run(path, device, data, refs, rounds):
+def run(path, device, data, refs, rounds, *, vp_attention=False):
     if rounds < 1 or [r["ids"] for r in data["rows"]] != list(PROMPTS):
         raise ValueError("Expected both reference prompts and at least one round")
     models = []
@@ -92,6 +92,7 @@ def run(path, device, data, refs, rounds):
             half_history=True,
             vp_history=True,
             vp_update=update,
+            vp_attention=update and vp_attention,
         )
         m.bind()
         m.bind_greedy()
@@ -120,7 +121,12 @@ def run(path, device, data, refs, rounds):
                 dict(prompt=j, first=first, original=results[0], scheduled=results[1])
             )
     return dict(
-        device=device, rounds=rounds, reference=reference_checks, full=full, pairs=pairs
+        device=device,
+        vp_attention=vp_attention,
+        rounds=rounds,
+        reference=reference_checks,
+        full=full,
+        pairs=pairs,
     )
 
 
@@ -128,6 +134,11 @@ if __name__ == "__main__":
     p = ArgumentParser(description=__doc__)
     p.add_argument("model", type=Path)
     p.add_argument("source", type=Path)
+    p.add_argument(
+        "--vp-attention",
+        action="store_true",
+        help="Enable VP grouped attention alongside the weighted update for the candidate",
+    )
     p.add_argument("--cpu", action="store_true")
     p.add_argument("--refs", type=Path, nargs="+")
     p.add_argument("--device", type=int, default=0)
@@ -141,7 +152,14 @@ if __name__ == "__main__":
         if not args.refs:
             p.error("Supply CPU references with --refs")
         before = rt.free_bytes(args.device)
-        result = run(args.model, args.device, data, args.refs, args.rounds)
+        result = run(
+            args.model,
+            args.device,
+            data,
+            args.refs,
+            args.rounds,
+            vp_attention=args.vp_attention,
+        )
         if before != rt.free_bytes(args.device):
             raise ValueError("Device memory changed")
     with args.o.open("x") as f:

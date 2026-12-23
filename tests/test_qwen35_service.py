@@ -72,6 +72,10 @@ class Service(unittest.TestCase):
                 ):
                     self.assertIs(model.call_args.kwargs[key], vp)
                 self.assertFalse(model.call_args.kwargs["vp_update"])
+            service.build("model", "tokenizer", [0], 0, vp_attention=True)
+            self.assertTrue(model.call_args.kwargs["vp_attention"])
+            self.assertTrue(model.call_args.kwargs["vp_history"])
+            self.assertFalse(model.call_args.kwargs["vp_update"])
             service.build("model", "tokenizer", [0], 0, vp_update=True)
             for key in (
                 "vp_update",

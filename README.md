@@ -51,7 +51,7 @@ python -m inference.hmm example.hmm
 
 [M11](docs/reports/qwen35/m11.md) 支持用 `--linked` 把 0.8B 解码图合并为每步一次提交。SatHex 卡 0 的[流式测试](docs/reports/qwen35/m11.md#m1146-合并前馈激活与下投影打包)中，每次输出 32 个 token，后摩服务 **56.07 token/s**，项目运行时加载同一后摩 GGUF 为 **61.85 token/s**，192 个输出 ID 一致。M11.31 混合精度自研包启用 `--half-history --device-greedy --split-rms --te-controls`，同轮为 **21.03 token/s**，此前有过间歇性超时。权重格式、图和生成结果有差异。实测条件及加载顺序限制见报告。
 
-[M11.56 单卡实测](docs/reports/qwen35/m11.md#m1156-向量化历史加权求和)中，32 token 流式请求的后摩服务为 **55.89 token/s**，项目运行时加载官方 GGUF 为 **63.19 token/s**，加载自编译包为 **22.58 token/s**。相同输入回放确认两种包均使用 `/dev/xh2a_ipu0`，驱动执行含等待平均每步分别为 9.55 和 42.69 ms。自编译包启用 `--vp-update` 后，192 token 请求从 17.76 提至 19.76 token/s，短请求基本持平。长输出可能改变，测试中出现过驱动超时，默认关闭。
+[M11.57 单卡实测](docs/reports/qwen35/m11.md#m1157-向量化分组查询注意力)中，32 token 流式请求的后摩服务为 **53.82 token/s**，项目运行时加载官方 GGUF 为 **62.99 token/s**，加载自编译包为 **22.76 token/s**。两种包在相同输入下均使用 `/dev/xh2a_ipu0`，驱动执行含等待平均每步分别为 9.96 和 41.03 ms。自编译包用 `--vp-update --vp-attention` 回放 192 个固定输入时，较 M11.55 提速 23.4%。长请求测试出现过驱动超时和重复性检查失败，两个选项默认关闭。
 
 M10 缩小矩阵写回范围，按列分块，并融合前馈层的投影归并与激活。与同轮重测的 M9 独立编译包相比，Qwen3.5-0.8B 和 2B 的短文本解码分别提高 **19.4% 和 28.0%**，绑定显存分别减少 **17.6% 和 4.4%**。详见 [M10 实测与复现](docs/reports/qwen35/m10.md) 和 [同一 GGUF 的运行时对照](docs/benchmarks.md#同一份后摩-gguf)。
 

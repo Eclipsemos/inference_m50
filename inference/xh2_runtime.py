@@ -276,6 +276,7 @@ class RunOption:
 
 class Module:
     vp_history = False
+    vp_cache = None
 
     @property
     def manager(self):
@@ -320,6 +321,9 @@ class Module:
         layout = describe(r, True)
         kernel = layout["kernel"]
         self.vp_history = layout["name"] == "qwen35_vp_history"
+        self.vp_cache = {"qwen35_vp_scores": "keys", "qwen35_vp_values": "values"}.get(
+            layout["name"]
+        )
         self.generated_te = layout["name"] in (
             "m53_te_matmul_2048",
             "m54_te_matmul_2048",
@@ -452,6 +456,13 @@ class Module:
 
     def _prepare(self):
         workspace = self.manager.workspace if self.workspace_size else None
+        if self.vp_cache and (
+            not workspace
+            or workspace.size < self.workspace_size
+            or workspace.ipu % 64
+            or self.get_dev_output(self.vp_cache).buffer().ipu % 64
+        ):
+            raise ValueError("VP attention requires aligned workspace and cache")
         if self.vp_history and (
             not workspace
             or workspace.size < self.workspace_size

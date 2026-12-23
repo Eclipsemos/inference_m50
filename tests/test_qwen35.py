@@ -225,7 +225,7 @@ class TensorEngine(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "VP history requires FP16"):
             TextModel(programs, vp_history=True)
         plans = []
-        for vp in (False, True):
+        for vp, attention in ((False, False), (True, False), (True, True)):
             m = TextModel(
                 programs,
                 rt.WeightManager(SimpleNamespace(device=Device())),
@@ -235,6 +235,8 @@ class TensorEngine(unittest.TestCase):
                 batched_history=True,
                 half_history=True,
                 vp_history=vp,
+                vp_update=attention,
+                vp_attention=attention,
                 split_rms=True,
                 te_controls=True,
             )
@@ -254,8 +256,15 @@ class TensorEngine(unittest.TestCase):
             self.assertEqual(count(m.chunk.linked), 72 * vp)
             self.assertEqual(sum(count(g) for g in m.greedy.linked.parts), 18 * vp)
             self.assertIs(m.greedy.plan(23), m.greedy.linked)
-            self.assertEqual(m.greedy.tiled is not None, vp)
-            if vp:
+            self.assertEqual(
+                sum(m.vp_cache is not None for m in pipe.modules), 12 * attention
+            )
+            self.assertEqual(
+                sum(m.vp_cache is not None for m, _ in m.chunk.linked.bindings),
+                48 * attention,
+            )
+            self.assertEqual(m.greedy.tiled is not None, vp and not attention)
+            if vp and not attention:
                 self.assertIs(m.greedy.plan(24), m.greedy.tiled)
                 for short, long in zip(
                     m.greedy.linked.parts, m.greedy.tiled.parts, strict=True
@@ -266,7 +275,8 @@ class TensorEngine(unittest.TestCase):
                     long.check()
             else:
                 self.assertIs(m.greedy.plan(255), m.greedy.linked)
-        self.assertEqual(*plans)
+        self.assertEqual(plans[0], plans[1])
+        self.assertEqual(plans[1], plans[2])
 
     def test_layer_split(self):
         from conversion.qwen35_split import split, SplitModel

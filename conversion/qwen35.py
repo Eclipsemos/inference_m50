@@ -434,6 +434,7 @@ class TextModel:
         half_history=False,
         vp_history=False,
         vp_update=False,
+        vp_attention=False,
         wide_history=True,
         interleaved=True,
         grouped_attention=True,
@@ -472,9 +473,16 @@ class TextModel:
                 s.data == decode_attention(self.capacity) for s in programs[0].steps
             ):
                 programs = share_scores(
-                    programs, self.capacity, grouped=grouped_attention
+                    programs,
+                    self.capacity,
+                    grouped=grouped_attention,
+                    vp_attention=vp_attention,
                 )
                 self.shared_scores = True
+        if vp_attention and (not self.shared_scores or not vp_history or tiled_scores):
+            raise ValueError(
+                "VP attention requires linked VP history and replaces tiled scores"
+            )
         # The vocabulary projection may span hundreds of steps. Only skip
         # the final norm and its consumers when updating the prefix caches.
         steps = programs[0].steps
@@ -587,6 +595,7 @@ class TextModel:
         self.tiled_scores = (
             self.capacity
             if self.shared_scores
+            and not vp_attention
             and grouped_attention
             and (vp_history if tiled_scores is None else tiled_scores)
             else None
@@ -835,13 +844,18 @@ if __name__ == "__main__":
         help="Use XH2 vector history dots (implies FP16 history, changes rounding, capacity must be a multiple of 16 up to 256)",
     )
     run.add_argument(
+        "--vp-attention",
+        action="store_true",
+        help="Experimental FP16 VP grouped attention, implies VP history, capacity 256",
+    )
+    run.add_argument(
         "--vp-update",
         action="store_true",
         help="Use VP weighted histories with 256-row capacity",
     )
     args = parser.parse_args()
     if args.action == "run":
-        args.vp_history |= args.vp_update
+        args.vp_history |= args.vp_update or args.vp_attention
         args.half_history |= args.vp_history
     if args.action == "run" and args.half_history and args.second_device is not None:
         parser.error("--half-history requires a single device")
@@ -894,6 +908,7 @@ if __name__ == "__main__":
                 half_history=args.half_history,
                 vp_history=args.vp_history,
                 vp_update=args.vp_update,
+                vp_attention=args.vp_attention,
                 split_rms=args.split_rms,
                 te_controls=args.te_controls,
             )

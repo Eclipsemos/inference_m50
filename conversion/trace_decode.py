@@ -133,8 +133,9 @@ def run(
     half_history=False,
     vp_history=False,
     vp_update=False,
+    vp_attention=False,
 ):
-    vp_history = vp_history or vp_update
+    vp_history = vp_history or vp_update or vp_attention
     half_history = half_history or vp_history
     batched_history = batched_history or half_history
     m = TextModel(
@@ -147,6 +148,7 @@ def run(
         half_history=half_history,
         vp_history=vp_history,
         vp_update=vp_update,
+        vp_attention=vp_attention,
         split_rms=True,
         te_controls=True,
     )
@@ -183,6 +185,7 @@ def run(
         half_history=half_history,
         vp_history=vp_history,
         vp_update=vp_update,
+        vp_attention=vp_attention,
     )
 
 
@@ -208,12 +211,17 @@ if __name__ == "__main__":
         help="Measure a GGUF with the token history from an independent .xh2 trace",
     )
     p.add_argument(
+        "--vp-attention",
+        action="store_true",
+        help="Experimental FP16 VP grouped attention, implies VP history, capacity 256",
+    )
+    p.add_argument(
         "--vp-update",
         action="store_true",
         help="Use VP weighted histories with 256-row capacity",
     )
     args = p.parse_args()
-    args.vp_history |= args.vp_update
+    args.vp_history |= args.vp_update or args.vp_attention
     if args.replay_trace and (
         args.vp_history or args.half_history or args.batched_history
     ):
@@ -229,6 +237,7 @@ if __name__ == "__main__":
             half_history=args.half_history,
             vp_history=args.vp_history,
             vp_update=args.vp_update,
+            vp_attention=args.vp_attention,
         )
     )
     after = rt.free_bytes(args.device)

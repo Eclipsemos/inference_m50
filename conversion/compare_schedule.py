@@ -88,8 +88,21 @@ def run(
     packed_mlp=False,
     vp_history=False,
     tiled_scores=False,
+    vp_attention=False,
     device_greedy=False,
 ):
+    if vp_attention:
+        from .qwen35_vp_gqa import START
+
+        if tiled_scores or not device_greedy:
+            raise ValueError(
+                "VP attention comparison requires --device-greedy and excludes --tiled-scores"
+            )
+        if any(len(ids) + n - 2 < START for ids in PROMPTS):
+            raise ValueError(
+                "Increase --tokens to exercise VP attention on both prompts"
+            )
+        vp_history = True
     if tiled_scores and not (vp_history and device_greedy):
         raise ValueError(
             "Tiled score comparison requires --vp-history and --device-greedy"
@@ -197,8 +210,11 @@ def run(
             or (stream_projections and bool(models)),
             stream_mlp=half or (stream_mlp and bool(models)),
             half_history=half,
-            vp_history=vp_history and (tiled_scores or bool(models)),
-            tiled_scores=tiled_scores and bool(models),
+            vp_history=vp_history and (vp_attention or tiled_scores or bool(models)),
+            vp_update=vp_attention,
+            vp_attention=vp_attention and bool(models),
+            tiled_scores=(vp_attention and not models)
+            or (tiled_scores and bool(models)),
             packed_norm=vp_history
             or packed_mlp
             or packed_gate
@@ -246,8 +262,12 @@ def run(
                     )
         executed = model.session.variants[0]
         if vp_history:
+            if vp_attention and sum(m.vp_cache is not None for m in pipe.modules) != (
+                12 if models else 0
+            ):
+                raise ValueError("Expected six VP attention pairs in candidate only")
             count = sum(m.vp_history for m in pipe.modules)
-            if count != (18 if models or tiled_scores else 0):
+            if count != (18 if models or tiled_scores or vp_attention else 0):
                 raise ValueError(
                     "Expected exactly 18 vector history kernels in candidate"
                 )
@@ -374,6 +394,10 @@ def run(
     for model in models:
         if device_greedy:
             model.bind_greedy()
+            if vp_attention and (model.greedy.tiled is not None) != (
+                model is models[0]
+            ):
+                raise ValueError("Expected tiled scores in baseline only")
             if tiled_scores and (model.greedy.tiled is not None) != (
                 model is models[1]
             ):
@@ -385,13 +409,30 @@ def run(
             first = (r + j) % 2
             values = [None, None]
             for i in (first, 1 - first):
-                values[i] = measure(models[i], ids, n)
+                try:
+                    values[i] = measure(models[i], ids, n)
+                except TimeoutError as exc:
+                    raise TimeoutError(
+                        f"Round {r}, prompt {j}, variant {i}, position {models[i].position}"
+                    ) from exc
             if vp_history:
                 for variant, value in enumerate(values):
                     signature = [value[k] for k in keys]
-                    if signature != repeats.setdefault((variant, j), signature):
+                    previous = repeats.setdefault((variant, j), signature)
+                    if signature != previous:
+                        changed = [
+                            k
+                            for k, old in zip(keys, previous, strict=True)
+                            if value[k] != old
+                        ]
+                        if "state" in changed:
+                            old = previous[keys.index("state")]
+                            changed.extend(
+                                k for k, v in value["state"].items() if v != old.get(k)
+                            )
                         raise ValueError(
-                            f"Non-repeatable VP comparison at round {r}, prompt {j}"
+                            f"Non-repeatable VP comparison at round {r}, prompt {j}, "
+                            f"variant {variant}, changed {changed}"
                         )
             for key in ("tokens",) if vp_history and not tiled_scores else keys:
                 if values[0][key] != values[1][key]:
@@ -589,6 +630,11 @@ if __name__ == "__main__":
         help="Compare scalar and experimental VP history with FP16 storage. Requires --history --split-rms --refs",
     )
     p.add_argument(
+        "--vp-attention",
+        action="store_true",
+        help="Compare grouped VP attention to tiled scores with VP updates on both sides",
+    )
+    p.add_argument(
         "--tiled-scores",
         action="store_true",
         help="Keep VP history on both sides and compare shared K reads only",
@@ -654,6 +700,7 @@ if __name__ == "__main__":
         packed_mlp=args.packed_mlp,
         vp_history=args.vp_history,
         tiled_scores=args.tiled_scores,
+        vp_attention=args.vp_attention,
         device_greedy=args.device_greedy,
         split_rms=args.split_rms,
     )

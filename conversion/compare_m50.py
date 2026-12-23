@@ -135,6 +135,7 @@ def project(
     half_history=False,
     vp_history=False,
     vp_update=False,
+    vp_attention=False,
 ):
     if independent:
         programs = parallel_attention(load(path))
@@ -153,6 +154,7 @@ def project(
             half_history=half_history,
             vp_history=vp_history,
             vp_update=vp_update,
+            vp_attention=vp_attention,
         )
         model.bind()
         if device_greedy:
@@ -260,8 +262,9 @@ def run(
     half_history=False,
     vp_history=False,
     vp_update=False,
+    vp_attention=False,
 ):
-    vp_history = vp_history or vp_update
+    vp_history = vp_history or vp_update or vp_attention
     if vp_history and gguf_only:
         raise ValueError("VP history requires a compiled package")
     half_history = half_history or vp_history
@@ -295,6 +298,7 @@ def run(
                 half_history=half_history,
                 vp_history=vp_history,
                 vp_update=vp_update,
+                vp_attention=vp_attention,
             )
         ) as url:
             resident = [rt.free_bytes(d) for d in (0, 1)]
@@ -335,6 +339,7 @@ def run(
             half_history=half_history,
             vp_history=vp_history,
             vp_update=vp_update,
+            vp_attention=vp_attention,
         ),
         free_before=before,
         rounds=rounds,
@@ -380,12 +385,17 @@ if __name__ == "__main__":
         help="Store DeltaNet keys and updates in FP16 (implies batched history, changes results)",
     )
     p.add_argument(
+        "--vp-attention",
+        action="store_true",
+        help="Experimental FP16 VP grouped attention, implies VP history, capacity 256",
+    )
+    p.add_argument(
         "--vp-update",
         action="store_true",
         help="Use VP weighted histories with 256-row capacity",
     )
     args = p.parse_args()
-    args.vp_history |= args.vp_update
+    args.vp_history |= args.vp_update or args.vp_attention
     row = run(
         args.root.resolve(),
         args.gguf,
@@ -403,6 +413,7 @@ if __name__ == "__main__":
         half_history=args.half_history,
         vp_history=args.vp_history,
         vp_update=args.vp_update,
+        vp_attention=args.vp_attention,
         device_greedy=args.device_greedy,
     )
     with args.o.open("x") as f:
