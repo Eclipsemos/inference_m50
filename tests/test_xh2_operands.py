@@ -220,9 +220,21 @@ class OperandTests(unittest.TestCase):
                     self.assertEqual(
                         [c for c in old if c[0] == 8], [c for c in new if c[0] == 8]
                     )
-                    self.assertCountEqual(
-                        [c for c in old if c[0] == 44], [c for c in new if c[0] == 44]
+
+                    def transfers(plan):
+                        return [c for c in plan if c[0] == 44 and c[2]]
+
+                    self.assertCountEqual(transfers(old), transfers(new))
+                    clears = [c for c in old if c[0] == 72]
+                    pads = [c for c in old if c[0] == 44 and not c[2]]
+                    self.assertEqual(len(clears), 4)
+                    self.assertEqual(pads, pads[:2] * 2)
+                    self.assertEqual(
+                        [c for c in new if c[0] in (44, 72) and not c[2]],
+                        [clears[0], *pads[:2]],
                     )
+                    self.assertEqual(new.count((60, 0x37)), 2)
+                    self.assertEqual(new.count((60, 0x38)), 1)
                 data = product(n, rows // 4, resident=True, strided=True, burst=True)
                 self.assertNotEqual(link([data]), link([data], staged=True))
         with self.assertRaises(ValueError):

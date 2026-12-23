@@ -70,13 +70,25 @@ def _layout(mask, half, block, i, large):
     )
 
 
-def _prepare(core, tile, half, block, parity, large=False, *, formatted=False):
+def _prepare(
+    core,
+    tile,
+    half,
+    block,
+    parity,
+    large=False,
+    *,
+    formatted=False,
+    reuse_padding=False,
+):
     # Tiles 0/1 and 2/3 alternate issuing the layout and distribution packets.
     # Both sides observe the same sequence of twelve completion events.
     mask = (0x100 + (1 << (tile * 2 + core))) << 48
     base = 0xA0000000 if large else 0
-    if block == 0:
-        event = 0x37 + parity
+    # Staged B loads never overwrite the padding source or either padding
+    # destination. Clear the source once, then fan it out to both slots.
+    event = 0x37 + parity
+    if block == 0 and (not reuse_padding or (not half and not parity)):
         yield (
             72,
             0,
@@ -89,6 +101,7 @@ def _prepare(core, tile, half, block, parity, large=False, *, formatted=False):
             0x2000000800000200 + event,
         )
         yield (60, event)
+    if block == 0 and (not reuse_padding or not half):
         yield (
             44,
             0x400000000300000F,
@@ -191,7 +204,13 @@ def _paired_groups(core, tile, half, groups, rows):
     """Use independent even/odd destinations before waiting for distribution."""
     for j in range(0, groups, 2):
         even, odd = [
-            list(_burst(_prepare(core, tile, half, j // 2, p, formatted=True)))
+            list(
+                _burst(
+                    _prepare(
+                        core, tile, half, j // 2, p, formatted=True, reuse_padding=True
+                    )
+                )
+            )
             for p in (0, 1)
         ]
         yield from even[:-12]
