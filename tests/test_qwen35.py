@@ -274,7 +274,8 @@ class TensorEngine(unittest.TestCase):
                 ):
                     frame.bind(pipe)
             plans.append(m.session.variants[0].plan)
-            self.assertEqual(len(pipe.modules), 749)
+            self.assertEqual(len(pipe.modules), 731)
+            self.assertNotIn("layers.0.conv_silu", plans[-1]["allocation"])
             self.assertEqual(len(m.greedy.linked.launches), 7)
             self.assertEqual(len(pipe.linked.trimmed), 24)
             self.assertEqual(len(pipe.prefixes[m.tail].trimmed), 24)
@@ -286,7 +287,10 @@ class TensorEngine(unittest.TestCase):
                 from conversion.projection_bytes import projections
 
                 record = json.loads((BASE.parent / "m169/weights.jsonl").read_text())
-                self.assertEqual(projections(m), record["compiled"])
+                # Fusing 18 norms eliminates one shared 128-value FP32 scale.
+                expected = record["compiled"].copy()
+                expected["constants"] -= 128 * 4
+                self.assertEqual(projections(m), expected)
 
             def count(graph):
                 graph.check()

@@ -64,16 +64,80 @@ def measure(device, chunk, row):
     )
 
 
+def measure_normalized(device, k, i):
+    from .qwen35_fused import qkv_norm
+    from .qwen35_conv import normalized_conv
+
+    opts = dict(chunk=k, row=i)
+    blobs = (
+        projected_conv(**opts),
+        qkv_norm(wide=True, unit=True),
+        normalized_conv(**opts),
+    )
+    option = rt.Option(device)
+    a, b, m = mods = [rt.load_bytes(d, option) for d in blobs]
+    guards = [g for q in mods for g in guarded(q)]
+    for key in a.inputs:
+        a.set_dev_input(key, m.get_dev_input(key))
+    b.set_dev_input("qkv", a.get_dev_output("y"))
+    b.set_input("weight", np.full(128, 128**-0.5, "f"))
+    for q in [a, m]:
+        q.get_dev_output("conv_state").set_zero()
+    times = [[], []]
+    rng = np.random.default_rng(230)
+    plans = [
+        [
+            Linked(list(blobs[:2]) * r, [a, b] * r, indexed=True),
+            Linked([blobs[-1]] * r, [m] * r, indexed=True),
+        ]
+        for r in (1, 12)
+    ]
+    for r in range(20):
+        for key, t in m.inputs.items():
+            if key == "w":
+                w = rng.normal(size=(6144, 4)).astype("f")
+                w.view("u4")[:] &= np.uint32(0xFFFF0000)
+                w[::17] = 0
+                x = packed_weights(w)
+            else:
+                x = rng.normal(size=t.shape).astype("f2")
+                if r == 2:
+                    x.fill(-0.0)
+            m.set_input(key, x)
+        for j in (r % 2, 1 - r % 2):
+            start = perf_counter_ns()
+            plans[int(r >= 4)][j].run()
+            if r >= 6:
+                times[j].append((perf_counter_ns() - start) / 12 / 1000)
+        for key in m.outputs:
+            y = m.get_output(key).numpy()
+            x = (a if key == "conv_state" else b).get_output(key).numpy()
+            if not np.isfinite(x).all():
+                raise ValueError("Invalid reference")
+            np.testing.assert_array_equal(x.view("u4"), y.view("u4"), err_msg=key)
+    check_guards(guards)
+    u = dict(
+        chunk=k, row=i, median_us=[median(t) for t in times], bitwise=True, guards=True
+    )
+    return u
+
+
 if __name__ == "__main__":
     p = ArgumentParser(description=__doc__)
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
+    p.add_argument(
+        "--normalized",
+        action="store_true",
+        help="Compare fused Q/K normalization and V output",
+    )
     args = p.parse_args()
+    run = measure_normalized if args.normalized else measure
     before = rt.free_bytes(args.device)
     tests = []
     for k in (1, 4, 8, 16):
         for i in sorted({0, k // 2, k - 1}):
-            row = measure(args.device, k, i)
+            row = run(args.device, k, i)
             tests.append(row)
             print(row, flush=True)
     after = rt.free_bytes(args.device)
@@ -84,6 +148,7 @@ if __name__ == "__main__":
             json.dumps(
                 dict(
                     device=args.device,
+                    normalized=args.normalized,
                     free_before=before,
                     free_after=after,
                     tests=tests,

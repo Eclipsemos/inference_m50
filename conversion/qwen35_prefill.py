@@ -12,7 +12,7 @@ from .qwen35_tiles import product as direct_product
 from .qwen35_swiglu import swiglu
 from .qwen35_controls import controls
 from .qwen35_rms import scale_pack
-from .qwen35_conv import projected_conv
+from .qwen35_conv import projected_conv, normalized_conv
 from .qwen35_gate import gate_pack
 from .qwen35_mlp import mlp_pack
 from .qwen35_layout import product as formatted_product
@@ -147,10 +147,11 @@ def expand(steps, chunk=CHUNK):
             paired_values.add(s.inputs[1])
             builder, args = projected_conv, ()
             options.update(chunk=1, paired=True)
-        elif s.data == projected_conv():
+        elif s.data in (projected_conv(), normalized_conv()):
             if not products.issuperset(s.inputs[:3]) or s.inputs[3] in products:
                 raise ValueError("Unexpected projected convolution inputs")
-            builder, args = projected_conv, ()
+            builder = normalized_conv if s.data == normalized_conv() else projected_conv
+            args = ()
             options["chunk"] = 1
         elif dst.endswith(".ff") and products.intersection(s.inputs):
             if not products.issuperset(s.inputs):

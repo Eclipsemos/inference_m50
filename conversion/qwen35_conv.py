@@ -65,39 +65,7 @@ def projected_conv(*, row=0, chunk=1, paired=False):
     c.const(6, 1 / 64)
     exp_setup(c)
     with c.loop(8, 3):
-        with c.loop(7, 16):
-            for j in range(6):
-                c.i("ld", 14 + j, 13, 8 * j)
-            _state_pair(c, 3, paired)
-            for j in range(2):
-                _shift_history(c, start=14 + 3 * j, current=20 + j, offset=24 * j)
-            for t in range(4):
-                c.i("ld", 22 + t, 11, 8 * t)
-            for t in range(4):
-                for i in range(4):
-                    index = 3 * i + t if t < 3 else 12 + i
-                    reg = 14 + index // 2
-                    if index % 2:
-                        c.i("srli", 30, reg, 32)
-                        reg = 30
-                    c.fp("bits", 1 + i, reg)
-                    # Expand the low BF16 halfword by zeroing the low 16
-                    # bits of the FP32 register's bit pattern.
-                    c.word(16 << 20 | (22 + t) << 15 | 1 << 12 | 31 << 7 | 19, "slli")
-                    c.fp("bits", 8 + i, 31)
-                    if i != 3:
-                        c.i("srli", 22 + t, 22 + t, 16)
-                for i in range(4):
-                    c.fp("mul", 1 + i if t else 12 + i, 1 + i, 8 + i)
-                if t:
-                    for i in range(4):
-                        c.fp("add", 12 + i, 12 + i, 1 + i)
-            for i in range(4):
-                c.fp("add", 12 + i, 12 + i, 0)
-            activation4(c, "silu")
-            out4(c, 12, (12, 13, 14, 15))
-            c.add(11, 32)
-            c.add(13, 48)
+        _stripe(c, paired)
         # Rotate the input pointers to reuse the same loop for Q, K and V.
         c.add(3, 0, 4)
         c.add(4, 0, 5)
@@ -150,4 +118,154 @@ def fuse(programs):
     )
     if any(layout[k] != p.plan[k] for k in ("feeds", "cache", "cache_bytes")):
         raise ValueError("Projected convolution changed the graph interface")
+    return {0: replace(p, steps=steps, constants=weights, plan=layout)}
+
+
+def _stripe(c, paired):
+    """Process 64 channels. x3 reads projections, x11 weights, x12 output, x13 state."""
+    with c.loop(7, 16):
+        for j in range(6):
+            c.i("ld", 14 + j, 13, 8 * j)
+        _state_pair(c, 3, paired)
+        for j in range(2):
+            _shift_history(c, start=14 + 3 * j, current=20 + j, offset=24 * j)
+        for t in range(4):
+            c.i("ld", 22 + t, 11, 8 * t)
+        for t in range(4):
+            for i in range(4):
+                index = 3 * i + t if t < 3 else 12 + i
+                reg = 14 + index // 2
+                if index % 2:
+                    c.i("srli", 30, reg, 32)
+                    reg = 30
+                c.fp("bits", 1 + i, reg)
+                # Expand the low BF16 halfword by zeroing the low 16
+                # bits of the FP32 register's bit pattern.
+                c.word(16 << 20 | (22 + t) << 15 | 1 << 12 | 31 << 7 | 19, "slli")
+                c.fp("bits", 8 + i, 31)
+                if i != 3:
+                    c.i("srli", 22 + t, 22 + t, 16)
+            for i in range(4):
+                c.fp("mul", 1 + i if t else 12 + i, 1 + i, 8 + i)
+            if t:
+                for i in range(4):
+                    c.fp("add", 12 + i, 12 + i, 1 + i)
+        for i in range(4):
+            c.fp("add", 12 + i, 12 + i, 0)
+        activation4(c, "silu")
+        out4(c, 12, (12, 13, 14, 15))
+        c.add(11, 32)
+        c.add(13, 48)
+
+
+@lru_cache(None, typed=True)
+def normalized_conv(*, row=0, chunk=1):
+    """Convolve one complete Q or K head per hart and a 64-channel V stripe."""
+    from inference.xh2_vector import _branch
+    from .qwen35_fused import _normalize
+    from .qwen35_te import STACK_TOP
+
+    c = Kernel(
+        [
+            *[_rows(f"y{i}", N, row, chunk) for i in range(3)],
+            tensor("w", (1536, 4, 4), "int16"),
+        ],
+        [
+            *(tensor(k, (16, 128)) for k in ("q", "k", "v")),
+            tensor("conv_state", (6144, 3)),
+        ],
+    )
+    for j in range(3):
+        _offset(c, 10 + j, row)
+    # Harts 0..15 own Q and 16..31 own K. x3 and x9 point to the
+    # projection rows and the normalized result of the selected head.
+    c.i("csrrs", 28, 0, 0xCF2)
+    c.i("andi", 28, 28, 31)
+    c.i("srli", 29, 28, 4)
+    c.words.append(_branch(29, 0, 12) & ~(1 << 12))
+    c.add(10, 0, 11)
+    c.add(14, 0, 15)
+    c.i("andi", 29, 28, 15)
+    for reg, stride in ((10, 256), (14, 512)):
+        c.li(6, stride)
+        c.r("mul", 6, 6, 29)
+        c.r("add", reg, reg, 6)
+    c.add(3, 0, 10)
+    c.add(9, 0, 14)
+    # Keep V and the original weight/state addresses across both Q/K passes.
+    partition(c, 12, 128)
+    partition(c, 16, 256)
+    c.add(4, 0, 12)
+    c.add(5, 0, 16)
+    c.add(1, 0, 13)
+    c.add(2, 0, 17)
+    c.add(11, 0, 13)
+    c.add(13, 0, 17)
+    for reg, stride in ((11, 1024), (13, 1536)):
+        partition(c, reg, stride)
+    scratch = STACK_TOP - 128 * 4
+    c.li(12, scratch)
+    c.const(0, 0)
+    c.const(6, 1 / 64)
+    exp_setup(c)
+    with c.loop(8, 3):
+        _stripe(c, False)
+        # Only after the second stripe, switch from private Q/K to V.
+        c.li(6, 2)
+        skip = len(c.words)
+        c.words.append(0)
+        c.add(3, 0, 4)
+        c.add(12, 0, 5)
+        for ptr, base, width in ((11, 1, 8), (13, 2, 12)):
+            c.li(6, width * 2 * N)
+            c.r("add", ptr, base, 6)
+            partition(c, ptr, width * 64)
+        c.words[skip] = _branch(8, 6, 4 * (len(c.words) - skip))
+    c.li(10, scratch)
+    c.add(12, 0, 9)
+    _normalize(c, 10, 11, 12, 128, 128, 1e-6 / 128, paired=True, wide=True, unit=True)
+    return parallel(c, "qwen35_conv_silu")
+
+
+def fuse_norm(programs):
+    """Fold a private unit-scale QKV norm into its producing convolution."""
+    from collections import Counter
+    from dataclasses import replace
+    from .block import Step
+    from .graph import plan
+    from .qwen35_fused import qkv_norm
+
+    p = programs[0]
+    uses = Counter(name for s in p.steps for name in s.inputs)
+    uses.update(p.outputs)
+    source = {}
+    target = qkv_norm(wide=True, unit=True)
+    changes = {}
+    skip = set()
+    weights = p.constants.copy()
+    for i, s in enumerate(p.steps):
+        if s.data == projected_conv():
+            source[s.outputs[0]] = i
+        if s.data != target:
+            continue
+        x, key = s.inputs
+        if x not in source or uses[x] != 1 or key not in weights:
+            continue
+        j = source[x]
+        producer = p.steps[j]
+        changes[j] = Step(
+            normalized_conv(), producer.inputs, (*s.outputs, producer.outputs[1])
+        )
+        skip.add(i)
+        uses[key] -= 1
+        if not uses[key]:
+            del weights[key]
+    if not skip:
+        return programs
+    steps = [changes.get(i, s) for i, s in enumerate(p.steps) if i not in skip]
+    layout = plan(
+        steps, weights, p.outputs, separate_tiles=p.plan.get("separate_tiles", False)
+    )
+    if any(layout[k] != p.plan[k] for k in ("feeds", "cache", "cache_bytes")):
+        raise ValueError("Normalized convolution changed the graph interface")
     return {0: replace(p, steps=steps, constants=weights, plan=layout)}

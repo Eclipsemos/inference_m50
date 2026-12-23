@@ -499,6 +499,7 @@ class TextModel:
         paired_qkv=None,
         combined=None,
         unit_norm=True,
+        normalized_conv=True,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -660,6 +661,17 @@ class TextModel:
 
             with np.load(combined, allow_pickle=False) as tiles:
                 programs = combine(programs, tiles)
+        if (
+            normalized_conv
+            and projected_conv
+            and unit_norm
+            and self.linear_wide
+            and interleaved
+            and self.wide
+        ):
+            from .qwen35_conv import fuse_norm
+
+            programs = fuse_norm(programs)
         if row_head:
             from .qwen35_row import upgrade as upgrade_head
 

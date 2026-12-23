@@ -74,3 +74,87 @@ class ProjectedConvTests(unittest.TestCase):
         for row in (True, 4, -1):
             with self.assertRaises(ValueError):
                 projected_conv(chunk=4, row=row)
+
+    def test_normalized(self):
+        from conversion.qwen35_conv import fuse_norm, normalized_conv
+        from conversion.qwen35_fused import qkv_norm
+
+        def graph(*, export=False, unit=True, constant=True):
+            p = fuse(program())[0]
+            outputs = ("q", "k", "v")
+            steps = [
+                *p.steps,
+                Step(qkv_norm(wide=True, unit=unit), ("y", "scale"), outputs),
+            ]
+            if export:
+                outputs += ("y",)
+            weights = p.constants.copy()
+            if constant:
+                weights["scale"] = np.full(128, 128**-0.5, "f")
+            return {
+                0: Program(steps, weights, outputs, plan(steps, weights, outputs), {})
+            }
+
+        p = graph()
+        result = fuse_norm(p)
+        self.assertIs(fuse_norm(result), result)
+        for other in (graph(export=True), graph(unit=False), graph(constant=False)):
+            self.assertIs(fuse_norm(other), other)
+        q = result[0]
+        self.assertEqual(
+            q.steps[-1],
+            Step(normalized_conv(), p[0].steps[-2].inputs, ("q", "k", "v", "history")),
+        )
+        self.assertEqual(q.plan["cache"], p[0].plan["cache"])
+        self.assertNotIn("scale", q.constants)
+        self.assertIn("scale", p[0].constants)
+        self.assertTrue(link([normalized_conv()] * 2, indexed=True))
+        for k in (4, 8, 16):
+            seq = expand(q.steps, k)
+            for _ in range(3):
+                self.assertIsNone(next(seq)[1])
+            for i in range(k):
+                self.assertEqual(
+                    next(seq), (q.steps[-1], i, normalized_conv(chunk=k, row=i))
+                )
+
+    def test_head_partition(self):
+        import struct
+        from collections import Counter
+        from conversion.qwen35_conv import normalized_conv
+        from conversion.trace_matmul import walk, BASE, PARAM, IO, SCHED
+        from conversion.xh2_link import _section
+        from inference.xh2_packet import parameters
+
+        for k, i in [(1, 0), (16, 15)]:
+            blob = normalized_conv(chunk=k, row=i)
+            inputs, outputs = _layout(blob)
+            image = _section(blob)[1].tobytes()
+            base = 0x1100000000
+            pitch = 1 << 24
+            segments = [
+                (PARAM, parameters(SCHED, 0x1500000000, IO, 8)),
+                (IO, struct.pack("<8Q", *[base + j * pitch for j in range(8)])),
+                (BASE, image),
+            ]
+            writes = Counter()
+
+            def record(addr, n, write):
+                j, off = divmod(addr - base, pitch)
+                self.assertIn(j, range(8))
+                self.assertLessEqual(off + n, (inputs + outputs)[j][1].size)
+                if write:
+                    self.assertGreaterEqual(j, 4)
+                    writes[j, off] += 1
+                elif j < 3:
+                    self.assertEqual(off // (4 * 4096), i)
+                return 0
+
+            for h in range(32):
+                list(walk(image, h, segments, access=record))
+            expected = Counter(
+                (j, off)
+                for j, (_, info) in enumerate(outputs, 4)
+                for off in range(0, info.size, 8)
+            )
+            self.assertEqual(writes, expected)

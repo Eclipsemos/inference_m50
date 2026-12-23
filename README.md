@@ -49,7 +49,7 @@ python -m inference.hmm example.hmm
 
 ## 当前进展
 
-[M11.97 单卡实测](docs/reports/qwen35/m11.md#m1197-在线程栈上打包激活)在 SatHex 卡 0 上对 Qwen3.5-0.8B 运行中英文流式请求，每次输出 32 个 token。项目运行时加载独立编译的 `.xh2` 达到 **25.70 token/s**，约为同轮后摩服务 **52.42 token/s** 的 **49.0%**。项目运行时加载官方 GGUF 为 63.61 token/s，单独列作运行时对照。两种包的生成结果不同。
+[M11.98 单卡实测](docs/reports/qwen35/m11.md#m1198-合并投影卷积与-qk-归一化)在 SatHex 卡 0 上对 Qwen3.5-0.8B 运行中英文流式请求，每次输出 32 个 token。项目运行时加载独立编译的 `.xh2` 达到 **26.27 token/s**，约为同轮后摩服务 **52.77 token/s** 的 **49.8%**。项目运行时加载官方 GGUF 为 61.99 token/s，单独列作运行时对照。两种包的生成结果不同。
 
 独立包启用 `--te-controls --vp-update --vp-attention --split-rms --device-greedy`，沿用 M11.31 混合精度词表。三组 BF16 参考的 8 个位置首选 ID 全部命中，覆盖范围有限。[主干压缩实验](docs/reports/qwen35/m11.md#m1179-统一独立包与官方服务的流式输出格式)未达到原精度要求。此前有过驱动超时和重复性检查失败，向量选项默认关闭。[驱动跟踪](conversion/baselines/m198/trace.jsonl)显示独立包在 `/dev/xh2a_ipu0` 每步提交一次，主要时间花在设备执行与等待。
 
