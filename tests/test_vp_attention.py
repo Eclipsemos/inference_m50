@@ -82,7 +82,7 @@ class VectorAttention(unittest.TestCase):
                 (table, struct.pack("<5Q", *PTR)),
                 (BASE, image),
             ]
-            for pos in (7, 8, 9):
+            for pos in (7, 8, 9, 10, 11, 126, 127, 128, 129, 130, 131, 254, 255):
                 for hart in range(32):
                     self.check_hart(image, segments, keys, pos, hart, vp.EARLY_START)
 
@@ -219,6 +219,18 @@ class VectorAttention(unittest.TestCase):
                 (root / f"m{stage}" / f"{name}.jsonl").read_text(encoding="utf8")
             )
 
+        packet = read("pair", 253)
+        self.assertTrue(packet["bitwise"] and packet["guards"])
+        self.assertEqual([v["pos"] for v in packet["times"]], list(range(256)))
+        packed = read("greedy", 253)
+        self.assertEqual(packed["free_before"], packed["free_after"])
+        self.assertEqual((packed["n"], len(packed["pairs"])), (224, 4))
+        for pair in packed["pairs"]:
+            for key in ("tokens", "state"):
+                self.assertEqual(pair["original"][key], pair["scheduled"][key])
+        for case in packed["cases"]:
+            for item in case["results"]:
+                self.assertEqual(item["peak"], 0)
         kernels = read("kernels")
         self.assertEqual(kernels["start"], vp.START)
         self.assertEqual(kernels["free_before"], kernels["free_after"])

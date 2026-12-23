@@ -251,17 +251,29 @@ def _project(c):
             c.word((off >> 5) << 25 | 22 << 15 | 3 << 12 | 35, "sd")
         c.add(22, 8)
     c.add(22, -256)
-    c.add(6, 0, 19)
-    c.li(7, 128)
+    # Four probabilities per aligned write. The first bank contains
+    # exactly 128 entries, so only the final group can have a tail.
+    c.i("srli", 6, 19, 2)
+    c.li(7, 32)
+    with c.countdown(6):
+        _pairs(c, 17, 8, 23)
+        for i in range(4):
+            c.fp("div", 8 + i, 8 + i, 13)
+        _compress(c, 22, 8)
+        c.add(17, 16)
+        c.add(7, -1)
+        c.words.append(_branch(7, 0, 8))
+        c.add(22, 768)
+    c.i("andi", 6, 19, 3)
+    tail = len(c.words)
+    c.words.append(0)
     with c.countdown(6):
         c.load(1, 17)
         c.fp("div", 1, 1, 13)
         _half(c, 1, 22)
         c.add(17, 4)
         c.add(22, 2)
-        c.add(7, -1)
-        c.words.append(_branch(7, 0, 8))
-        c.add(22, 768)  # Same query in the next 128-position bank.
+    _skip(c, tail, 6)
     c.words.extend(_issue(_barrier(), {}))
     c.li(7, 2048)
     c.r("add", 16, 18, 7)
