@@ -398,6 +398,7 @@ def assemble(
     staged=False,
     projections=1,
     trim_mlp=False,
+    worker=(),
 ):
     """Include function offsets so the ELF inspector can resolve calls."""
     if (
@@ -488,12 +489,38 @@ def assemble(
             ]
         )
     symbols = []
+    calls = []
+    if worker and (projections not in (4, 8) or trim_mlp):
+        raise ValueError("Expected a full vocabulary stream")
     for hart, plan in enumerate(plans):
         if n == LARGE:
             symbols.append((4 * len(words), f"hart_{hart}"))
         pos = dispatch + hart * 3 + 2
         words[pos] = _jump(4 * (len(words) - pos))
-        if projections > 1:
+        if worker and hart % 4 in (1, 2):
+            from .xh2_te import _barrier
+
+            sync = list(_barrier())
+            if plan[:6] != sync * 2:
+                raise ValueError("Unexpected idle lane")
+            _strided(words, sync, constants)
+            # The worker may use the pool registers, so materialize the
+            # single lane completion operand directly in its epilogue.
+            if [r for r in plan[3:] if r[0] not in SYSTEM and any(r[1:])] != [
+                plan[8]
+            ] or plan[8][0] != 64:
+                raise ValueError("Unexpected idle lane epilogue")
+            for stripe in (hart // 4 * 4 + hart % 4 - 1, hart // 4 * 4 + hart % 4 + 1):
+                words.append(_emit(Instruction("addi", 4, 0, None, stripe)))
+                calls.append(len(words))
+                words.append(0)
+            words.extend(_issue(plan[3:8], {}))
+            value = plan[8][1]
+            hi = (value + 2048) & ~4095
+            words.append(_emit(Instruction("lui", 20, imm=hi)))
+            words.append(_emit(Instruction("addi", 20, 20, None, value - hi)))
+            words.extend(_issue(plan[8:], {}, {value: 20}))
+        elif projections > 1:
             _stream_projection(
                 words, plan, constants, hart, projections, trim_mlp=trim_mlp
             )
@@ -503,6 +530,11 @@ def assemble(
             _resident(words, plan, constants)
         else:
             _lower(words, plan, constants, symbols, hart)
+    if worker:
+        for call in calls:
+            words[call] = _jump(4 * (len(words) - call), 1)
+        words.extend(worker)
+        words.append(1 << 15 | 0x67)
     code_bytes = 4 * len(words)
     pool_start = (code_bytes + 7) & ~7
     for page in range(pages):

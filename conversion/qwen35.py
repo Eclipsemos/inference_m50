@@ -487,6 +487,7 @@ class TextModel:
         grouped_packs=True,
         stream_projections=True,
         stream_mlp=True,
+        overlap=True,
         trim_mlp=True,
         packed_inputs=True,
         packed_norm=True,
@@ -677,6 +678,9 @@ class TextModel:
         self.stream_projections = staged and stream_projections
         self.stream_mlp = self.stream_projections and stream_mlp
         self.trim_mlp = self.stream_mlp and trim_mlp
+        self.overlap = (
+            self.stream_projections and self.resident and burst and strided and overlap
+        )
         self.tiled_scores = (
             self.capacity
             if self.shared_scores
@@ -823,6 +827,7 @@ class TextModel:
             self.greedy = Greedy(
                 self.session,
                 linker=Segmented if self.batched_history else Linked,
+                overlap=self.overlap,
                 tiled_capacity=self.tiled_scores,
                 dual=self.dual,
                 reuse=self.reuse_code,

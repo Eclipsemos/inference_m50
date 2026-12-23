@@ -37,6 +37,10 @@ def top(sizes, start, *, paired=False, row=False):
         raise ValueError("Expected one complete single-row shard")
     if row:
         return _row_top(start)
+    return parallel(_top_kernel(sizes, start, paired), "qwen35_top")
+
+
+def _top_kernel(sizes, start, paired):
     ports = sizes[::2] if paired else sizes
     c = Kernel(
         [_rows(f"y{i}", n, 0, 1) for i, n in enumerate(ports)],
@@ -83,7 +87,7 @@ def top(sizes, start, *, paired=False, row=False):
     c.store_word(21, out)
     c.add(out, 4)
     c.store_word(27, out)
-    return parallel(c, "qwen35_top")
+    return c
 
 
 def _row_top(start):
@@ -202,6 +206,7 @@ class Greedy:
         stream_projections=False,
         stream_mlp=False,
         trim_mlp=False,
+        overlap=False,
     ):
         steps = session.variants[0].steps
         parts = shards(steps)
@@ -222,6 +227,27 @@ class Greedy:
             mod.set_dev_output(
                 "best", rt.Tensor(info, buf.slice(j * info.size, info.size))
             )
+            if overlap and sizes == SIZES and s.data != expand():
+                from .qwen35_layout import product
+
+                # The greedy plan extends the lifetime of each physical score
+                # tile. Keep the original session's arena and bindings intact.
+                for k, arg in enumerate(mod.inputs):
+                    idx = i - len(mod.inputs) + k
+                    prev = modules[idx]
+                    if (
+                        blobs[idx]
+                        != product(N, resident=True, strided=True, burst=True)
+                        or prev.get_dev_output("y").buffer().ipu
+                        != mod.get_dev_input(arg).buffer().ipu
+                    ):
+                        raise ValueError("Expected contiguous vocabulary products")
+                    clone = prev.new_binding()
+                    for name in prev.inputs:
+                        clone.set_dev_input(name, prev.get_dev_input(name))
+                    mod.set_dev_input(arg, clone.get_dev_output("y"))
+                    modules[idx] = clone
+                mod._previous_top = (start, s.data == paired_join())
             modules[i] = mod
             start += sum(sizes)
 

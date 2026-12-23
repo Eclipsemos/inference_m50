@@ -191,7 +191,9 @@ def _independent(left, right):
     return separate(a[-1], b) and separate(b[-1], a[:-1])
 
 
-def _split_code(data, *, split=True, staged=False, projections=1, trim_mlp=False):
+def _split_code(
+    data, *, split=True, staged=False, projections=1, trim_mlp=False, worker=()
+):
     from .qwen35_layout import product
     from .graph import _layout
     from inference.xh2_te_codegen import assemble
@@ -227,6 +229,7 @@ def _split_code(data, *, split=True, staged=False, projections=1, trim_mlp=False
         staged=staged,
         projections=projections,
         trim_mlp=trim_mlp,
+        worker=worker,
     )[0]
     return np.frombuffer(image, "<u4")
 
@@ -359,6 +362,7 @@ def link(
     streams=None,
     trimmed=(),
     indexed=False,
+    workers=None,
 ):
     """Insert one extra table lookup after each IO load. Preserve 8-byte alignment."""
     if not 1 <= len(blobs) <= 4096:
@@ -388,6 +392,18 @@ def link(
             ):
                 raise ValueError("Invalid staged projection group")
             skip.update(range(i + 1, i + n))
+    workers = workers or {}
+    for i in workers:
+        if (
+            i <= 0
+            or streams.get(i) not in (4, 8)
+            or i in trimmed
+            or i - 1 in skip
+            or i - 1 in pairs
+            or i - 2 in pairs
+        ):
+            raise ValueError("Expected independent worker preceding a full stream")
+        skip.add(i - 1)
     parts = []
     cache = {}
     routines = {}
@@ -421,14 +437,23 @@ def link(
         more = i + count + dual < len(blobs)
         trim = i in trimmed
         shared = (
-            reuse and more and data in allowed and counts[data, dual, count, trim] > 1
+            reuse
+            and more
+            and data in allowed
+            and counts[data, dual, count, trim] > 1
+            and i not in workers
         )
-        key = data, more and not shared, dual, count, trim
+        key = data, more and not shared, dual, count, trim, workers.get(i, ())
         if key not in cache:
             image = pairs.get(i)
             if staged and not dual:
                 image = _split_code(
-                    data, split=False, staged=True, projections=count, trim_mlp=trim
+                    data,
+                    split=False,
+                    staged=True,
+                    projections=count,
+                    trim_mlp=trim,
+                    worker=workers.get(i, ()),
                 )
             cache[key] = (
                 _terminate(_indexed_dispatch(image) if indexed else image, key[1])
@@ -535,10 +560,15 @@ class Linked:
         self.trimmed.update(
             i for i in doublets if trim_mlp and self.streams.get(i) == 2
         )
+        from .qwen35_overlap import schedule
+
+        workers = schedule(blobs, modules, self.streams)
+        self.overlapped = len(workers)
         code = rt._upload(
             self.device,
             link(
                 blobs,
+                workers=workers,
                 pairs=pairs,
                 reuse=reuse,
                 staged=staged,
