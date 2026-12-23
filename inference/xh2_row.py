@@ -1,4 +1,4 @@
-"""Single-row G32E8 W8A16 projection schedules for the two measured M50 shapes."""
+"""Single-row G32E8 W4A16 and W8A16 projection schedules for the two measured M50 shapes."""
 
 from .xh2_te import Address, _barrier, _sync
 
@@ -51,19 +51,28 @@ def _ready(core, tile):
     yield (60, 0xE5)
 
 
-def _load(core, index, block):
+def _load(core, index, block, bits):
     # Two pairs of tiles per core, alternating three local buffers.
+    # With packed nibbles the load expands 16 KiB into the same 32 KiB slot.
+    shift = 11 if bits == 4 else 12
+    mode = 0x9C00001F0000100 if bits == 4 else 0x3F0000100
     slot = index % 3
     addr = 0x8000000 + slot * 0x4C80000
     for pair in range(2):
         event = 0xA4 + 2 * slot - pair
         yield (
             4,
-            0x7FFF001000200,
+            0x3FFF001000100 if bits == 4 else 0x7FFF001000200,
             addr,
             0x4120000003100FFF,
-            Address(1, 0x10040000000000 + (block << 12) + (pair << 11)),
-            0x3F0000100 + (5 << (16 + 4 * pair + core)),
+            Address(
+                1,
+                0x10000000000000
+                + (bits << 39)
+                + (block << shift)
+                + (pair << (shift - 1)),
+            ),
+            mode + (5 << (16 + 4 * pair + core)),
             (addr << 24) + 0x401400 + event,
         )
 
@@ -123,7 +132,7 @@ def _distribute(core, tile, index):
         yield (60, event)
 
 
-def _active(core, tile, groups):
+def _active(core, tile, groups, bits):
     route = (core << 25) + (tile << 23)
     signal = route + 0x8000000
     mask = 0x3F0000100 + (0x55 << (16 + core))
@@ -174,12 +183,12 @@ def _active(core, tile, groups):
         yield from _sync(core, tile)
         if not i:
             if not tile:
-                yield from _load(core, 0, groups - 1)
+                yield from _load(core, 0, groups - 1, bits)
             yield from _metadata(core, tile, 0, groups - 1, groups)
             yield from _sync(core, tile)
         yield (60, 0xA4 + 2 * (i % 3) - tile // 2)
         if not tile and i + 1 < groups:
-            yield from _load(core, i + 1, groups - 2 - i)
+            yield from _load(core, i + 1, groups - 2 - i, bits)
         yield from _distribute(core, tile, i)
         if i + 1 < groups:
             yield from _metadata(core, tile, i + 1, groups - 2 - i, groups)
@@ -223,17 +232,19 @@ def _active(core, tile, groups):
     yield (64, route + (10 if groups == 4 else 9))
 
 
-def program(hart, columns):
+def program(hart, columns, *, bits=8):
     if (
-        type(hart) is not int
+        type(bits) is not int
+        or bits not in (4, 8)
+        or type(hart) is not int
         or not 0 <= hart < 32
         or type(columns) is not int
         or columns not in (2048, 16384)
     ):
-        raise ValueError("Expected a supported W8A16 row and hart")
+        raise ValueError("Expected a supported single row and hart")
     core, tile, lane = hart // 16, hart // 4 % 4, hart % 4
     if not lane:
-        yield from _active(core, tile, columns // 512)
+        yield from _active(core, tile, columns // 512, bits)
     else:
         yield from _barrier()
     yield (0xF00,)

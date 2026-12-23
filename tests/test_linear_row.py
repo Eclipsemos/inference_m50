@@ -35,8 +35,23 @@ class RowTests(unittest.TestCase):
                         ) * width + lane
                         self.assertEqual(exp[idx], int(s[g, 0, core * n + j]) + 127)
 
+    def test_nibbles(self):
+        w, s = sample(4, N)
+        a = pack(w, s, bits=4)
+        b = pack(w, s, bits=8)
+        for i in (0, 3):
+            x = np.frombuffer(a[i], dtype="i1")
+            expanded = np.stack(((x << 4) >> 4, x >> 4), axis=1)
+            self.assertEqual(expanded.tobytes(), b[i])
+        for i in (1, 2, 4):
+            self.assertEqual(a[i], b[i])
+        for value in (-9, 8):
+            w[0, 0, 0] = value
+            with self.assertRaises(ValueError):
+                pack(w, s, bits=4)
+
     def test_invalid(self):
-        for args in [(4, N), (16, LARGE), (8, 512)]:
+        for args in [(5, N), (16, LARGE), (8, 512)]:
             with self.assertRaises(ValueError):
                 sample(*args)
         for bits in (8, 16):

@@ -1,4 +1,4 @@
-"""Assemble XH2 W8A16 single-row products with runtime weight bindings."""
+"""Assemble XH2 W4A16 and W8A16 single-row products with runtime weight bindings."""
 
 from functools import lru_cache
 import struct
@@ -20,16 +20,22 @@ from .build_generated import package_io, dims
 from .xh2_scalar import tensor
 
 
-def offsets(columns):
+def offsets(columns, *, bits=8):
     # Byte offsets of W0, shared bias, E0, W1, E1, end.
-    if type(columns) is not int or columns not in (2048, 16384):
-        raise ValueError("Unsupported W8A16 width")
+    if (
+        type(bits) is not int
+        or bits not in (4, 8)
+        or type(columns) is not int
+        or columns not in (2048, 16384)
+    ):
+        raise ValueError("Unsupported single-row width")
     n = columns // 2
-    return tuple(n * j for j in (0, 1024, 1026, 1042, 2066, 2082))
+    w = 128 * bits
+    return tuple(n * j for j in (0, w, w + 2, w + 18, 2 * w + 18, 2 * w + 34))
 
 
-def _plan(hart, columns):
-    starts = offsets(columns)
+def _plan(hart, columns, bits):
+    starts = offsets(columns, bits=bits)
     w, bias, exp = (
         (starts[0], starts[1], starts[2])
         if hart < 16
@@ -43,13 +49,13 @@ def _plan(hart, columns):
             return Address(2, v.addend)
         return Address(1, v.addend + (w, bias, exp)[v.index - 1] // 64)
 
-    for row in program(hart, columns):
+    for row in program(hart, columns, bits=bits):
         yield tuple(map(bind, row))
 
 
-@lru_cache(maxsize=2, typed=True)
-def assemble(columns):
-    plans = [list(_plan(h, columns)) for h in range(32)]
+@lru_cache(maxsize=4, typed=True)
+def assemble(columns, *, bits=8):
+    plans = [list(_plan(h, columns, bits)) for h in range(32)]
     pool = _strided_pool(plans)
     words = list(
         map(
@@ -97,13 +103,13 @@ def _row(key, width):
     return t
 
 
-@lru_cache(maxsize=2, typed=True)
-def product(columns):
-    image, code = assemble(columns)
+@lru_cache(maxsize=4, typed=True)
+def product(columns, *, bits=8):
+    image, code = assemble(columns, bits=bits)
     return package_io(
-        "xh2_row_w8",
+        f"xh2_row_w{bits}",
         image,
-        [_row("x", 1024), tensor("w", (offsets(columns)[-1],), "int8")],
+        [_row("x", 1024), tensor("w", (offsets(columns, bits=bits)[-1],), "int8")],
         [_row("y", columns)],
         cores=2,
         code_size=code,

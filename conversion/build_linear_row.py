@@ -12,23 +12,27 @@ def sample(bits, cols=N):
     if (
         type(bits) is not int
         or type(cols) is not int
-        or (bits, cols) not in ((8, N), (16, N), (8, LARGE))
+        or (bits, cols) not in ((4, N), (4, LARGE), (8, N), (16, N), (8, LARGE))
     ):
-        raise ValueError("Expected W8 or W16 with 2048 outputs, or W8 with 16384")
+        raise ValueError("Expected W4/W8 with 2048 or 16384 outputs, or W16 with 2048")
     rng = np.random.default_rng(174)
     high = 1 << (bits - 1)
-    w = rng.integers(-high, high, (K // 64, 64, cols), dtype=f"<i{bits // 8}")
+    w = rng.integers(-high, high, (K // 64, 64, cols), dtype=f"<i{max(1, bits // 8)}")
     # SEFP hidden lanes repeat every 32 values along K.
-    lanes = slice(16, 32, 2) if bits == 8 else slice(24, 32)
+    lanes = slice(16, 32, 2) if bits <= 8 else slice(24, 32)
     w.reshape(-1, 32, cols)[:, lanes] &= -2
     s = rng.integers(-13, -9, (K // 64, 1, cols), dtype="<i2") - (bits - 8)
     return w, s
 
 
-def pack(w, s):
+def pack(w, s, *, bits=None):
     """Return physical weight segments in core order, with one shared zero bias."""
+    bits = w.itemsize * 8 if bits is None else bits
     if (
-        w.dtype not in (np.dtype("i1"), np.dtype("<i2"))
+        type(bits) is not int
+        or bits not in (4, 8, 16)
+        or w.itemsize != max(1, bits // 8)
+        or w.dtype not in (np.dtype("i1"), np.dtype("<i2"))
         or w.shape not in ((16, 64, N), (16, 64, LARGE))
         or (w.itemsize == 2 and w.shape[-1] != N)
     ):
@@ -51,6 +55,10 @@ def pack(w, s):
         cols = slice(core * n, (core + 1) * n)
         data = w[:, :, cols].reshape(16, 64, -1, width).transpose(2, 0, 1, 3)
         exponent = s[:, :, cols].reshape(16, -1, 4, width).transpose(2, 1, 0, 3)
+        if bits == 4:
+            if w.min() < -8 or w.max() > 7:
+                raise ValueError("Expected signed W4 values")
+            data = (data[..., ::2] & 15) | (data[..., 1::2] << 4)
         segments.append(data.tobytes())
         if core == 0:
             segments.append(bytes(n * 2))
@@ -109,10 +117,9 @@ def build(root, bits, cols=N):
     )
     ir = (work / "ir_before_convert_to_cmd_ops" / f"{name}.mlir").read_text()
     ops = [line for line in ir.splitlines() if '"xh2.pipelined_te"' in line]
+    layout = "x16x64x16xsi8," if bits == 4 else f"x16x64x{256 // bits}xsi{bits},"
     if len(ops) != 2 or any(
-        "1024xsi16" not in line
-        or f"x16x64x{256 // bits}xsi{bits}," not in line
-        or "pack=g32e8" not in line
+        "1024xsi16" not in line or layout not in line or "pack=g32e8" not in line
         for line in ops
     ):
         raise ValueError("Expected two pipelined projections with G32E8 16-bit input")
@@ -122,6 +129,7 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
-    for bits in (8, 16):
+    for bits in (4, 8, 16):
         build(args.directory, bits)
-    build(args.directory / "large", 8, LARGE)
+    for bits in (4, 8):
+        build(args.directory / "large", bits, LARGE)

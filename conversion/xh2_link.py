@@ -26,6 +26,7 @@ _SINGLE = {
 }
 _PARALLEL = {
     "xh2_row_w8",
+    "xh2_row_w4",
     "qwen35_parallel_rms",
     "qwen35_sum",
     "qwen35_scale",
@@ -387,6 +388,7 @@ def link(
             for chunk in (1, 4)
         }
         allowed.add(row_product(16384))
+        allowed.add(row_product(16384, bits=4))
         counts = Counter(
             (data, i in pairs, streams.get(i, 1), i in trimmed)
             for i, data in enumerate(blobs)

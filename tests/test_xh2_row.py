@@ -21,14 +21,32 @@ class RowTest(unittest.TestCase):
             (IO, struct.pack("<Q", IO + 4096)),
             (IO + 4096, struct.pack("<3Q", *RELOCATED[:3])),
         ]
-        for width, digest in (
-            (2048, "fc325299aa38c5e962b62773a2aee68625058c35bc668fb3db49a69bd6309dac"),
-            (16384, "c0bc02c542288ba2e480906f6246baf33c301ac528e316e0e66ae11b4459b893"),
+        for bits, width, digest in (
+            (
+                8,
+                2048,
+                "fc325299aa38c5e962b62773a2aee68625058c35bc668fb3db49a69bd6309dac",
+            ),
+            (
+                8,
+                16384,
+                "c0bc02c542288ba2e480906f6246baf33c301ac528e316e0e66ae11b4459b893",
+            ),
+            (
+                4,
+                2048,
+                "8253a34281518e1736e183b298d53d1de95e238c59f244c77a88a55199b237fb",
+            ),
+            (
+                4,
+                16384,
+                "211cc9294a0c7e42fc77059e7cba4fddb954a9ebc7dfcc4c5183b8abe7949a87",
+            ),
         ):
-            data = product(width)
-            self.assertEqual(offsets(width)[-1], 1041 * width)
+            data = product(width, bits=bits)
+            self.assertEqual(offsets(width, bits=bits)[-1], (128 * bits + 17) * width)
             for image, segments in (
-                (_section(data)[1].tobytes(), streams(width, RELOCATED)[1]),
+                (_section(data)[1].tobytes(), streams(width, RELOCATED, bits=bits)[1]),
                 (link([data], indexed=True), indexed),
             ):
                 result = sha256()
@@ -37,7 +55,23 @@ class RowTest(unittest.TestCase):
                         result.update(struct.pack("<IQQ", *row))
                 self.assertEqual(result.hexdigest(), digest)
 
+    def test_w4(self):
+        folder = Path(__file__).resolve().parents[1] / "conversion/baselines/m179"
+        for name, cols in (("small", 2048), ("large", 16384)):
+            for prefix in ("", "repeat_"):
+                row = json.loads((folder / f"{prefix}{name}.jsonl").read_text())
+                self.assertEqual(row["columns"], cols)
+                self.assertEqual(row["free_before"], row["free_after"])
+                self.assertTrue(row["guards"] and row["bitwise_native"])
+                self.assertEqual(sum(row["metadata"][0]["segments"]), 529 * cols)
+                for trial in row["results"]:
+                    self.assertEqual(trial["native_w4"], trial["w4"])
+                    self.assertEqual(trial["native_w8"], trial["w4"])
+
     def test_invalid(self):
+        for bits in (3, 5, 4.0, 16):
+            with self.assertRaises(ValueError):
+                product(2048, bits=bits)
         for n in (0, True, 2048.0, 1024, 32768):
             with self.assertRaises(ValueError):
                 product(n)

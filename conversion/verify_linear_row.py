@@ -1,4 +1,4 @@
-"""Compare synthetic W8A16 and W16A16 probes with CPU and a project W8 projection."""
+"""Compare synthetic W4A16, W8A16 and W16A16 probes with CPU and a project W8 projection."""
 
 from argparse import ArgumentParser
 from hashlib import sha256
@@ -30,7 +30,7 @@ def verify_layout(path, bits, cols=N):
         or graph["workspace"]["size"]
     ):
         raise ValueError("Expected a dual-core row probe")
-    for item, expected in zip(graph["weights"], pack(w, s), strict=True):
+    for item, expected in zip(graph["weights"], pack(w, s, bits=bits), strict=True):
         start = item["file_offset"]
         if (
             item["size"] != len(expected)
@@ -90,9 +90,11 @@ def compare(y, ref):
     )
 
 
-def measure(root, device, *, large=False, native=False):
+def measure(root, device, *, large=False, native=False, w4=False):
     cols = LARGE if large else N
-    widths = (8,) if large else (8, 16)
+    widths = (4,) if w4 else (8,) if large else (8, 16)
+    bits = widths[0]
+    native = native or w4
     paths = [root / f"row_w{b}.hmm" for b in widths]
     weights, metadata = zip(
         *(verify_layout(p, b, cols) for p, b in zip(paths, widths, strict=True))
@@ -101,21 +103,31 @@ def measure(root, device, *, large=False, native=False):
     if native:
         from .trace_linear_row import verify
 
-        trace = verify(paths[0], cols)
+        trace = verify(paths[0], cols, bits=bits)
     opt = rt.Option(device)
     direct = [rt.load(p, opt) for p in paths]
     labels = [f"w{n}" for n in widths]
     if native:
         from .xh2_row import product as native_product
 
-        direct.append(rt.load_bytes(native_product(cols), opt))
+        if w4:
+            direct.append(rt.load_bytes(native_product(cols), opt))
+            labels.append("native_w8")
+            weights = (*weights, weights[0])
+        direct.append(rt.load_bytes(native_product(cols, bits=bits), opt))
         weights = (*weights, weights[0])
-        labels.append("native_w8")
+        labels.append(f"native_w{bits}")
     guards = [g for m in direct for g in guarded(m)]
     if native:
+        w, s = sample(bits, cols)
         direct[-1].set_input(
-            "w", np.frombuffer(b"".join(pack(*sample(8, cols))), dtype="i1").copy()
+            "w", np.frombuffer(b"".join(pack(w, s, bits=bits)), dtype="i1").copy()
         )
+        if w4:
+            # Represent exactly the same values in both physical formats.
+            direct[-2].set_input(
+                "w", np.frombuffer(b"".join(pack(w << 4, s - 4)), dtype="i1").copy()
+            )
     mods, plan = project(weights[0], opt, guards)
     a, y = mods[0], mods[-1]
     inputs = [0, 16, 25, 63, 538, 1023, None]
@@ -139,14 +151,16 @@ def measure(root, device, *, large=False, native=False):
         ]
         if native:
             np.testing.assert_array_equal(outputs[0].view("u2"), outputs[-2].view("u2"))
+        if w4:
+            np.testing.assert_array_equal(outputs[0].view("u2"), outputs[1].view("u2"))
         scores = {}
         for key, arr, w in zip(labels, outputs, (*weights, weights[0]), strict=True):
             ref = x.ravel().astype("d") @ w.astype("d")
             scores[key] = compare(arr, ref)
         if i is not None and any(
-            scores[k]["exact_fp16"] != cols for k in ("w8", "project_w8")
+            scores[k]["exact_fp16"] != cols for k in (f"w{bits}", "project_w8")
         ):
-            raise ValueError("W8 one-hot mismatch")
+            raise ValueError("One-hot projection mismatch")
         results.append(dict(index=i, **scores))
     timings = []
     for count in (1, 8, 16) if large else (1, 16, 64):
@@ -188,7 +202,7 @@ def measure(root, device, *, large=False, native=False):
             np.testing.assert_array_equal(mod.get_output(key).numpy().ravel(), expected)
     if native:
         # Exercise linked relocation with distinct outputs and the indexed dispatch.
-        data = native_product(cols)
+        data = native_product(cols, bits=bits)
         other = rt.load_bytes(data, opt)
         guards.extend(guarded(other))
         other.set_dev_input("w", direct[-1].get_dev_input("w"))
@@ -226,12 +240,19 @@ if __name__ == "__main__":
         action="store_true",
         help="Also check the independently generated single-row W8 projection",
     )
+    parser.add_argument(
+        "--w4",
+        action="store_true",
+        help="Compare packed W4 with the same values stored as W8",
+    )
     parser.add_argument("--large", action="store_true")
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("-o", type=Path, required=True)
     args = parser.parse_args()
     before = rt.free_bytes(args.device)
-    report = measure(args.directory, args.device, large=args.large, native=args.native)
+    report = measure(
+        args.directory, args.device, large=args.large, native=args.native, w4=args.w4
+    )
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Device memory changed")
