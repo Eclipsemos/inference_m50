@@ -94,8 +94,8 @@ def _scale(c):
         c.add(20, -16)
         c.add(3, -512)
         c.add(9, -8)
+        _pairs(c, 20, 12, 23)
         for i in range(4):
-            c.load(12 + i, 20, 4 * i)
             c.load(16 + i, 3, 128 * i)
         for i in reversed(range(4)):
             c.fp("mul", 16 + i, 16 + i, 26)

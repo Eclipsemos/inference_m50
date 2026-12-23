@@ -36,6 +36,7 @@ def check_linked(
     scratch = work + head * (512 + 136 * cap)
     # Exact scalar writes by this hart in a single invocation.
     writes = {}
+    decay_reads = []
 
     def reserve(start, length):
         for byte in range(start, start + length):
@@ -85,6 +86,13 @@ def check_linked(
                 if writes.get(i, 0) <= 0:
                     raise AssertionError(f"Unexpected write at {i:#x}")
                 writes[i] -= 1
+        elif (
+            update
+            and valid
+            and pos >= prefix
+            and plane + 131072 <= addr < plane + 132096
+        ):
+            decay_reads.append((addr - plane - 131072, n))
         elif valid and row <= addr < row + 256:
             test.fail("VP query must reuse packed K without rereading the current key")
         elif addr == pointers[5]:
@@ -98,6 +106,12 @@ def check_linked(
 
     events = [(k, a, b) for _, k, a, b in walk(image, hart, segments, access=access)]
     test.assertFalse(any(writes.values()))
+    if update and valid and pos >= prefix:
+        end = pos - pos % 4
+        reads = [(i * 4, 4) for i in reversed(range(end, pos))]
+        for i in range(end - 4, -1, -4):
+            reads.extend(((4 * i, 8), (4 * i + 8, 8)))
+        test.assertEqual(decay_reads, reads * repeat)
     test.assertEqual(events[-1], (0xFC0, 0, 0))
     # Exclude the scalar epilogue's cross-tile barriers. All VP and DMA waits
     # are issued before the first completion event of each invocation.
