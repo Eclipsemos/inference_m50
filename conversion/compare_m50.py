@@ -139,6 +139,7 @@ def project(
     independent,
     *,
     text=False,
+    tokenizer_path=None,
     gguf_greedy=False,
     linked=False,
     history=False,
@@ -215,9 +216,12 @@ def project(
         if text:
             from tokenizers import Tokenizer
 
-            server.tokenizer = Tokenizer.from_str(
-                HoumoGGUF(path).read_text("tokenizer.json")
-            )
+            if independent:
+                server.tokenizer = Tokenizer.from_file(str(tokenizer_path))
+            else:
+                server.tokenizer = Tokenizer.from_str(
+                    HoumoGGUF(path).read_text("tokenizer.json")
+                )
         server.generate = generate
         thread = Thread(target=server.serve_forever)
         thread.start()
@@ -290,6 +294,7 @@ def run(
     gguf_only=False,
     extra_gguf=(),
     text=False,
+    tokenizer_path=None,
     gguf_greedy=False,
     split_rms=False,
     te_controls=False,
@@ -305,8 +310,10 @@ def run(
     combined=None,
 ):
     vp_history = vp_history or vp_update or vp_attention
-    if text and not gguf_only:
-        raise ValueError("Text comparison requires GGUF tokenizers")
+    if text and not gguf_only and tokenizer_path is None:
+        raise ValueError("Compiled text comparison requires --tokenizer")
+    if tokenizer_path is not None and (gguf_only or not text):
+        raise ValueError("--tokenizer requires a compiled package and --text")
     if combined is not None and gguf_only:
         raise ValueError("Combined outputs require a compiled package")
     if paired_qkv is not None and gguf_only:
@@ -350,6 +357,7 @@ def run(
                 0,
                 backend == "compiled",
                 text=text,
+                tokenizer_path=tokenizer_path,
                 gguf_greedy=gguf_greedy,
                 linked=linked,
                 history=history,
@@ -415,6 +423,9 @@ def run(
             row_head=row_head,
             paired_mlp_sha256=sha(paired_mlp) if paired_mlp is not None else None,
             paired_qkv_sha256=sha(paired_qkv) if paired_qkv is not None else None,
+            tokenizer_sha256=sha(tokenizer_path)
+            if tokenizer_path is not None
+            else None,
             combined_sha256=sha(combined) if combined is not None else None,
         ),
         free_before=before,
@@ -445,10 +456,15 @@ if __name__ == "__main__":
     p.add_argument(
         "--text",
         action="store_true",
-        help="Also return decoded text on project GGUF streams",
+        help="Also return decoded text on project streams",
     )
     p.add_argument(
         "--gguf-greedy", action="store_true", help="Select greedy GGUF tokens on card"
+    )
+    p.add_argument(
+        "--tokenizer",
+        type=Path,
+        help="tokenizer.json matching the independent .xh2 model",
     )
     p.add_argument("--linked", action="store_true")
     p.add_argument("--te-controls", action="store_true")
@@ -515,6 +531,7 @@ if __name__ == "__main__":
         gguf_only=args.compiled is None,
         extra_gguf=args.extra_gguf,
         text=args.text,
+        tokenizer_path=args.tokenizer,
         gguf_greedy=args.gguf_greedy,
         linked=args.linked,
         history=args.history,

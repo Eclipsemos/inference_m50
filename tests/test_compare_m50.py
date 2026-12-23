@@ -47,6 +47,35 @@ class Compare(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     measure("http://127.0.0.1", [1], 2)
 
+    def test_compiled_text_requires_tokenizer(self):
+        from conversion.compare_m50 import run
+
+        args = (None, None, None, 0, 1, 2)
+        with self.assertRaisesRegex(ValueError, "tokenizer"):
+            run(*args, text=True)
+        for opts in (dict(text=True, gguf_only=True), dict(text=False)):
+            with self.assertRaisesRegex(ValueError, "tokenizer"):
+                run(*args, tokenizer_path=Path("tokenizer.json"), **opts)
+
+    def test_compiled_text_stream(self):
+        base = Path(__file__).resolve().parents[1] / "conversion/baselines/m194"
+        ids, text = [
+            json.loads((base / f"{key}.jsonl").read_text(encoding="utf8"))
+            for key in ("ids", "text")
+        ]
+        self.assertFalse(ids["project_text"])
+        self.assertTrue(text["project_text"])
+        self.assertEqual(len(text["compiled_options"]["tokenizer_sha256"]), 64)
+        self.assertEqual(text["trials"][-1]["backend"], "compiled")
+        for a, b in zip(ids["trials"], text["trials"], strict=True):
+            self.assertEqual(a["sha256"], b["sha256"])
+            self.assertEqual(b["free_after"], text["free_before"])
+            self.assertEqual(len(b["samples"]), 10)
+            for x, y in zip(a["samples"], b["samples"], strict=True):
+                self.assertEqual(x["tokens"], y["tokens"])
+                self.assertEqual(len(y["tokens"]), 32)
+                self.assertTrue(y["content"])
+
     def test_text_comparison(self):
         base = Path(__file__).resolve().parents[1] / "conversion/baselines/m182"
         d = json.loads((base / "text.jsonl").read_text())
