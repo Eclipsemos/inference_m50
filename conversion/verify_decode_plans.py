@@ -1,0 +1,206 @@
+"""Compare greedy linker variants with the same M50 code and IO addresses."""
+
+import argparse
+from contextlib import contextmanager
+import json
+from pathlib import Path
+
+import numpy as np
+
+from inference import xh2_runtime as rt
+from .compare_m50 import PROMPTS, sha
+from .profile_groups import ProfilePlan
+from .qwen35 import TextModel, load, parallel_attention
+from .qwen35_greedy import Greedy
+from .verify_greedy import sample
+
+
+def _read(region):
+    data = np.empty(region.size, np.uint8)
+    region.copy_to_host(data)
+    return data
+
+
+class SharedCode:
+    """Single-threaded benchmark only. Keep both synchronous plans alive."""
+
+    def __init__(self, left, right):
+        self.plan = left
+        self.slots = []
+        self.launches = [[], []]
+        for a, b in zip(left.parts, right.parts, strict=True):
+            if (
+                a.device is not b.device
+                or a.workspace is not b.workspace
+                or a.cycles is not None
+                or b.cycles is not None
+                or not all(
+                    m is n and u is v
+                    for (m, u), (n, v) in zip(a.bindings, b.bindings, strict=True)
+                )
+                or not np.array_equal(_read(a.io), _read(b.io))
+            ):
+                raise ValueError("Expected identical bindings and no cycle tracing")
+            images = [_read(part.launch.code) for part in (a, b)]
+            if np.array_equal(*images):
+                for group in self.launches:
+                    group.append(a.launch)
+                continue
+            region = a.device.allocate(max(image.size for image in images))
+            self.slots.append((region, images))
+            packet = rt.parameters(
+                a.bindings[0][0].sched.ipu,
+                a.workspace.ipu if a.workspace else 0,
+                a.io.ipu,
+                len(a.bindings),
+                0,
+                0,
+            )
+            for group, image in zip(self.launches, images, strict=True):
+                group.append(
+                    rt.driver.Launch(
+                        region.slice(0, image.size),
+                        packet,
+                        2,
+                        8_000_000 // len(left.parts),
+                    )
+                )
+
+    @contextmanager
+    def use(self, index):
+        # No in-flight launches. Write only our private scratch, outside the timer.
+        if index not in (0, 1):
+            raise ValueError("Expected plan 0 or 1")
+        for region, images in self.slots:
+            image = images[index]
+            view = region.slice(0, image.size)
+            view.copy_from_host(image)
+            np.testing.assert_array_equal(_read(view), image)
+        previous = self.plan.launches
+        self.plan.launches = self.launches[index]
+        try:
+            yield
+        finally:
+            self.plan.launches = previous
+
+
+def measure(model, candidate, rounds, count):
+    plan = model.greedy.linked
+    shared = SharedCode(plan, candidate)
+    pairs = []
+    for r in range(rounds):
+        for j, ids in enumerate(PROMPTS):
+            first = (r + j) % 2
+            values = [None, None]
+            for i in (first, 1 - first):
+                with shared.use(i):
+                    values[i] = sample(model, ids, count, True)
+            a, b = values
+            if a["tokens"] != b["tokens"] or a["state"] != b["state"]:
+                raise ValueError(f"Decode mismatch at round {r}, prompt {j}")
+            pairs.append(dict(original=a, scheduled=b, first=first))
+            print(
+                r,
+                j,
+                *[round((count - 1) / sum(t["seconds"][1:]), 3) for t in values],
+                flush=True,
+            )
+    return dict(
+        rounds=rounds,
+        n=count,
+        pairs=pairs,
+        bindings=len(plan.blobs),
+        same_bindings=True,
+        shared_slots=len(shared.slots),
+        code_bytes=[[p.launch.code.size for p in z.parts] for z in (plan, candidate)],
+    )
+
+
+def benchmark(path, device, rounds, count, control):
+    model = TextModel(
+        parallel_attention(load(path)),
+        device,
+        chunk_size=4,
+        linked=True,
+        history=True,
+        split_rms=True,
+        te_controls=True,
+        batched_history=True,
+        half_history=True,
+        vp_history=True,
+        vp_update=True,
+        vp_attention=True,
+        packed_inputs=True,
+        overlap=True,
+        early_vp=True,
+        ring_conv=True,
+    )
+    if (
+        rounds < 2
+        or rounds % 2
+        or count < 2
+        or max(map(len, PROMPTS)) + count - 1 > model.capacity
+    ):
+        raise ValueError(
+            "Use an even number of rounds and at least two tokens within model capacity"
+        )
+    model.bind()
+    model.greedy = Greedy(
+        model.session,
+        linker=ProfilePlan,
+        dual=True,
+        reuse=True,
+        staged=True,
+        indexed=True,
+        stream_projections=True,
+        stream_mlp=True,
+        trim_mlp=True,
+        overlap=True,
+    )
+    p = model.greedy.linked
+    candidate = ProfilePlan(
+        p.blobs, p.modules, share_selection=not control, **p.options
+    )
+    result = measure(model, candidate, rounds, count)
+    if bool(result["shared_slots"]) == control:
+        raise ValueError("Unexpected code difference or no eligible selection worker")
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("program", type=Path)
+    parser.add_argument("--device", type=int, default=0)
+    parser.add_argument("--rounds", type=int, default=10)
+    parser.add_argument("--tokens", type=int, default=32)
+    parser.add_argument(
+        "--control",
+        action="store_true",
+        help="Compare identical code instead of sharing selection routines",
+    )
+    parser.add_argument("-o", "--output", type=Path, required=True)
+    args = parser.parse_args()
+    if args.output.exists():
+        parser.error("Output exists")
+    digest = sha(args.program)
+    before = rt.free_bytes(args.device)
+    data = benchmark(args.program, args.device, args.rounds, args.tokens, args.control)
+    after = rt.free_bytes(args.device)
+    if before != after:
+        raise RuntimeError("Device memory changed")
+    with args.output.open("x", encoding="utf8") as f:
+        print(
+            json.dumps(
+                dict(
+                    device=args.device,
+                    chunk=4,
+                    device_greedy=True,
+                    share_selection=not args.control,
+                    program_sha256=digest,
+                    free_before=before,
+                    free_after=after,
+                    **data,
+                )
+            ),
+            file=f,
+        )
