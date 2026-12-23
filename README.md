@@ -65,7 +65,7 @@ SatHex 卡 0 实测 Qwen3.5-0.8B，中英文各五轮，每次流式输出 32 �
 
 **M11.116 的平均首 token 为 122 ms，官方为 127 ms。持续解码达到同轮官方速度的 53.3%。** 多语种结果按 M11.99 的固定历史与原始权重逐步核对。样本参与调参，只反映回归表现。项目运行时在 M11.116 同轮加载官方 GGUF 为 62.60 token/s，单列作运行时对照。
 
-[224 个 token 的长输出对照](docs/reports/qwen35/m11.md#m11112-长输出流式对照)中，统一排除结束符后，独立版为 26.38 token/s，官方为 53.34 token/s。两者均关闭前缀复用。
+[M11.121 的 224 token 长输出复测](docs/reports/qwen35/m11.md#m11121-长输出流式复测)中，独立版为 **26.80 token/s**，官方为 **53.51 token/s**。首 token 分别为 125 和 127 ms，整次请求分别为 8.45 和 4.30 秒。双方均排除结束符并关闭前缀复用。
 
 M11.116、M11.115 和 M11.109 的独立包测速启用 `--te-controls --early-vp --split-rms --device-greedy`，较早版本启用 `--te-controls --vp-update --vp-attention --split-rms --device-greedy`。此前有过驱动超时和重复性检查失败，向量选项默认关闭。[驱动跟踪](conversion/baselines/m198/trace.jsonl)显示独立包在 `/dev/xh2a_ipu0` 每步提交一次，主要时间花在设备执行与等待。
 
