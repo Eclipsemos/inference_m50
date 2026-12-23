@@ -136,6 +136,84 @@ def _ring_pointers(c):
         c.add(27, (i + 2) % 3 * 16, 29)
 
 
+def _taps(c, ring):
+    """Convolve x14..21 with four packed BF16 weights in x22..25."""
+    for t in range(4):
+        for i in range(4):
+            index = 4 * t + i if ring or t == 3 else 3 * i + t
+            reg = 14 + index // 2
+            if index % 2:
+                c.i("srli", 30, reg, 32)
+                reg = 30
+            c.fp("bits", 1 + i, reg)
+            # Expand the low BF16 halfword by zeroing the low 16
+            # bits of the FP32 register's bit pattern.
+            c.word(16 << 20 | (22 + t) << 15 | 1 << 12 | 31 << 7 | 19, "slli")
+            c.fp("bits", 8 + i, 31)
+            if i != 3:
+                c.i("srli", 22 + t, 22 + t, 16)
+        for i in range(4):
+            c.fp("mul", 1 + i if t else 12 + i, 1 + i, 8 + i)
+        if t:
+            for i in range(4):
+                c.fp("add", 12 + i, 12 + i, 1 + i)
+    for i in range(4):
+        c.fp("add", 12 + i, 12 + i, 0)
+
+
+def _read_group(c):
+    """Read three history slots and the four projection rows for four channels."""
+    for j in range(6):
+        c.i("ld", 14 + j, (13, 10, 27)[j // 2], 8 * (j % 2))
+    # x23..26 are busy during SiLU. Keep the next rows in free registers.
+    c.li(22, 4096)
+    c.add(30, 0, 3)
+    for j, dst in enumerate((20, 21, 6, 31)):
+        c.i("ld", dst, 30, 0)
+        if j < 3:
+            c.r("add", 30, 30, 22)
+
+
+def _ring_stripe(c):
+    """Overlap the next group of reads with the current SiLU and writeback."""
+    from inference.xh2_vector import _branch
+    from .qwen35_wide import _unpack4, _combine4
+
+    lanes = tuple((f, f + 1, f + 2, f + 3) for f in (1, 8, 12, 26))
+    _read_group(c)
+    with c.loop(7, 16):
+        for j, src in enumerate((20, 21, 6, 31)):
+            c.add(23 + j, 0, src)
+        c.add(3, 8)
+        _unpack4(c, lanes)
+        for t in range(4):
+            c.i("ld", 22 + t, 11, 8 * t)
+        _combine4(c, lanes)
+        # Preserve the four weights. Reuse only x26 for the upper half.
+        for i, regs in enumerate(lanes):
+            low = 20 + i // 2
+            x = 26 if i % 2 else low
+            c.word(112 << 25 | regs[-1] << 15 | x << 7 | 83, "fp_raw")
+            c.word(32 << 20 | x << 15 | 1 << 12 | x << 7 | 19, "slli")
+            if i % 2:
+                c.i("srli", low, low, 32)
+                c.r("add", low, low, x)
+        for j in range(2):
+            _sd(c, 20 + j, 13, 8 * j)
+        _taps(c, True)
+        c.add(11, 32)
+        for reg in (13, 10, 27):
+            c.add(reg, 48)
+        # The next stripe may switch heads or tensors. Never read past this one.
+        c.li(6, 1)
+        skip = len(c.words)
+        c.words.append(0)
+        _read_group(c)
+        c.words[skip] = _branch(7, 6, 4 * (len(c.words) - skip)) & ~(1 << 12)
+        activation4(c, "silu")
+        out4(c, 12, (12, 13, 14, 15))
+
+
 def _stripe(c, paired, *, ring=False):
     """Process 64 channels. x3 reads projections, x11 weights, x12 output, x13 state."""
     with c.loop(7, 16):
@@ -152,27 +230,7 @@ def _stripe(c, paired, *, ring=False):
                 _shift_history(c, start=14 + 3 * j, current=20 + j, offset=24 * j)
         for t in range(4):
             c.i("ld", 22 + t, 11, 8 * t)
-        for t in range(4):
-            for i in range(4):
-                index = 4 * t + i if ring or t == 3 else 3 * i + t
-                reg = 14 + index // 2
-                if index % 2:
-                    c.i("srli", 30, reg, 32)
-                    reg = 30
-                c.fp("bits", 1 + i, reg)
-                # Expand the low BF16 halfword by zeroing the low 16
-                # bits of the FP32 register's bit pattern.
-                c.word(16 << 20 | (22 + t) << 15 | 1 << 12 | 31 << 7 | 19, "slli")
-                c.fp("bits", 8 + i, 31)
-                if i != 3:
-                    c.i("srli", 22 + t, 22 + t, 16)
-            for i in range(4):
-                c.fp("mul", 1 + i if t else 12 + i, 1 + i, 8 + i)
-            if t:
-                for i in range(4):
-                    c.fp("add", 12 + i, 12 + i, 1 + i)
-        for i in range(4):
-            c.fp("add", 12 + i, 12 + i, 0)
+        _taps(c, ring)
         activation4(c, "silu")
         out4(c, 12, (12, 13, 14, 15))
         c.add(11, 32)
@@ -256,7 +314,10 @@ def normalized_conv(*, row=0, chunk=1, paired=False, ring=False):
     with c.loop(8, 3):
         if ring:
             _ring_pointers(c)
-        _stripe(c, paired, ring=ring)
+        if ring and not paired and chunk == 1:
+            _ring_stripe(c)
+        else:
+            _stripe(c, paired, ring=ring)
         if ring:
             c.add(13, 16 * 48, 29)
         # Only after the second stripe, switch from private Q/K to V.

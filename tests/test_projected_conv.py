@@ -213,6 +213,7 @@ class ProjectedConvTests(unittest.TestCase):
             for pos in (0, 127, 254, 255):
                 writes = Counter()
                 reads = Counter()
+                projections = Counter()
 
                 def record(addr, n, write):
                     j, off = divmod(addr - base, pitch)
@@ -227,11 +228,25 @@ class ProjectedConvTests(unittest.TestCase):
                         writes[j, off] += 1
                     elif j == count - 1:
                         reads[off] += 1
+                    elif ins[j][0].startswith("y") or ins[j][0] == "w":
+                        projections[j, off, n] += 1
                     return 0
 
                 for h in range(32):
                     list(walk(image, h, segments, access=record))
                 self.assertEqual(reads, Counter(range(0, 6144 * 12, 8)))
+                # Prefetch must stop before the head / tensor boundary. The
+                # second paired product contains V followed by the unused gate.
+                self.assertEqual(
+                    projections,
+                    Counter(
+                        (j, off, 8)
+                        for j, (name, info) in enumerate(ins[:-1])
+                        for off in range(
+                            0, info.size // (2 if paired and name == "y1" else 1), 8
+                        )
+                    ),
+                )
                 expected = Counter(
                     (j, off)
                     for j, (_, info) in enumerate(outs, len(ins))
