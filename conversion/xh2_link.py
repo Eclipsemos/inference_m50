@@ -354,6 +354,22 @@ def _routine(body):
     return words[3:].tobytes() + bytes(-len(body) % 8)
 
 
+def _cycle_stamp(count, index):
+    """Hart zero writes one 64-bit cycle count into a private IO table slot."""
+    if not 0 <= index < count <= 255:
+        raise ValueError("Cycle tracing needs 1..255 bindings per segment")
+    offset = index * 8
+    return struct.pack(
+        "<6I",
+        _emit(Instruction("csrrs", 28, 0, None, 0xCF2)),
+        _emit(Instruction("andi", 28, 28, None, 31)),
+        _branch(28, 0, 16),
+        _emit(Instruction("csrrs", 30, 0, None, 0xC00)),
+        _emit(Instruction("ld", 29, 6, None, count * 8)),
+        (offset >> 5) << 25 | 30 << 20 | 29 << 15 | 3 << 12 | (offset & 31) << 7 | 0x23,
+    )
+
+
 def link(
     blobs,
     *,
@@ -364,6 +380,7 @@ def link(
     trimmed=(),
     indexed=False,
     workers=None,
+    trace_cycles=False,
 ):
     """Insert one extra table lookup after each IO load. Preserve 8-byte alignment."""
     if not 1 <= len(blobs) <= 4096:
@@ -485,6 +502,7 @@ def link(
         )
         header = (
             body[:12]
+            + (_cycle_stamp(len(blobs), i) if trace_cycles else b"")
             + select
             + struct.pack(
                 "<4I",
@@ -530,6 +548,7 @@ class Linked:
         trim_mlp=False,
         indexed=False,
         timeout_us=8_000_000,
+        trace_cycles=False,
     ):
         if not modules or len(blobs) != len(modules):
             raise ValueError("Mismatched linked modules")
@@ -576,9 +595,16 @@ class Linked:
                 streams=self.streams,
                 trimmed=self.trimmed,
                 indexed=indexed,
+                trace_cycles=trace_cycles,
             ),
         )
-        self.io = rt._table(self.device, [io for mod, io in self.bindings])
+        tables = [io for mod, io in self.bindings]
+        self.cycles = None
+        if trace_cycles:
+            self.cycles = self.device.allocate(8 * len(tables))
+            self.cycles.zero()
+            tables.append(self.cycles)
+        self.io = rt._table(self.device, tables)
         packet = rt.parameters(
             first.sched.ipu,
             self.workspace.ipu if self.workspace else 0,
@@ -647,6 +673,7 @@ class Segmented:
         stream_mlp=False,
         trim_mlp=False,
         indexed=False,
+        trace_cycles=False,
     ):
         if not 1 <= len(blobs) <= 4096 or len(blobs) != len(modules):
             raise ValueError("Expected a complete linked sequence")
@@ -674,6 +701,7 @@ class Segmented:
                 trim_mlp=trim_mlp,
                 indexed=indexed,
                 timeout_us=8_000_000 // len(segments),
+                trace_cycles=trace_cycles,
             )
             for s in segments
         ]

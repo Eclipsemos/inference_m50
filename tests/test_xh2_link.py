@@ -13,6 +13,37 @@ from inference.xh2_isa import decode
 
 
 class LinkTests(unittest.TestCase):
+    def test_cycle_trace(self):
+        from conversion.profile_cycles import costs
+
+        for i in (0, 1, 17, 254):
+            code = np.frombuffer(xl._cycle_stamp(255, i), "<u4")
+            hart, mask, skip, read, table, write = (decode(int(w)) for w in code)
+            self.assertEqual(
+                (hart.imm, mask.imm, skip.op, skip.imm), (0xCF2, 31, "bne", 16)
+            )
+            self.assertEqual((read.op, read.imm), ("csrrs", 0xC00))
+            self.assertEqual((table.rs1, table.imm), (6, 2040))
+            self.assertEqual(
+                (write.op, write.rs1, write.rs2, write.imm),
+                ("sd", table.rd, read.rd, 8 * i),
+            )
+        for args in ((0, 0), (256, 0), (4, -1), (4, 4)):
+            with self.assertRaises(ValueError):
+                xl._cycle_stamp(*args)
+        labels = [
+            ("m64_te_rows_2048", "layers.0.qkv.te0_0"),
+            ("unused", ""),
+            ("qwen35_top", "logits.y0"),
+            ("qwen35_select", "token"),
+        ]
+        self.assertEqual(
+            costs(labels, [20, 0, 55, 60]), {"m64_te_rows_2048.qkv": 35, "vocab": 5}
+        )
+        for ticks in ([20, 0, 22], [0, 0, 22, 25], [20, 0, 22, 0], [20, 0, 20, 23]):
+            with self.assertRaises(ValueError):
+                costs(labels, ticks)
+
     def test_segmented(self):
         from unittest.mock import patch
 
