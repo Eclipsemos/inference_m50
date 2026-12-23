@@ -40,6 +40,7 @@ def expand(steps, chunk=CHUNK):
     if type(chunk) is not int or chunk not in CHUNKS:
         raise ValueError("Invalid batch of positions")
     products = set()
+    paired_products = set()
     compact = set()
     for s in steps:
         ins, outs = _layout(s.data)
@@ -99,6 +100,16 @@ def expand(steps, chunk=CHUNK):
                 raise ValueError("Unexpected attention gate inputs")
             builder, args = gate_pack, ("swiglu" if projected else "sigmoid_mul",)
             options["chunk"] = 1
+        elif s.data == mlp_pack(paired=True):
+            if (
+                len(set(s.inputs)) != 2
+                or not products.issuperset(s.inputs)
+                or paired_products.intersection(s.inputs)
+            ):
+                raise ValueError("Expected two distinct paired MLP products")
+            paired_products.update(s.inputs)
+            builder, args = mlp_pack, ()
+            options.update(chunk=1, paired=True)
         elif outs[0][0] == "te_padded" and s.data == mlp_pack():
             if not products.issuperset(s.inputs):
                 raise ValueError("Unexpected MLP inputs")
@@ -168,10 +179,12 @@ def expand(steps, chunk=CHUNK):
             options["chunk"] = chunk
         for i in range(chunk):
             yield s, i, builder(*args, row=i, **options) if builder else s.data
+    # Each paired gate/up product replaces two logical projections.
+    count = len(products) + len(paired_products)
     controls_count = sum(n.endswith(".ab.te") for n in products)
-    if controls_count and (controls_count, len(products), len(compact)) != (18, 354, 0):
+    if controls_count and (controls_count, count, len(compact)) != (18, 354, 0):
         raise ValueError("Incomplete DeltaNet product set")
-    if (len(products) - controls_count, len(compact)) not in (
+    if (count - controls_count, len(compact)) not in (
         (336, 0),
         (672, 0),
         (0, 264),

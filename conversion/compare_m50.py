@@ -137,6 +137,7 @@ def project(
     vp_update=False,
     vp_attention=False,
     row_head=False,
+    paired_mlp=None,
 ):
     if independent:
         programs = parallel_attention(load(path))
@@ -157,6 +158,7 @@ def project(
             vp_update=vp_update,
             vp_attention=vp_attention,
             row_head=row_head,
+            paired_mlp=paired_mlp,
         )
         model.bind()
         if device_greedy:
@@ -266,8 +268,11 @@ def run(
     vp_update=False,
     vp_attention=False,
     row_head=False,
+    paired_mlp=None,
 ):
     vp_history = vp_history or vp_update or vp_attention
+    if paired_mlp is not None and gguf_only:
+        raise ValueError("Paired MLP requires a compiled package")
     if row_head and gguf_only:
         raise ValueError("Single-row head requires a compiled package")
     if vp_history and gguf_only:
@@ -278,6 +283,7 @@ def run(
     linked = (
         linked
         or row_head
+        or paired_mlp is not None
         or history
         or device_greedy
         or split_rms
@@ -311,6 +317,7 @@ def run(
                 vp_update=vp_update,
                 vp_attention=vp_attention,
                 row_head=row_head,
+                paired_mlp=paired_mlp,
             )
         ) as url:
             resident = [rt.free_bytes(d) for d in (0, 1)]
@@ -353,6 +360,7 @@ def run(
             vp_update=vp_update,
             vp_attention=vp_attention,
             row_head=row_head,
+            paired_mlp_sha256=sha(paired_mlp) if paired_mlp is not None else None,
         ),
         free_before=before,
         rounds=rounds,
@@ -410,6 +418,11 @@ if __name__ == "__main__":
     p.add_argument(
         "--row-head", action="store_true", help="Use W8A16 for paired vocabulary shards"
     )
+    p.add_argument(
+        "--paired-mlp",
+        type=Path,
+        help="Experimental calibrated gate/up weights, changes scores",
+    )
     args = p.parse_args()
     args.vp_history |= args.vp_update or args.vp_attention
     row = run(
@@ -431,6 +444,7 @@ if __name__ == "__main__":
         vp_update=args.vp_update,
         vp_attention=args.vp_attention,
         row_head=args.row_head,
+        paired_mlp=args.paired_mlp,
         device_greedy=args.device_greedy,
     )
     with args.o.open("x") as f:

@@ -15,11 +15,11 @@ from .verify_te import PAD, FILL
 from .xh2_link import Linked
 
 
-def measure(device, chunk, row):
+def measure(device, chunk, row, *, paired=False):
     rng = np.random.default_rng(156 + chunk + row)
     opts = dict(row=row, chunk=chunk)
     data = [swiglu(3584, wide=True, interleaved=True, **opts), pack_down(**opts)]
-    fused = mlp_pack(**opts)
+    fused = mlp_pack(**opts, paired=paired)
     option = rt.Option(device)
     *mods, m = [rt.load_bytes(d, option) for d in [*data, fused]]
     guards = [g for mod in [*mods, m] for g in guarded(mod)]
@@ -27,8 +27,9 @@ def measure(device, chunk, row):
     b.copy_from_host(np.full(b.size, FILL, np.uint8))
     m.manager.workspace = b.slice(PAD, m.workspace_size)
     guards.append(b)
-    for k in m.inputs:
-        mods[0].set_dev_input(k, m.get_dev_input(k))
+    if not paired:
+        for k in m.inputs:
+            mods[0].set_dev_input(k, m.get_dev_input(k))
     mods[1].set_dev_input("x", mods[0].get_dev_output("ff"))
     repeat = 8
     seq = [
@@ -45,6 +46,14 @@ def measure(device, chunk, row):
             elif r == 3:
                 x *= 2**-14
             m.set_input(key, x)
+            if paired:
+                # Each half is equivalent to one four-row product with zero
+                # weight residuals. Preserve the row stride, including padding.
+                for side in range(2):
+                    y = np.zeros_like(x)
+                    for j in range(0, x.shape[1], 4):
+                        y[:, j : j + 2] = x[:, j + 2 * side : j + 2 * side + 2]
+                    mods[0].set_input(f"part{int(key[-1]) + side * 2}", y)
         for mod in [mods[1], m]:
             for k in mod.outputs:
                 mod.get_dev_output(k).set_zero()
@@ -73,12 +82,13 @@ if __name__ == "__main__":
     p = ArgumentParser(description=__doc__)
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
+    p.add_argument("--paired", action="store_true")
     args = p.parse_args()
     before = rt.free_bytes(args.device)
     tests = []
     for k in (1, 4, 8, 16):
         for i in sorted({0, k // 2, k - 1}):
-            row = measure(args.device, k, i)
+            row = measure(args.device, k, i, paired=args.paired)
             tests.append(row)
             print(row, flush=True)
     after = rt.free_bytes(args.device)
@@ -89,6 +99,7 @@ if __name__ == "__main__":
             json.dumps(
                 dict(
                     device=args.device,
+                    paired=args.paired,
                     free_before=before,
                     free_after=after,
                     tests=tests,

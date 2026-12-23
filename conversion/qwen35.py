@@ -494,6 +494,7 @@ class TextModel:
         packed_gate=True,
         packed_mlp=True,
         row_head=False,
+        paired_mlp=None,
     ):
         if set(programs) != {0} or programs[0].outputs != ("logits",):
             raise ValueError("Expected a Qwen text program")
@@ -634,6 +635,13 @@ class TextModel:
             from .qwen35_mlp import fuse as fuse_mlp
 
             programs = fuse_mlp(programs)
+        if paired_mlp is not None:
+            from .qwen35_paired_mlp import upgrade as pair_mlp
+
+            if not (linked and packed_mlp and self.resident):
+                raise ValueError("Paired MLP requires linked resident packed decoding")
+            with np.load(paired_mlp, allow_pickle=False) as tiles:
+                programs = pair_mlp(programs, tiles)
         if row_head:
             from .qwen35_row import upgrade as upgrade_head
 

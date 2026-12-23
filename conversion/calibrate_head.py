@@ -31,7 +31,7 @@ CALIBRATION = [
 ]
 
 
-def collect(path, tokenizer, device):
+def collect(path, tokenizer, device, *, mlp=False):
     from tokenizers import Tokenizer
 
     model = TextModel(
@@ -51,7 +51,8 @@ def collect(path, tokenizer, device):
     p = model.session.variants[0]
     # Keep final alive across the vocabulary kernels. The normal planner may
     # reuse its storage once the projection input is packed.
-    outputs = (*p.outputs, "final")
+    keys = [f"layers.{j}.ff_gate.a0" for j in range(24)] if mlp else ["final"]
+    outputs = (*p.outputs, *keys)
     layout = plan(
         p.steps,
         p.constants,
@@ -66,7 +67,22 @@ def collect(path, tokenizer, device):
         model.reset()
         for token in tok.encode(text, add_special_tokens=False).ids:
             model.forward(token)
-            rows.append(model.session.pipelines[0].read("final").copy())
+            pipe = model.session.pipelines[0]
+            if mlp:
+                a = np.stack(
+                    [
+                        pipe.read(k).view(np.float16).reshape(4, 2048)[:2, :1024]
+                        for k in keys
+                    ]
+                ).astype(np.float32)
+                rows.append(a[:, 0] + a[:, 1] / 64)
+            else:
+                rows.append(pipe.read("final").copy())
+    if mlp:
+        x = np.stack(rows)
+        if not np.isfinite(x).all():
+            raise ValueError("Nonfinite feedforward input")
+        return x
     x = np.concatenate(rows)
     if not np.isfinite(x).all() or x.shape[1] != 1024 or x.dtype != np.float32:
         raise ValueError("Unexpected final activations")
@@ -77,11 +93,16 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path)
     parser.add_argument("tokenizer", type=Path)
+    parser.add_argument(
+        "--mlp",
+        action="store_true",
+        help="Collect packed gate/up inputs for all 24 layers",
+    )
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("-o", type=Path, required=True)
     args = parser.parse_args()
     before = rt.free_bytes(args.device)
-    values = collect(args.path, args.tokenizer, args.device)
+    values = collect(args.path, args.tokenizer, args.device, mlp=args.mlp)
     if before != rt.free_bytes(args.device):
         raise ValueError("Device memory changed")
     with args.o.open("xb") as f:
