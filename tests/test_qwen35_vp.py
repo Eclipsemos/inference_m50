@@ -13,7 +13,9 @@ from inference.xh2_runtime import Module
 from inference.xh2_packet import parameters
 
 
-def check_linked(test, cap, pos, hart, image, ports, repeat, *, update=False):
+def check_linked(
+    test, cap, pos, hart, image, ports, repeat, *, update=False, prefix=28
+):
     # Trace the linked table indirection and the entire kernel, including
     # scalar FP memory addresses, the literal pool, and the jump to the next step.
     work = RELOCATED[3]
@@ -43,7 +45,7 @@ def check_linked(test, cap, pos, hart, image, ports, repeat, *, update=False):
         reserve(pointers[6] + 256 * hart, 256)
         reserve(row + 128 * half, 128)
         if update:
-            if pos < 28:
+            if pos < prefix:
                 reserve(plane + 132096 + pos * 256 + 128 * half, 128)
             for j in range(64):
                 reserve(
@@ -63,7 +65,7 @@ def check_linked(test, cap, pos, hart, image, ports, repeat, *, update=False):
         else:
             reserve(plane + 131072 + 4 * pos if update else delta + 256, 4)
         tail = scratch + 512 + 128 * cap
-        if update and pos >= 28:
+        if update and pos >= prefix:
             for bank in range(2):
                 start = tail + 512 * bank + 256 * half
                 reserve(start, 256)
@@ -107,11 +109,11 @@ def check_linked(test, cap, pos, hart, image, ports, repeat, *, update=False):
         elif in_body and k not in (57, 58, 0xF20, 0xFC0, 0xFF0):
             actual.append((k, a, b))
     test.assertEqual(
-        actual, list(expected(cap, pos if valid else 0, hart, update)) * repeat
+        actual, list(expected(cap, pos if valid else 0, hart, update, prefix)) * repeat
     )
 
 
-def expected(cap, pos, hart, update=False):
+def expected(cap, pos, hart, update=False, prefix=28):
     if not hart % 4 and pos:
         tile, core = hart // 4 % 4, hart // 16
         mask = (tile << 52) + 0x3F0000100 + (1 << (16 + 2 * tile + core))
@@ -124,7 +126,7 @@ def expected(cap, pos, hart, update=False):
         ]
         for work, state in heads:
             yield from expected_pass(mask, work, state, work + 8, pos)
-        if update and pos >= 28:
+        if update and pos >= prefix:
             for work, state in heads:
                 for bank in range((pos + 127) // 128):
                     yield from expected_pass(
@@ -217,6 +219,27 @@ class VectorHistoryTests(unittest.TestCase):
             for hart in (0, 1, 2, 3, 16, 28, 30, 31):
                 with self.subTest(pos=pos, hart=hart):
                     check_linked(self, 256, pos, hart, image, sizes, 1, update=True)
+
+        # Both banks, with all possible unaligned tails before the
+        # descending four-coefficient loop. Replay one lane of each kind.
+        from conversion.qwen35_delta import EARLY_PREFIX
+
+        early = history(256, vp=True, early_vp=True, **opts)
+        image = link([early])
+        for pos in (13, 14, 15, 16, 17, 128, 129, 130, 131, 132, 133, 134, 135, 255):
+            for hart in (0, 1, 30, 31):
+                with self.subTest(pos=pos, hart=hart):
+                    check_linked(
+                        self,
+                        256,
+                        pos,
+                        hart,
+                        image,
+                        sizes,
+                        1,
+                        update=True,
+                        prefix=EARLY_PREFIX,
+                    )
 
     def test_contract(self):
         opts = dict(

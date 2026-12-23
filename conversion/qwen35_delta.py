@@ -70,7 +70,12 @@ def _scale(c):
     c.words.append(0)
     _shl(c, 7, 5, 1)
     c.r("add", 9, 9, 7)
-    with c.countdown(5):
+    # Consume the newest 0..3 entries first. The rest can be written
+    # four at a time at naturally aligned addresses in descending order.
+    c.i("andi", 6, 5, 3)
+    aligned = len(c.words)
+    c.words.append(0)
+    with c.countdown(6):
         c.add(20, -4)
         c.add(3, -128)
         c.add(9, -2)
@@ -79,6 +84,25 @@ def _scale(c):
         c.fp("mul", 24, 24, 26)
         c.fp("mul", 26, 26, 23)
         _half(c, 24, 9)
+    _skip(c, aligned, 6)
+    c.i("srli", 5, 5, 2)
+    short = len(c.words)
+    c.words.append(0)
+    from .qwen35_history import _compress
+
+    with c.countdown(5):
+        c.add(20, -16)
+        c.add(3, -512)
+        c.add(9, -8)
+        for i in range(4):
+            c.load(12 + i, 20, 4 * i)
+            c.load(16 + i, 3, 128 * i)
+        for i in reversed(range(4)):
+            c.fp("mul", 16 + i, 16 + i, 26)
+            c.fp("mul", 26, 26, 12 + i)
+        _compress(c, 9, 16)
+        c.add(9, -8)
+    _skip(c, short, 5)
     _skip(c, skip, 5)
 
 
