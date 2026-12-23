@@ -135,7 +135,9 @@ class PackedGateTests(unittest.TestCase):
             return events
 
         for builder, count in ((mlp_pack, 12288), (normalized_gate, 8192)):
-            with self.subTest(kernel=builder.__name__):
-                actual = accesses(builder())
-                self.assertEqual(sum(actual.values()), count)
-                self.assertEqual(actual, accesses(builder(chunk=4, row=0)))
+            for paired in (False, True):
+                with self.subTest(kernel=builder.__name__, paired=paired):
+                    opts = dict(paired=paired, combine=paired)
+                    actual = accesses(builder(**opts))
+                    self.assertEqual(sum(actual.values()), 6144 if paired else count)
+                    self.assertEqual(actual, accesses(builder(chunk=4, row=0, **opts)))

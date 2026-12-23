@@ -79,8 +79,8 @@ def mlp_pack(*, row=0, chunk=1, paired=False, combine=False):
         exp_setup(c)
         c.li(22, 2 * N)
         c.li(21, 0x37800000)  # peak floor 2**-16
-        if chunk == 1 and not paired and not combine:
-            _prefetch_gate(c, mlp=True)
+        if chunk == 1 and paired == combine:
+            _prefetch_gate(c, mlp=True, paired=paired)
         else:
             with c.loop(7, 16):
                 if paired:

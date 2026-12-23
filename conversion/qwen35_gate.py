@@ -51,21 +51,25 @@ def gate_pack(op, *, row=0, chunk=1, paired=False, combine=False):
     return _pack(c, op, row, paired, combine)
 
 
-def _read_product(c, ptr, first):
-    """Hold four rows in consecutive registers while SiLU runs."""
+def _read_product(c, ptr, first, rows):
+    """Hold two or four rows in consecutive registers while SiLU runs."""
     c.add(20, 0, ptr)
-    for j in range(4):
+    for j in range(rows):
         c.i("ld", first + j, 20, 0)
-        if j < 3:
+        if j + 1 < rows:
             c.r("add", 20, 20, 22)
     c.add(ptr, 8)
 
 
-def _reduce_product(c, dst, first):
-    from .qwen35_wide import _unpack4, _combine4
+def _reduce_product(c, dst, first, rows):
+    from .qwen35_wide import _unpack4, _combine4, _combine_pair
 
-    for j in range(4):
+    for j in range(rows):
         c.add(23 + j, 0, first + j)
+    if rows == 2:
+        _unpack4(c, tuple((1 + j, dst + j) for j in range(4)))
+        _combine_pair(c, dst)
+        return
     lanes = (
         (1, 2, 3, dst),
         (4, 5, 7, dst + 1),
@@ -76,23 +80,25 @@ def _reduce_product(c, dst, first):
     _combine4(c, lanes)
 
 
-def _prefetch_gate(c, *, mlp):
+def _prefetch_gate(c, *, mlp, paired):
     """x14..17 carry the next gate. Fetch the multiplier only at loop entry."""
+    rows = 2 if paired else 4
     c.li(22, 2 * N)
-    _read_product(c, 10, 14)
+    _read_product(c, 10, 14, rows)
     with c.loop(7, GROUP // 4):
         if mlp:
-            _read_product(c, 11, 27)
+            _read_product(c, 11, 27, rows)
         else:
             for j in range(2):
                 c.i("ld", 27 + j, 11, 8 * j)
             c.add(11, 16)
-        _reduce_product(c, 12, 14)
+        _reduce_product(c, 12, 14, rows)
         if mlp:
-            _reduce_product(c, 26, 27)
+            _reduce_product(c, 26, 27, rows)
         else:
-            for j in range(4):
-                c.fp("add", 12 + j, 0, 12 + j)
+            if not paired:
+                for j in range(4):
+                    c.fp("add", 12 + j, 0, 12 + j)
             for j in range(2):
                 c.fp("bits", 26 + 2 * j, 27 + j)
                 c.i("srli", 27 + j, 27 + j, 32)
@@ -101,7 +107,7 @@ def _prefetch_gate(c, *, mlp):
         c.li(6, 1)
         skip = len(c.words)
         c.words.append(0)
-        _read_product(c, 10, 14)
+        _read_product(c, 10, 14, rows)
         c.words[skip] = _branch(7, 6, 4 * (len(c.words) - skip)) & ~(1 << 12)
         activation4(c, "swiglu")
         _peak4(c)
@@ -127,7 +133,7 @@ def _pack(c, op, row, paired, combine, *, prefetch=False):
     exp_setup(c)
     c.li(21, 0x37800000)  # FP32 2**-16, the packer's peak floor.
     if prefetch:
-        _prefetch_gate(c, mlp=False)
+        _prefetch_gate(c, mlp=False, paired=paired)
     else:
         with c.loop(7, GROUP // 4):
             if paired:
@@ -205,7 +211,7 @@ def normalized_gate(*, row=0, chunk=1, paired=False, combine=False):
         row,
         paired,
         combine,
-        prefetch=chunk == 1 and not paired and not combine,
+        prefetch=chunk == 1 and paired == combine,
     )
 
 
