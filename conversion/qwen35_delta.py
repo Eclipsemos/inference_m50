@@ -11,7 +11,7 @@ from inference.xh2_te import _barrier
 from inference.xh2_te_codegen import _issue, _jump
 from inference.xh2_vector import _branch
 from .qwen35_vp import _commands, _skip, _shl, workspace, HEAD_ROW_BYTES
-from .qwen35_te import _half
+from .qwen35_te import _half, PACK_SCRATCH
 from .qwen35_history import _pairs, _wide_update
 from .qwen35_wide import out4
 
@@ -162,21 +162,21 @@ def mirror_store(c):
     c.add(4, 1024)
 
 
-def update(c, *, early=False):
+def update(c, *, early=False, local_gate=False):
     c.li(7, EARLY_PREFIX if early else PREFIX)
     short = len(c.words)
     c.words.append(0)
-    _wide_update(c, True, vp=True, mirrored=True)
+    _wide_update(c, True, vp=True, mirrored=True, local_gate=local_gate)
     end = len(c.words)
     c.words.append(0)
     c.words[short] = (_branch(15, 7, 4 * (len(c.words) - short)) & ~(7 << 12)) | (
         7 << 12
     )  # bgeu
-    _weighted(c)
+    _weighted(c, local_gate=local_gate)
     c.words[end] = _jump(4 * (len(c.words) - end))
 
 
-def _weighted(c):
+def _weighted(c, *, local_gate=False):
     # x17 -> start of delta bank 0, x19 -> decay[pos] for both lanes.
     _shl(c, 7, 15, 8)
     c.r("sub", 17, 17, 7)
@@ -203,6 +203,8 @@ def _weighted(c):
     c.r("add", 22, 20, 7)
     c.load(31, 14)
     c.const(29, 128**-0.5)
+    if local_gate:
+        c.li(11, PACK_SCRATCH)
     c.li(6, 129)
     with c.loop(7, 16):
         for j in range(4):
@@ -232,7 +234,7 @@ def _weighted(c):
             c.fp("add", 24 + j, 4 + j, 24 + j)
         for j in range(4):
             c.fp("mul", 24 + j, 24 + j, 29)
-        out4(c, 16, (24, 25, 26, 27))
+        out4(c, 16, (24, 25, 26, 27), mirror=11 if local_gate else None)
         c.add(12, 16)
         c.add(20, 512)
         c.add(22, 512)

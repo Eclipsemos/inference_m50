@@ -216,7 +216,7 @@ def shards(steps):
 
 
 @lru_cache(None)
-def _vp_history(packed, *, local_v=False):
+def _vp_history(packed, *, local_v=False, local_gate=False):
     from .qwen35_history import history
 
     return history(
@@ -232,6 +232,7 @@ def _vp_history(packed, *, local_v=False):
         early_vp=True,
         packed_qk=packed,
         local_v=local_v,
+        local_gate=local_gate,
     )
 
 

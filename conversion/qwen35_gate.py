@@ -163,7 +163,7 @@ def _pack(c, op, row, paired, combine, *, prefetch=False):
 
 
 @lru_cache(None, typed=True)
-def normalized_gate(*, row=0, chunk=1, paired=False, combine=False):
+def normalized_gate(*, row=0, chunk=1, paired=False, combine=False, local_gate=False):
     """Normalize half a DeltaNet head and consume it in the same hart."""
     from .qwen35_fused import _normalize
 
@@ -192,7 +192,9 @@ def normalized_gate(*, row=0, chunk=1, paired=False, combine=False):
     c.r("mul", 29, 29, 6)
     c.li(12, PACK_SCRATCH)
     c.r("sub", 12, 12, 29)
-    _normalize(c, 10, 11, 12, 128, 64, 1e-6, paired=True, wide=True)
+    _normalize(
+        c, 10, 11, 12, 128, 64, 1e-6, paired=True, wide=True, local_gate=local_gate
+    )
     if not combine:
         c.add(13, 0, 5)
     for dst, src in ((10, 3), (12, 4)):

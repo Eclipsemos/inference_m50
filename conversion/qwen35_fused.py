@@ -17,6 +17,7 @@ def _normalize(
     wide=False,
     unit=False,
     packed_qk=False,
+    local_gate=False,
 ):
     # Duplicate the reduction for harts sharing a row. The order of the FP32
     # sum stays identical to the single-writer kernel, with no shared scratch.
@@ -46,7 +47,13 @@ def _normalize(
         c.i("andi", 28, 28, width // take - 1)
         c.li(29, 4 * take)
         c.r("mul", 29, 29, 28)
-        for ptr in (x, w, y):
+        # The reduction needs the full shared head. The second pass can
+        # read this hart's private copy and overwrite it in place.
+        if local_gate:
+            from .qwen35_te import PACK_SCRATCH
+
+            c.li(x, PACK_SCRATCH)
+        for ptr in (w, y) if local_gate else (x, w, y):
             c.r("add", ptr, ptr, 29)
     if packed_qk:
         from .qwen35_vp import query_pointer

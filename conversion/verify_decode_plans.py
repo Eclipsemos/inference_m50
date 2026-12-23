@@ -128,6 +128,7 @@ def benchmark(
     packed_qk=False,
     local_residuals=False,
     local_values=False,
+    local_gates=False,
 ):
     model = TextModel(
         parallel_attention(load(path)),
@@ -165,6 +166,7 @@ def benchmark(
             stream_pairs=not pair_streams,
             local_residuals=not local_residuals,
             local_values=not (local_values or packed_qk),
+            local_gates=not (local_gates or local_values or packed_qk),
         ),
         dual=True,
         reuse=True,
@@ -180,7 +182,12 @@ def benchmark(
     options = dict(
         p.options,
         share_selection=not (
-            control or pair_streams or packed_qk or local_residuals or local_values
+            control
+            or pair_streams
+            or packed_qk
+            or local_residuals
+            or local_values
+            or local_gates
         ),
     )
     if pair_streams:
@@ -189,6 +196,8 @@ def benchmark(
         options["local_residuals"] = True
     if local_values:
         options["local_values"] = True
+    if local_gates:
+        options["local_gates"] = True
     blobs = list(p.blobs)
     if packed_qk:
         from .qwen35_greedy import pack_queries
@@ -205,6 +214,8 @@ def benchmark(
         result["starts"] = [part.local_residuals for part in candidate.parts]
     if local_values:
         result["starts"] = [part.local_values for part in candidate.parts]
+    if local_gates:
+        result["starts"] = [part.local_gates for part in candidate.parts]
     return result
 
 
@@ -224,6 +235,11 @@ if __name__ == "__main__":
         "--local-residuals",
         action="store_true",
         help="Keep residual stripes on the private stack until RMS packing",
+    )
+    variant.add_argument(
+        "--local-gates",
+        action="store_true",
+        help="Reuse the local history result in normalized gating",
     )
     variant.add_argument(
         "--local-values",
@@ -256,6 +272,7 @@ if __name__ == "__main__":
         packed_qk=args.packed_qk,
         local_residuals=args.local_residuals,
         local_values=args.local_values,
+        local_gates=args.local_gates,
     )
     after = rt.free_bytes(args.device)
     if before != after:
@@ -273,10 +290,12 @@ if __name__ == "__main__":
                         or args.packed_qk
                         or args.local_residuals
                         or args.local_values
+                        or args.local_gates
                     ),
                     compare_packed_qk=args.packed_qk,
                     compare_local_residuals=args.local_residuals,
                     compare_local_values=args.local_values,
+                    compare_local_gates=args.local_gates,
                     compare_pair_streams=args.pair_streams,
                     program_sha256=digest,
                     free_before=before,

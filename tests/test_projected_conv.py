@@ -326,6 +326,12 @@ class ProjectedConvTests(unittest.TestCase):
         self.assertEqual([s.data for s in steps], original)
 
     def test_local_values(self):
+        self._check_private_stripes(gate=False)
+
+    def test_local_gates(self):
+        self._check_private_stripes(gate=True)
+
+    def _check_private_stripes(self, *, gate):
         import struct
         from collections import Counter
         from types import SimpleNamespace
@@ -368,17 +374,33 @@ class ProjectedConvTests(unittest.TestCase):
         self.assertEqual(starts, [0])
         self.assertEqual(new[1:3], code[1:3])
         self.assertEqual(list(map(_layout, new)), list(map(_layout, code)))
-        images = [link(b, indexed=True, staged=True) for b in (code, new)]
+
         tables = [
             range(9),
             (9, 10, 11),
             (11, 12, 13, 14, 15),
             (5, 6, 7, 14, 15, 4, 16, 17),
         ]
+        if gate:
+            from conversion.qwen35_gate import normalized_gate
+            from conversion.xh2_link import _local_gates
+
+            code = [*new, normalized_gate()]
+            tables.append((18, 16, 19, 20, 21))
+            modules[-1].get_dev_output = {"y": tensor(16)}.__getitem__
+            modules.append(SimpleNamespace(get_dev_input={"x": tensor(22)}.__getitem__))
+            self.assertEqual(_local_gates(code, modules), (code, []))
+            modules[-1].get_dev_input = {"x": tensor(16)}.__getitem__
+            self.assertEqual(_local_gates(code[:-1], modules[:-1]), (code[:-1], []))
+            new, starts = _local_gates(code, modules)
+            self.assertEqual(starts, [3])
+            self.assertEqual(list(map(_layout, new)), list(map(_layout, code)))
+        images = [link(b, indexed=True, staged=True) for b in (code, new)]
         t = IO + 4096
+        n = len(tables)
         segments = [
-            (PARAM, parameters(SCHED, 0x1500000000, IO, 4)),
-            (IO, struct.pack("<4Q", *[t + 1024 * j for j in range(4)])),
+            (PARAM, parameters(SCHED, 0x1500000000, IO, n)),
+            (IO, struct.pack(f"<{n}Q", *[t + 1024 * j for j in range(n)])),
             *(
                 (t + 1024 * j, struct.pack(f"<{len(v)}Q", *map(addr, v)))
                 for j, v in enumerate(tables)
@@ -405,9 +427,9 @@ class ProjectedConvTests(unittest.TestCase):
                 before, events = trace(images[0], hart, pos)
                 after, other = trace(images[1], hart, pos)
                 removed = Counter(
-                    (addr(7) + hart * 256 + 8 * j, 8, w)
+                    (addr(16 if gate else 7) + hart * 256 + 8 * j, 8, w)
                     for j in range(32)
-                    for w in (True, False)
+                    for w in ((False,) if gate else (True, False))
                 )
                 self.assertEqual(events, other)
                 self.assertEqual(before, after + removed)

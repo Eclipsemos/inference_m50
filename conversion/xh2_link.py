@@ -631,6 +631,28 @@ def _local_values(blobs, modules):
     return out, matches
 
 
+def _local_gates(blobs, modules):
+    """Keep a private copy of each half head until the adjacent gate."""
+    from .qwen35_greedy import _vp_history
+    from .qwen35_gate import normalized_gate
+
+    out = list(blobs)
+    matches = []
+    history = _vp_history(True, local_v=True)
+    for i in range(len(blobs) - 1):
+        if blobs[i] != history or blobs[i + 1] != normalized_gate():
+            continue
+        if (
+            modules[i].get_dev_output("y").buffer().ipu
+            != modules[i + 1].get_dev_input("x").buffer().ipu
+        ):
+            continue
+        out[i] = _vp_history(True, local_v=True, local_gate=True)
+        out[i + 1] = normalized_gate(local_gate=True)
+        matches.append(i)
+    return out, matches
+
+
 def _local_residuals(blobs, modules):
     """Forward each hart's 32 residuals only within the same launch."""
     from .qwen35_rms import scale_pack
@@ -670,6 +692,7 @@ class Linked:
         stream_pairs=True,
         local_residuals=True,
         local_values=True,
+        local_gates=True,
         stream_mlp=False,
         trim_mlp=False,
         share_selection=False,
@@ -695,6 +718,9 @@ class Linked:
         self.local_values = []
         if staged and stream_projections and local_values:
             blobs, self.local_values = _local_values(blobs, modules)
+        self.local_gates = []
+        if self.local_values and local_gates:
+            blobs, self.local_gates = _local_gates(blobs, modules)
         self.local_residuals = []
         if staged and stream_projections and local_residuals:
             blobs, self.local_residuals = _local_residuals(blobs, modules)
@@ -813,6 +839,7 @@ class Segmented:
         stream_pairs=True,
         local_residuals=True,
         local_values=True,
+        local_gates=True,
         stream_mlp=False,
         trim_mlp=False,
         share_selection=False,
@@ -844,6 +871,7 @@ class Segmented:
                 stream_pairs=stream_pairs,
                 local_residuals=local_residuals,
                 local_values=local_values,
+                local_gates=local_gates,
                 stream_mlp=stream_mlp,
                 trim_mlp=trim_mlp,
                 share_selection=share_selection,

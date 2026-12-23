@@ -175,7 +175,9 @@ def query_pointer(c):
     c.r("sub", 3, 3, 28)
 
 
-def dots(c, capacity, *, vp_update=False, early_vp=False, packed_qk=False):
+def dots(
+    c, capacity, *, vp_update=False, early_vp=False, packed_qk=False, local_gate=False
+):
     from .qwen35_history import _pairs, _compress, _current_dot, _wide_update
 
     # x17 points to the current key, x19 to this hart's delta half.
@@ -241,7 +243,7 @@ def dots(c, capacity, *, vp_update=False, early_vp=False, packed_qk=False):
     if vp_update:
         from .qwen35_delta import update
 
-        update(c, early=early_vp)
+        update(c, early=early_vp, local_gate=local_gate)
     else:
         _wide_update(c, True, vp=True)
 

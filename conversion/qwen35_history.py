@@ -327,9 +327,14 @@ def _scale_dots(c, half=False):
     c.words.extend(_issue(_barrier(), {}))
 
 
-def _wide_update(c, half=False, vp=False, mirrored=False):
+def _wide_update(c, half=False, vp=False, mirrored=False, local_gate=False):
     stride = 256 if mirrored else 288 if vp else 544 if half else 1056
     from .qwen35_wide import out4
+
+    if local_gate:
+        from .qwen35_te import PACK_SCRATCH
+
+        c.li(11, PACK_SCRATCH)
 
     c.word(112 << 25 | 30 << 15 | 8 << 7 | 83, "fp_raw")
     if vp:
@@ -399,7 +404,7 @@ def _wide_update(c, half=False, vp=False, mirrored=False):
                     c.fp("add", 24 + j, n + i + j, 24 + j)
                 for j in range(4):
                     c.fp("mul", 24 + j, 24 + j, 29)
-                out4(c, 16, (24, 25, 26, 27))
+                out4(c, 16, (24, 25, 26, 27), mirror=11 if local_gate else None)
 
 
 def _current_dot(c):
@@ -618,7 +623,10 @@ def history(
     early_vp=False,
     packed_qk=False,
     local_v=False,
+    local_gate=False,
 ):
+    if local_gate and not local_v:
+        raise ValueError("Local gate requires local V")
     if local_v and not packed_qk:
         raise ValueError("Local V requires packed Q/K")
     if packed_qk and not vp_update:
@@ -740,7 +748,14 @@ def history(
         from .qwen35_vp import dots, workspace
 
         size = workspace(capacity)
-        dots(c, capacity, vp_update=vp_update, early_vp=early_vp, packed_qk=packed_qk)
+        dots(
+            c,
+            capacity,
+            vp_update=vp_update,
+            early_vp=early_vp,
+            packed_qk=packed_qk,
+            local_gate=local_gate,
+        )
     elif fused:
         _shared_prefix(c, capacity, columns, True, batched, wide, half)
     else:
