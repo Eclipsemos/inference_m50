@@ -117,10 +117,10 @@ def expected(cap, pos, hart):
                     yield (
                         key,
                         0x2FE800000015 + (i % 2 << 23),
-                        0x555800114C000240 + (offset << 12) + (i << 40) + lane,
+                        0x555800114C000240 + (offset << 12) + (i << 40) + i % 16,
                     )
-                    if lane == 3:
-                        for e in range(0x40, 0x44):
+                    if i % 16 == 15:
+                        for e in range(0x40, 0x50):
                             yield (60, e, 0)
                 yield (2, 2047 << 36, 0x58000000)
                 yield (1, 0x400000000300007F, work + 8 + row * 2)
@@ -229,6 +229,15 @@ class VectorHistoryTests(unittest.TestCase):
 
         def read(name, stage=160):
             return json.loads((root / f"m{stage}/{name}.jsonl").read_text())
+
+        # The descriptor schedule must not change the stored state, even
+        # where the final block is only partially populated.
+        prior = read("greedy")
+        newer = read("greedy", 161)
+        for a, b in zip(prior["pairs"], newer["pairs"], strict=True):
+            for key in ("ids", "tokens", "state"):
+                self.assertEqual(a["scheduled"][key], b["scheduled"][key])
+        self.assertEqual(read("kernels", 161)["peaks"], read("kernels")["peaks"])
 
         kernels = read("kernels")
         self.assertTrue(kernels["guards"])

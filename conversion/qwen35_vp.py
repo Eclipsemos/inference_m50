@@ -65,21 +65,35 @@ def _commands(c):
 
     load(4, CURRENT, 512, 0xD2)
     const(29, SHAPE + 15)
+    # Save both query descriptors in x8..x11. Lane 0 needs neither the
+    # original Q/K pointers nor the pack loop's temporaries after the barrier.
+    for j in range(2):
+        b = CURRENT + 16 * j
+        const(8 + j, b << 14)
+        const(10 + j, 0x2FE000000015 + (b << 19))
     with c.countdown(7):
         load(3, KEYS, ROW * BLOCK, 0xD3)
+        # Per key, advance 16 on-chip blocks for K and two 4-block scores.
+        # The low event field in x23/x24 advances by two and wraps at 16.
+        const(25, (8 << 46) + (16 << 14))
+        const(26, (8 << 38) + (16 << 12) + 2)
         for i in range(BLOCK):
             for j in range(2):
-                a = KEYS + i * ROW // 16
-                b = CURRENT + 16 * j
-                y = SCORES + 4 * (2 * i + j)
+                if i == 0:
+                    y = SCORES + 4 * j
+                    const(21 + j, (y << 46) + (KEYS << 14))
+                    const(23 + j, 0x5500001140000240 + (KEYS << 12) + (y << 38) + j)
+                else:
+                    c.r("add", 21 + j, 21 + j, 25)
+                    c.r("add", 23 + j, 23 + j, 26)
+                    if i % 8 == 0:
+                        c.add(23 + j, -16)
                 lane = (2 * i + j) % 4
-                const(21, b << 14)
-                const(22, (y << 46) + (a << 14))
-                const(23, 0x2FE000000015 + (b << 19))
-                const(24, 0x5500001140000240 + (a << 12) + (y << 38) + lane)
-                _issue_regs(c, 72 + 16 * lane, 0, 0, 21, 22, 29, 29, 23, 24)
-            if i % 2:
-                c.words.extend(_issue([(60, 0x40 + j) for j in range(4)], {}))
+                _issue_regs(
+                    c, 72 + 16 * lane, 0, 0, 8 + j, 21 + j, 29, 29, 10 + j, 23 + j
+                )
+            if i % 8 == 7:
+                c.words.extend(_issue([(60, e) for e in range(0x40, 0x50)], {}))
         const(21, (BLOCK * 128 - 1) << 36)
         const(22, SCORES << 14)
         const(23, SHAPE + BLOCK * 8 - 1)
