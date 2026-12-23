@@ -491,6 +491,7 @@ class TextModel:
         trim_mlp=True,
         packed_inputs=True,
         packed_norm=True,
+        projected_split=True,
         projected_conv=True,
         packed_gate=True,
         packed_mlp=True,
@@ -606,6 +607,10 @@ class TextModel:
                 wide_io=wide_io,
                 interleaved=interleaved,
             )
+        if projected_split and self.linear_wide and self.wide and wide_io:
+            from .qwen35_wide import fuse_split
+
+            programs = fuse_split(programs)
         if te_controls:
             from .qwen35_controls import upgrade as project_controls
 

@@ -180,6 +180,11 @@ def expand(steps, chunk=CHUNK):
                 raise ValueError("Unexpected DeltaNet parts")
             builder, args = controls, ()
             options["chunk"] = 1
+        elif s.data == wide.split_join():
+            if len(set(s.inputs)) != 2 or not products.issuperset(s.inputs):
+                raise ValueError("Expected two Q/gate products")
+            builder, args = wide.split_join, ()
+            options["chunk"] = 1
         elif products.intersection(s.inputs):
             args = s.inputs
             if ins[-1][0] == "residual":

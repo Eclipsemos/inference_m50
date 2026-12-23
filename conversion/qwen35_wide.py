@@ -105,6 +105,79 @@ def join(sizes, *, row=0, chunk=1):
 
 
 @lru_cache(None, typed=True)
+def split_join(*, row=0, chunk=1):
+    """Reduce the two Q/gate projections directly into separate outputs."""
+    from inference.xh2_vector import _branch
+
+    c = Kernel(
+        [_rows(f"y{i}", N, row, chunk) for i in range(2)],
+        [tensor("q", (1, 8, 256)), tensor("gate", (1, 2048))],
+    )
+    for ptr in (12, 13):
+        partition(c, ptr, 256)
+    # Each half of the harts handles one product. Within a product each
+    # head has four 64-column stripes of Q followed by four of gate.
+    c.i("andi", 6, 28, 16)
+    c.words.append(_branch(6, 0, 8))
+    c.add(11, 0, 10)
+    _offset(c, 11, row)
+    c.i("andi", 6, 28, 15)
+    c.i("andi", 7, 28, 12)
+    c.r("add", 6, 6, 7)
+    c.li(7, 128)
+    c.r("mul", 6, 6, 7)
+    c.r("add", 11, 11, 6)
+    c.const(6, 1 / 64)
+    c.li(22, 2 * N)
+    for ptr in (12, 13):
+        if ptr == 13:
+            c.add(11, 384)
+        with c.loop(6, 16):
+            reduce4(c, 11)
+            out4(c, ptr, (11, 15, 19, 23))
+    return parallel(c, "qwen35_te_reduce_join")
+
+
+def fuse_split(programs):
+    """Fold only adjacent private Q/gate joins with two separate products."""
+    from collections import Counter
+    from .graph import plan
+    from .block import Step
+    from .qwen35_kernels import split_gate
+
+    p = programs[0]
+    uses = Counter(x for s in p.steps for x in s.inputs)
+    uses.update(p.outputs)
+    target = join((N, N))
+    split = split_gate(threaded=True, wide=True)
+    steps = []
+    for s in p.steps:
+        if steps and s.data == split:
+            prev = steps[-1]
+            if (
+                prev.data == target
+                and prev.outputs == s.inputs
+                and uses[s.inputs[0]] == 1
+                and len(set(prev.inputs)) == 2
+                and all(".te" in x for x in prev.inputs)
+            ):
+                steps[-1] = Step(split_join(), prev.inputs, s.outputs)
+                continue
+        steps.append(s)
+    if len(steps) == len(p.steps):
+        return programs
+    layout = plan(
+        steps,
+        p.constants,
+        p.outputs,
+        separate_tiles=p.plan.get("separate_tiles", False),
+    )
+    if any(layout[k] != p.plan[k] for k in ("feeds", "cache", "cache_bytes")):
+        raise ValueError("Projected Q/gate split changed the graph interface")
+    return {0: replace(p, steps=steps, plan=layout)}
+
+
+@lru_cache(None, typed=True)
 def tile(n, count, *, residual=False, row=0, chunk=1, sums=False, combine=False):
     if combine and (not residual or n != 1024 or count not in (1, 2)):
         raise ValueError("Expected combined residual projection")

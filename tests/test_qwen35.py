@@ -274,7 +274,8 @@ class TensorEngine(unittest.TestCase):
                 ):
                     frame.bind(pipe)
             plans.append(m.session.variants[0].plan)
-            self.assertEqual(len(pipe.modules), 713)
+            self.assertEqual(len(pipe.modules), 707)
+            self.assertNotIn("layers.3.q_pair", plans[-1]["allocation"])
             self.assertNotIn("layers.0.out_norm", plans[-1]["allocation"])
             self.assertNotIn("layers.0.conv_silu", plans[-1]["allocation"])
             self.assertEqual(len(m.greedy.linked.launches), 6)
