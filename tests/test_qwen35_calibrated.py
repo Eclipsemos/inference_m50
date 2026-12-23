@@ -68,6 +68,37 @@ class CalibrationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             next(compensate(table, x, (1,)))
 
+    def test_multilingual_histories(self):
+        from conversion.verify_head_history import history
+
+        folder = Path(__file__).resolve().parents[1] / "conversion/baselines/m240"
+
+        def read(name):
+            return json.loads((folder / (name + ".jsonl")).read_text())
+
+        for trial, ref, count in (
+            ("greedy", "multilingual", 30),
+            ("seventh", "reference", 32),
+        ):
+            cases = read(trial)["cases"]
+            samples = read(ref)["samples"]
+            self.assertEqual(len(samples), 8)
+            hits = 0
+            for case, sample in zip(cases, samples, strict=True):
+                ids, forced, candidate = history(case)
+                self.assertEqual(
+                    (ids, forced, candidate),
+                    (sample["ids"], sample["forced"], sample["candidate"]),
+                )
+                self.assertEqual(forced, sample["bf16"])
+                hits += sum(
+                    a == b for a, b in zip(candidate, sample["bf16"], strict=True)
+                )
+            self.assertEqual(hits, count)
+        for token in (False, -1, 248320):
+            with self.assertRaises(ValueError):
+                history(dict(ids=[1], results=[dict(original=1, scheduled=token)]))
+
     def test_quality(self):
         d = evidence("greedy")
         self.assertEqual(d["free_before"], d["free_after"])

@@ -51,7 +51,7 @@ python -m inference.hmm example.hmm
 
 [M11.99 单卡实测](docs/reports/qwen35/m11.md#m1199-合并注意力输出归一化与门控)在 SatHex 卡 0 上对 Qwen3.5-0.8B 运行中英文流式请求，每次输出 32 个 token。项目运行时加载独立编译的 `.xh2` 达到 **26.27 token/s**，约为同轮后摩服务 **53.11 token/s** 的 **49.5%**。项目运行时加载官方 GGUF 为 61.43 token/s，单独列作运行时对照。两种包的生成结果不同。
 
-独立包启用 `--te-controls --vp-update --vp-attention --split-rms --device-greedy`，沿用 M11.31 混合精度词表。三组 BF16 参考的 8 个位置首选 ID 全部命中，覆盖范围有限。[M11.104 重排与校准词表](docs/reports/qwen35/m11.md#m11104-词表通道重排与误差补偿)实测 **26.80 token/s**，约为同轮官方 **53.61 token/s** 的一半。八个参考位置通过，另测多语种首选命中从 32/32 降至 30/32。[M11.101 主干压缩实验](docs/reports/qwen35/m11.md#m11101-配对投影的卷积和门控融合)达到 **32.46 token/s**，约为同轮官方服务 **55.41 token/s** 的 **58.6%**，首选 ID 命中 7/8，未达到原精度要求。此前有过驱动超时和重复性检查失败，向量选项默认关闭。[驱动跟踪](conversion/baselines/m198/trace.jsonl)显示独立包在 `/dev/xh2a_ipu0` 每步提交一次，主要时间花在设备执行与等待。
+独立包启用 `--te-controls --vp-update --vp-attention --split-rms --device-greedy`，沿用 M11.31 混合精度词表。三组 BF16 参考的 8 个位置首选 ID 全部命中，覆盖范围有限。[M11.105 保留首个词表分片](docs/reports/qwen35/m11.md#m11105-保留首个词表分片的精度)在 40 个回归位置均命中参考首选，流式解码 **26.46 token/s**，同轮官方 **53.86 token/s**。[M11.104 重排与校准词表](docs/reports/qwen35/m11.md#m11104-词表通道重排与误差补偿)实测 **26.80 token/s**，约为同轮官方 **53.61 token/s** 的一半。八个参考位置通过，另测多语种首选命中从 32/32 降至 30/32。[M11.101 主干压缩实验](docs/reports/qwen35/m11.md#m11101-配对投影的卷积和门控融合)达到 **32.46 token/s**，约为同轮官方服务 **55.41 token/s** 的 **58.6%**，首选 ID 命中 7/8，未达到原精度要求。此前有过驱动超时和重复性检查失败，向量选项默认关闭。[驱动跟踪](conversion/baselines/m198/trace.jsonl)显示独立包在 `/dev/xh2a_ipu0` 每步提交一次，主要时间花在设备执行与等待。
 
 M10 缩小矩阵写回范围，按列分块，并融合前馈层的投影归并与激活。与同轮重测的 M9 独立编译包相比，Qwen3.5-0.8B 和 2B 的短文本解码分别提高 **19.4% 和 28.0%**，绑定显存分别减少 **17.6% 和 4.4%**。详见 [M10 实测与复现](docs/reports/qwen35/m10.md) 和 [同一 GGUF 的运行时对照](docs/benchmarks.md#同一份后摩-gguf)。
 
