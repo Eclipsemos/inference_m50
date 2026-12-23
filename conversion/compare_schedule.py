@@ -91,12 +91,13 @@ def run(
     vp_attention=False,
     trim_mlp=False,
     packed_inputs=False,
+    indexed=False,
     device_greedy=False,
 ):
-    same_attention = trim_mlp or packed_inputs
+    same_attention = trim_mlp or packed_inputs or indexed
     if same_attention:
         if (
-            sum((trim_mlp, packed_inputs, vp_attention, tiled_scores)) != 1
+            sum((trim_mlp, packed_inputs, indexed, vp_attention, tiled_scores)) != 1
             or not device_greedy
         ):
             raise ValueError(
@@ -226,8 +227,9 @@ def run(
             and (same_attention or vp_attention or tiled_scores or bool(models)),
             vp_update=vp_attention or same_attention,
             vp_attention=same_attention or (vp_attention and bool(models)),
-            trim_mlp=packed_inputs or (trim_mlp and bool(models)),
-            packed_inputs=packed_inputs and bool(models),
+            trim_mlp=indexed or packed_inputs or (trim_mlp and bool(models)),
+            packed_inputs=indexed or (packed_inputs and bool(models)),
+            indexed=indexed and bool(models),
             tiled_scores=(vp_attention and not models)
             or (tiled_scores and bool(models)),
             packed_norm=vp_history
@@ -412,7 +414,7 @@ def run(
             model.bind_greedy()
             if same_attention and sum(
                 len(p.trimmed) for p in model.greedy.linked.parts
-            ) != (24 if packed_inputs or model is models[1] else 0):
+            ) != (24 if indexed or packed_inputs or model is models[1] else 0):
                 raise ValueError("Unexpected trimmed MLP quartet count")
             if packed_inputs and (model.decode_inputs is not None) != (
                 model is models[1]
@@ -667,6 +669,11 @@ if __name__ == "__main__":
         help="Compare scalar and experimental VP history with FP16 storage. Requires --history --split-rms --refs",
     )
     p.add_argument(
+        "--indexed",
+        action="store_true",
+        help="Compare linear and indexed dispatch on linked kernels with packed inputs",
+    )
+    p.add_argument(
         "--packed-inputs",
         action="store_true",
         help="Compare three uploads with one per greedy step after trimming MLP projections",
@@ -750,6 +757,7 @@ if __name__ == "__main__":
         vp_attention=args.vp_attention,
         trim_mlp=args.trim_mlp,
         packed_inputs=args.packed_inputs,
+        indexed=args.indexed,
         device_greedy=args.device_greedy,
         split_rms=args.split_rms,
     )

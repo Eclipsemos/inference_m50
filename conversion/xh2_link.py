@@ -82,7 +82,64 @@ def _promote(w):
     return _section(parallel(c, "linked_single"))[1]
 
 
-def _relocate(data, more):
+_HART_IDS = np.array(
+    [_emit(Instruction("addi", 6, 0, None, h)) for h in range(32)], dtype="<u4"
+)
+
+
+def _indexed_dispatch(w):
+    """Replace the generated 32-way hart dispatch in place, keeping every body and pool at its original offset."""
+    from inference.xh2_isa import decode
+    from inference.xh2_te import _barrier
+    from inference.xh2_te_codegen import _issue
+
+    mask = _emit(Instruction("andi", 5, 5, None, 31))
+    hart = _emit(Instruction("csrrs", 5, 0, None, 0xCF2))
+    barrier = list(_issue(_barrier(), {}))
+    for p in np.flatnonzero(w == mask).tolist():
+        if not p or w[p - 1] != hart:
+            continue
+        i = p + 1
+        # Scalar kernels may rendezvous first. TE kernels set up pool pages.
+        if np.array_equal(w[i : i + len(barrier)], barrier):
+            i += len(barrier)
+        while i + 1 < len(w) and w[i] & 127 == 0x17:
+            rd = int(w[i]) >> 7 & 31
+            if rd in (0, 5, 6) or w[i + 1] & 0xFFFFF != (rd << 15 | rd << 7 | 19):
+                break
+            i += 2
+        if i + 96 > len(w):
+            continue
+        entries = w[i : i + 96].reshape(32, 3)
+        if not np.array_equal(entries[:, 0], _HART_IDS) or not np.all(
+            entries[:, 1] == _branch(5, 6, 8)
+        ):
+            continue
+        jumps = []
+        for h, word in enumerate(entries[:, 2]):
+            jump = decode(int(word))
+            if jump.op != "jal" or jump.rd != 0 or jump.imm % 4:
+                raise ValueError("Unexpected hart jump")
+            dest = i + 3 * h + 2 + jump.imm // 4
+            if not i + 96 <= dest < len(w):
+                raise ValueError("Unexpected hart target")
+            jumps.append(_jump(4 * (dest - i - 4 - h)))
+        # Both generated paths release x5 and x6 at the selected entry.
+        # x2 (shared return), x3 (stream table) and pool bases stay live.
+        out = w.copy()
+        out[i : i + 4] = (
+            2 << 20 | 5 << 15 | 1 << 12 | 5 << 7 | 19,  # slli x5,x5,2
+            6 << 7 | 0x17,  # auipc x6,0
+            _emit(Instruction("add", 6, 6, 5)),
+            12 << 20 | 6 << 15 | 0x67,  # jalr zero,12(x6)
+        )
+        out[i + 4 : i + 36] = jumps
+        out[i + 36 : i + 96] = 0x13
+        return out
+    return w
+
+
+def _relocate(data, more, *, indexed=False):
     layout, w = _section(data)
     kind = layout["name"], layout["core_num"]
     if kind[0] in _SINGLE and kind[1] == 1:
@@ -91,7 +148,7 @@ def _relocate(data, more):
         raise ValueError(f"Unsupported linked kernel {kind}")
     if layout["weight_count"]:
         raise ValueError("Unexpected embedded weights")
-    return _terminate(w, more)
+    return _terminate(_indexed_dispatch(w) if indexed else w, more)
 
 
 def _terminate(w, more):
@@ -274,7 +331,16 @@ def _routine(body):
     return words[3:].tobytes() + bytes(-len(body) % 8)
 
 
-def link(blobs, *, pairs=None, reuse=False, staged=False, streams=None, trimmed=()):
+def link(
+    blobs,
+    *,
+    pairs=None,
+    reuse=False,
+    staged=False,
+    streams=None,
+    trimmed=(),
+    indexed=False,
+):
     """Insert one extra table lookup after each IO load. Preserve 8-byte alignment."""
     if not 1 <= len(blobs) <= 4096:
         raise ValueError("Invalid linked sequence length")
@@ -343,9 +409,9 @@ def link(blobs, *, pairs=None, reuse=False, staged=False, streams=None, trimmed=
                     data, split=False, staged=True, projections=count, trim_mlp=trim
                 )
             cache[key] = (
-                _terminate(image, key[1])
+                _terminate(_indexed_dispatch(image) if indexed else image, key[1])
                 if image is not None
-                else _relocate(data, key[1])
+                else _relocate(data, key[1], indexed=indexed)
             )
         body = cache[key]
         select = b""
@@ -414,6 +480,7 @@ class Linked:
         stream_projections=False,
         stream_mlp=False,
         trim_mlp=False,
+        indexed=False,
         timeout_us=8_000_000,
     ):
         if not modules or len(blobs) != len(modules):
@@ -449,6 +516,7 @@ class Linked:
                 staged=staged,
                 streams=self.streams,
                 trimmed=self.trimmed,
+                indexed=indexed,
             ),
         )
         self.io = rt._table(self.device, [io for mod, io in self.bindings])
@@ -519,6 +587,7 @@ class Segmented:
         stream_projections=False,
         stream_mlp=False,
         trim_mlp=False,
+        indexed=False,
     ):
         if not 1 <= len(blobs) <= 4096 or len(blobs) != len(modules):
             raise ValueError("Expected a complete linked sequence")
@@ -544,6 +613,7 @@ class Segmented:
                 stream_projections=stream_projections,
                 stream_mlp=stream_mlp,
                 trim_mlp=trim_mlp,
+                indexed=indexed,
                 timeout_us=8_000_000 // len(segments),
             )
             for s in segments

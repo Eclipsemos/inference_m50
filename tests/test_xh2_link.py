@@ -166,6 +166,75 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(ops[3].imm + ops[5].imm, 2048)
         self.assertEqual((ops[5].rd, ops[6].rs1, ops[6].imm), (3, 3, 0))
 
+    def test_indexed_dispatch(self):
+        import struct
+        from conversion.qwen35_layout import product as formatted
+        from conversion.trace_matmul import walk, BASE, PARAM, IO, SCHED, RELOCATED
+        from inference.xh2_packet import parameters
+
+        def replay(image, count, hart):
+            table = IO + 4096
+            segments = [
+                (PARAM, parameters(SCHED, RELOCATED[3], IO, count)),
+                (IO, struct.pack("<Q", table) * count),
+                (table, struct.pack("<3Q", *RELOCATED[:3])),
+                (BASE, image),
+            ]
+            accesses = []
+
+            def access(addr, n, write):
+                accesses.append((addr, n, write))
+                return 0
+
+            events = [
+                (pc, k, a, b)
+                for pc, k, a, b in walk(image, hart, segments, access=access)
+            ]
+            return events, accesses
+
+        for width, count in [
+            (0, 1),
+            (32, 1),
+            (512, 1),
+            (1024, 1),
+            (1536, 1),
+            (2048, 1),
+            (2048, 4),
+            (2048, 8),
+        ]:
+            blob = (
+                formatted(width, resident=True, strided=True, burst=True)
+                if width
+                else lookup(128, 1024)
+            )
+            opts = dict(
+                staged=True,
+                streams={0: count} if count > 1 else {},
+                trimmed={0} if count == 4 else set(),
+            )
+            original, indexed = [
+                xl.link([blob] * count, indexed=enabled, **opts)
+                for enabled in (False, True)
+            ]
+            self.assertEqual(len(original), len(indexed))
+            self.assertNotEqual(original, indexed)
+            for h in range(32):
+                self.assertEqual(replay(original, count, h), replay(indexed, count, h))
+
+    def test_dispatch_signature(self):
+        data = lookup(128, 1024, wide=True)
+        w = xl._section(data)[1].copy()
+        i = int(np.flatnonzero(w == 0x1F2F293)[-1]) + 5
+        self.assertIsNot(xl._indexed_dispatch(w), w)
+        broken = w.copy()
+        broken[i + 3] = 0x13
+        self.assertIs(xl._indexed_dispatch(broken), broken)
+        for word in (0x13, xl._jump(4)):
+            broken = w.copy()
+            broken[i + 2] = word
+            with self.assertRaisesRegex(ValueError, "Unexpected hart"):
+                xl._indexed_dispatch(broken)
+
     def test_shared_body(self):
         from conversion.qwen35_layout import product as formatted
 

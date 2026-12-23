@@ -192,6 +192,7 @@ class Prefill:
         dual=False,
         reuse=False,
         staged=False,
+        indexed=False,
     ):
         if type(chunk) is not int or chunk not in CHUNKS:
             raise ValueError("Invalid chunk size")
@@ -287,7 +288,9 @@ class Prefill:
         if linked and chunk == CHUNK and len(modules) <= 4096:
             from .xh2_link import Linked
 
-            self.linked = Linked(blobs, modules, dual=dual, reuse=reuse, staged=staged)
+            self.linked = Linked(
+                blobs, modules, dual=dual, reuse=reuse, staged=staged, indexed=indexed
+            )
         self.groups = list(launch_groups(modules, group_size))
         self.prepared = True
         self.partial = {

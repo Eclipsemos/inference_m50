@@ -473,6 +473,7 @@ class TextModel:
         paired_conv=False,
         wide_io=True,
         staged=True,
+        indexed=True,
         batched_history=False,
         half_history=False,
         vp_history=False,
@@ -635,6 +636,7 @@ class TextModel:
         self.dual = dual
         self.reuse_code = reuse_code
         self.staged = staged
+        self.indexed = indexed and staged
         self.stream_projections = staged and stream_projections
         self.stream_mlp = self.stream_projections and stream_mlp
         self.trim_mlp = self.stream_mlp and trim_mlp
@@ -696,6 +698,7 @@ class TextModel:
                 dual=self.dual,
                 reuse=self.reuse_code,
                 staged=self.staged,
+                indexed=self.indexed,
             )
 
         pipe = self.session.pipelines[0]
@@ -708,6 +711,7 @@ class TextModel:
                 dual=self.dual,
                 reuse=self.reuse_code,
                 staged=self.staged,
+                indexed=self.indexed,
                 stream_projections=self.stream_projections,
                 stream_mlp=self.stream_mlp,
                 trim_mlp=self.trim_mlp,
@@ -721,6 +725,7 @@ class TextModel:
                 dual=self.dual,
                 reuse=self.reuse_code,
                 staged=self.staged,
+                indexed=self.indexed,
                 stream_projections=self.stream_projections,
                 stream_mlp=self.stream_mlp,
                 trim_mlp=self.trim_mlp,
@@ -785,6 +790,7 @@ class TextModel:
                 dual=self.dual,
                 reuse=self.reuse_code,
                 staged=self.staged,
+                indexed=self.indexed,
                 stream_projections=self.stream_projections,
                 stream_mlp=self.stream_mlp,
                 trim_mlp=self.trim_mlp,
