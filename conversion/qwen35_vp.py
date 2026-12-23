@@ -5,7 +5,8 @@ from inference.xh2_te_codegen import _issue, _jump, WORKSPACE_OFFSET
 from inference.xh2_vector import _branch
 
 BLOCK = 16
-ROW = 544
+ROW = 256  # Keep each key aligned. The 288-byte delta/decay rows follow all keys.
+HEAD_ROW_BYTES = 544
 # On-chip addresses use 16-byte blocks. Each dot returns a padded FP32.
 KEYS, CURRENT, SCORES = 0xC000, 0x10000, 0x16000
 SHAPE = 0x4000000003000000
@@ -110,7 +111,7 @@ def workspace(capacity):
 def dots(c, capacity):
     from .qwen35_history import _pairs, _compress, _update_columns
 
-    # x17 points to the current state row, x19 to this hart's delta half.
+    # x17 points to the current key, x19 to this hart's delta half.
     # x18 -> [K,Q][128 B per raw pair][8 B per scaled pair] per head.
     c.i("ld", 18, 5, WORKSPACE_OFFSET)
     c.i("csrrs", 28, 0, 0xCF2)
@@ -122,7 +123,7 @@ def dots(c, capacity):
     c.i("andi", 27, 28, 1)
     _shl(c, 27, 27, 7)
     c.r("add", 8, 18, 27)
-    c.add(9, -256, 19)
+    c.r("add", 9, 17, 27)
     _shl(c, 27, 27, 1)
     c.r("add", 6, 10, 27)
     with c.loop(7, 16):
@@ -161,7 +162,7 @@ def _dispatch(c, capacity):
         c.i("srli", 7, 7, 4)
         c.add(1, 0, 3)
         _commands(c)
-        c.li(7, capacity * ROW // 64)
+        c.li(7, capacity * HEAD_ROW_BYTES // 64)
         c.r("add", 3, 1, 7)
         c.add(4, workspace(capacity) // 1024)
     c.words[skip] = _branch(28, 0, 4 * (len(c.words) - skip))

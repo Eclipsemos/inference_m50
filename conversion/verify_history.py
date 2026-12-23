@@ -90,10 +90,20 @@ def validate(device):
     )
 
 
-def unpack_history(bits):
+def unpack_history(bits, *, vp=False):
     """Read 128 half keys, 128 half deltas and eight FP32 words per head and row."""
     if bits.dtype != np.int16 or bits.ndim != 3 or bits.shape[-1] != 272:
         raise ValueError("Expected a packed history")
+    if vp:
+        cap = bits.shape[1]
+        flat = bits.reshape(16, -1)
+        bits = np.concatenate(
+            (
+                flat[:, : 128 * cap].reshape(16, cap, 128),
+                flat[:, 128 * cap :].reshape(16, cap, 144),
+            ),
+            axis=-1,
+        )
     values = bits[..., :256].view("f2").astype("f")
     decay = bits[..., 256:].copy().view("f")
     return np.concatenate([values, decay], axis=-1)
@@ -105,11 +115,11 @@ def check_vp_scores(raw, keys, q, k, pos):
     head = raw.view("u1").reshape(16, 512 + cap * 136)
     current = np.stack((k, q), axis=1).astype("f2")
     np.testing.assert_array_equal(
-        head[:, :512].view("f2").reshape(current.shape), current
+        head.view("f2")[:, :256].reshape(current.shape), current
     )
     if not pos:
         return 0.0
-    dots = head[:, 512 : 512 + 128 * pos].view("f").reshape(16, pos, 2, 16)[..., 0]
+    dots = head.view("f")[:, 128 : 128 + 32 * pos].reshape(16, pos, 2, 16)[..., 0]
     expected = np.einsum("htd,hkd->htk", keys[:, :pos].astype("d"), current.astype("d"))
     np.testing.assert_allclose(dots, expected, rtol=0, atol=1e-6)
     return float(np.max(np.abs(dots - expected)))
@@ -167,7 +177,7 @@ def compare_rows(
         if half and name == "delta_state":
             if vp:
                 a = unpack_history(a)
-            b = unpack_history(b)
+            b = unpack_history(b, vp=vp)
             np.testing.assert_array_equal(
                 a[..., :128].astype("f2").astype("f"), b[..., :128]
             )

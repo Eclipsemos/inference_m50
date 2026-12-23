@@ -28,7 +28,9 @@ def check_linked(test, cap, pos, hart, image, ports, repeat):
     valid = 0 <= pos < cap
     head = hart // 2
     half = hart % 2
-    row = pointers[7] + 544 * (head * cap + pos)
+    plane = pointers[7] + 544 * head * cap
+    row = plane + 256 * pos
+    delta = plane + 256 * cap + 288 * pos
     scratch = work + head * (512 + 136 * cap)
     # Exact scalar writes by this hart in a single invocation.
     writes = {}
@@ -40,11 +42,11 @@ def check_linked(test, cap, pos, hart, image, ports, repeat):
     if valid:
         reserve(pointers[6] + 256 * hart, 256)
         reserve(row + 128 * half, 128)
-        reserve(row + 256 + 128 * half, 128)
+        reserve(delta + 128 * half, 128)
         reserve(scratch + 128 * half, 128)
         reserve(scratch + 256 + 128 * half, 128)
         if not half:
-            reserve(row + 512, 4)
+            reserve(delta + 256, 4)
             reserve(scratch + 512 + 128 * cap, 8 * pos)
     sizes = dict(zip(pointers, ports, strict=True))
     sizes[work] = workspace(cap)
@@ -95,14 +97,14 @@ def expected(cap, pos, hart):
             yield (4, mask, 0x400000000004D2)
             yield (60, 0xD2, 0)
             for row in range(0, pos, 16):
-                yield (6, 8703 << 36, 0x30000000)
-                yield (5, 0x400000000300021F, state + row * 544 // 64)
+                yield (6, 4095 << 36, 0x30000000)
+                yield (5, 0x40000000030000FF, state + row * 256 // 64)
                 yield (4, mask, 0x300000000004D3)
                 yield (60, 0xD3, 0)
                 for i in range(32):
                     lane = i % 4
                     key = 72 + lane * 16
-                    offset = 34 * (i // 2)
+                    offset = 16 * (i // 2)
                     yield (key + 3, 0, 0)
                     yield (
                         key + 2,
@@ -160,6 +162,22 @@ class VectorHistoryTests(unittest.TestCase):
             b = history(n, half=True, **opts)
             self.assertTrue(link([b, b]))
 
+    def test_split_planes(self):
+        import numpy as np
+        from conversion.verify_history import unpack_history
+
+        rng = np.random.default_rng(159)
+        for cap in (16, 64, 256):
+            rows = np.zeros((16, cap, 272), "i2")
+            rows[..., :256] = rng.normal(size=(16, cap, 256)).astype("f2").view("i2")
+            rows[..., 256:258] = rng.random((16, cap, 1)).astype("f").view("i2")
+            keys = rows[..., :128].reshape(16, -1)
+            rest = rows[..., 128:].reshape(16, -1)
+            planes = np.concatenate((keys, rest), axis=1).reshape(rows.shape)
+            np.testing.assert_array_equal(
+                unpack_history(planes, vp=True), unpack_history(rows)
+            )
+
     def test_workspace_scores(self):
         import numpy as np
         from conversion.verify_history import check_vp_scores
@@ -170,7 +188,7 @@ class VectorHistoryTests(unittest.TestCase):
         current = np.stack((k, q), axis=1).astype("f2")
         raw = np.full((16, workspace(64) // 16), 0xA5, np.uint8)
         raw[:, :512] = current.view("u1").reshape(16, -1)
-        dots = raw[:, 512 : 512 + 128 * 64].view("f").reshape(16, 64, 2, 16)
+        dots = raw.view("f")[:, 128 : 128 + 32 * 64].reshape(16, 64, 2, 16)
         dots[:, :17, :, 0] = keys.astype("d")[:, :17] @ current.astype("d").transpose(
             0, 2, 1
         )

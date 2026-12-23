@@ -6,6 +6,8 @@ the current one). No division, truncation or host-side state update.
 The changed FP32 reduction order makes this path opt-in. Optional FP16
 storage rounds K and delta only on write, preserving FP32 decay and math.
 Each compact row contains 256 halfwords and 32 bytes for decay and padding.
+VP history stores the same data as two contiguous planes per head so that
+all keys start at a 64-byte aligned address.
 """
 
 from dataclasses import replace
@@ -293,11 +295,11 @@ def _fma_row(c):
 
 def _scale_dots(c, half=False, vp=False):
     """The even hart scales the shared dot pairs once, newest first."""
-    stride = 544 if half else 1056
+    stride = 288 if vp else 544 if half else 1056
     from inference.xh2_te_codegen import _issue
     from inference.xh2_te import _barrier
 
-    c.add(20, 0, 17)
+    c.add(20, 0, 19 if vp else 17)
     c.add(9, 0, 18)
     c.add(21, 0, 15)
     c.i("csrrs", 28, 0, 0xCF2)
@@ -307,7 +309,7 @@ def _scale_dots(c, half=False, vp=False):
     c.load(26, 13)
     with c.countdown(21):
         c.add(20, -stride)
-        c.i("ld", 27, 20, 512 if half else 1024)
+        c.i("ld", 27, 20, 256 if vp else 512 if half else 1024)
         if not vp:
             c.i("ld", 26, 9, 0)
         c.fp("bits", 23, 27)
@@ -331,7 +333,7 @@ def _scale_dots(c, half=False, vp=False):
 
 
 def _wide_update(c, half=False, vp=False):
-    stride = 544 if half else 1056
+    stride = 288 if vp else 544 if half else 1056
     from .qwen35_wide import out4
 
     c.word(112 << 25 | 30 << 15 | 8 << 7 | 83, "fp_raw")
@@ -653,7 +655,7 @@ def history(
         c.r("add", ptr, ptr, 29)
     c.li(29, 256)
     c.r("mul", 27, 27, 29)
-    c.li(6, stride)
+    c.li(6, 256 if vp else stride)
     c.r("mul", 6, 15, 6)
     c.r("add", 17, 17, 6)
     c.load(1, 13)
@@ -661,8 +663,15 @@ def history(
     c.const(3, 128**-0.5)
     c.const(0, 0)
     # Write K and d; only hart 0 in each pair writes the decay.
+    if vp:
+        # x17 is K[pos]. x9 is delta[pos] in the separate 288-byte plane.
+        c.li(9, capacity * 256)
+        c.r("add", 9, 9, 17)
+        c.li(6, 32)
+        c.r("mul", 6, 15, 6)
+        c.r("add", 9, 9, 6)
     c.words.append(_branch(27, 0, 8))
-    c.store(1, 17, 512 if half else 1024)
+    c.store(1, 9 if vp else 17, 256 if vp else 512 if half else 1024)
     c.r("add", 18, 11, 27)
     if half:
         c.i("srli", 27, 27, 1)
@@ -672,7 +681,10 @@ def history(
             _pairs(c, 18, 8, 23)
             _compress(c, 19, 8)
             c.add(18, 16)
-        c.add(19, 128)
+        if vp:
+            c.r("add", 19, 9, 27)
+        else:
+            c.add(19, 128)
     else:
         for i in range(32):
             c.i("ld", 20, 18, 8 * i)
