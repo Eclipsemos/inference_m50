@@ -50,6 +50,16 @@ python3 -m conversion.qwen35 run paired567-d005.xh2 "$MODEL/tokenizer.json" \
   --device-greedy --split-rms --te-controls --early-vp --ring-conv
 ```
 
+[按层配对实验](../reports/qwen35/m11.md#m11152-分层压缩误差与投影选择)允许单独压缩线性注意力层的 Q/K 和 V/门控权重。层号从 0 开始，跳过全注意力层 3、7、11、15、19、23。校准数据仍需包含全部 18 个线性注意力层。省略 `--layers` 会生成全部 36 个权重块，与已有文件格式相同。显式选层的 NPZ 还保存一个 int32 的 `layers` 数组，加载时核对清单与权重键。请使用同一个检查点生成的校准数据和模型包。以下例子仅配对第 9 层。
+
+```bash
+python3 -m conversion.calibrate_head m141-08.xh2 "$MODEL/tokenizer.json" --qkv -o m188cal.npy
+OPENBLAS_NUM_THREADS=1 python3 -m conversion.qwen35_paired_qkv m141-08.xh2 m188cal.npy --layers 9 -o q9.npz
+python3 -m conversion.qwen35 run paired567-d005.xh2 "$MODEL/tokenizer.json" \
+  'The capital of France is' --device 0 --count 32 --paired-qkv q9.npz \
+  --device-greedy --split-rms --te-controls --early-vp --ring-conv
+```
+
 在 0.8B 单卡包上，`conversion.qwen35 run`、`conversion.serve_qwen35` 和 `conversion.compare_m50` 支持 `--ring-conv`。它会启用链接执行，在 18 层卷积中循环覆盖最旧的历史值，预填充和解码共用当前位置。历史张量大小不变，物理顺序不同。切换时请新建会话，不要跨布局恢复原始缓存。详见[卷积历史实测](../reports/qwen35/m11.md#m11125-循环更新卷积历史)。
 
 0.8B 模型的链接执行默认将持久缓存分配在连续的设备内存中，每次重置都完整清零。若卡上无法分配这么大的连续空间，Python 接口可用 `TextModel(..., packed_cache=False)` 恢复逐张量分配。详见[首 token 对照](../reports/qwen35/m11.md#m11116-一次清零全部解码缓存)。

@@ -66,6 +66,35 @@ class PairedQKVTest(unittest.TestCase):
                         next(it)[2], builder(paired=True, row=row, chunk=chunk)
                     )
 
+    def test_select_layers(self):
+        p, packed = fixture()
+        values = {k: v for k, v in packed.items() if k.startswith("layers.9.")}
+        selected = dict(values, layers=np.array([9], np.int32))
+        result = upgrade({0: p}, selected)[0]
+        self.assertEqual(len(p.steps) - len(result.steps), 2)
+        i = 6 * LAYERS.index(9)
+        self.assertEqual(result.steps[:i], p.steps[:i])
+        self.assertEqual(result.steps[i + 4 :], p.steps[i + 6 :])
+        self.assertEqual(result.steps[i + 2].data, projected_conv(paired=True))
+        self.assertEqual(result.steps[i + 3].data, gate_pack("swiglu", paired=True))
+        self.assertEqual(
+            p.plan["constant_bytes"] - result.plan["constant_bytes"], 8 << 20
+        )
+        self.assertEqual(result.plan["feeds"], p.plan["feeds"])
+        for marker in ([], [True], [3], [9, 9], [9, 10], [12], [[9]]):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                upgrade({0: p}, dict(values, layers=np.array(marker, np.int32)))
+        for bad in (
+            values,
+            dict(values, layers=np.array([9.0])),
+            dict(packed, layers=selected["layers"]),
+        ):
+            with self.assertRaises(ValueError):
+                upgrade({0: p}, bad)
+        for invalid in ((), (3,), (2, 2), (True,)):
+            with self.assertRaises(ValueError):
+                next(prepare(p, np.ones((1, 18, 1024), "f"), layers=invalid))
+
     def test_reject_unpaired_inputs(self):
         p, packed = fixture()
         with self.assertRaises(ValueError):

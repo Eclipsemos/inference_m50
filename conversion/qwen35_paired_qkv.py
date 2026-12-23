@@ -19,10 +19,24 @@ LAYERS = tuple(i for i in range(24) if i % 4 != 3)
 NAMES = ("qkv.b0_0", "qkv.b2048_0", "qkv.b4096_0", "gate.b0_0")
 
 
-def prepare(p, x):
+def _layers(values):
+    layers = tuple(values)
+    if (
+        not layers
+        or any(type(i) is not int or i not in LAYERS for i in layers)
+        or len(set(layers)) != len(layers)
+    ):
+        raise ValueError("Expected distinct linear attention layer numbers")
+    return layers
+
+
+def prepare(p, x, *, layers=LAYERS):
+    layers = _layers(layers)
     if x.ndim != 3 or x.shape[1:] != (len(LAYERS), 1024) or not len(x):
         raise ValueError("Expected calibration for all 18 linear attention layers")
     for j, i in enumerate(LAYERS):
+        if i not in layers:
+            continue
         keys = [f"layers.{i}.{k}" for k in NAMES]
         for first, second in (keys[:2], keys[2:]):
             matrix = np.concatenate([weights(p.constants[k]) for k in (first, second)])
@@ -38,7 +52,16 @@ def upgrade(programs, packed):
     uses = Counter(name for s in p.steps for name in s.inputs)
     uses.update(p.outputs)
     keys = {f"layers.{i}.{k}" for i in LAYERS for k in NAMES[::2]}
-    if set(packed) != keys:
+    selected = keys
+    if "layers" in packed:
+        marker = packed["layers"]
+        if marker.ndim != 1 or marker.dtype != np.int32:
+            raise ValueError("Invalid layer selection")
+        layers = _layers(marker.tolist())
+        selected = {f"layers.{i}.{k}" for i in layers for k in NAMES[::2]}
+        if set(packed) != selected | {"layers"}:
+            raise ValueError("Missing or unexpected selected attention tiles")
+    elif set(packed) != keys:
         raise ValueError("Expected exactly 36 paired attention tiles")
     data = product(2048, resident=True, strided=True, burst=True)
     steps = []
@@ -62,13 +85,17 @@ def upgrade(programs, packed):
                 or any(k not in weights_out for k in names)
             ):
                 raise ValueError("Expected private QKV and gate projections")
+            seen.update(names[::2])
+            if names[0] not in selected:
+                pending[outputs[3]] = None
+                steps.append(s)
+                continue
             for first, second in (names[:2], names[2:]):
                 tile = packed[first]
                 if tile.shape != (2, 4, 2048, 4, 64) or tile.dtype != np.int8:
                     raise ValueError("Invalid paired attention weight")
                 weights_out[first] = tile
                 del weights_out[second]
-                seen.add(first)
             steps[-4:] = expected[::2]
             pending[outputs[3]] = outputs[2]
             s = Step(
@@ -79,11 +106,13 @@ def upgrade(programs, packed):
         elif s.data == gate_pack("swiglu"):
             if len(s.inputs) != 2 or s.inputs[0] not in pending:
                 raise ValueError("Missing paired value and gate")
-            s = Step(
-                gate_pack("swiglu", paired=True),
-                (pending.pop(s.inputs[0]), s.inputs[1]),
-                s.outputs,
-            )
+            value = pending.pop(s.inputs[0])
+            if value is not None:
+                s = Step(
+                    gate_pack("swiglu", paired=True),
+                    (value, s.inputs[1]),
+                    s.outputs,
+                )
         steps.append(s)
     if pending or seen != keys:
         raise ValueError("Incomplete paired linear attention graph")
@@ -103,9 +132,23 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("calibration", type=Path)
     parser.add_argument("-o", type=Path, required=True)
-    args = parser.parse_args()
-    tiles = dict(
-        prepare(load(args.model)[0], np.load(args.calibration, allow_pickle=False))
+    parser.add_argument(
+        "--layers",
+        type=int,
+        choices=LAYERS,
+        nargs="+",
+        help="Pair only these linear attention layers (zero-based)",
     )
+    args = parser.parse_args()
+    layers = _layers(args.layers if args.layers is not None else LAYERS)
+    tiles = dict(
+        prepare(
+            load(args.model)[0],
+            np.load(args.calibration, allow_pickle=False),
+            layers=layers,
+        )
+    )
+    if args.layers is not None:
+        tiles["layers"] = np.array(layers, np.int32)
     with args.o.open("xb") as f:
         np.savez(f, **tiles)
