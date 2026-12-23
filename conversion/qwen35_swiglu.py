@@ -88,23 +88,15 @@ def swiglu(width, *, row=0, chunk=1, wide=False, interleaved=False):
 
 
 def _two_inputs(c, gate, up):
-    for side, ptr in enumerate((gate, up)):
-        c.add(20, 0, ptr)
-        for i in range(4):
-            c.i("ld", 23 + i, 20, 0)
-            if i < 3:
-                c.r("add", 20, 20, 22)
+    from .qwen35_wide import _reconstruct
+
+    # f0, f6 and f16..25 stay live. Keep both sets of results for activation4.
+    for ptr, dst in ((gate, 12), (up, 26)):
+        lanes = (
+            (1, 2, 3, dst),
+            (4, 5, 7, dst + 1),
+            (8, 9, 10, dst + 2),
+            (11, 30, 31, dst + 3),
+        )
+        _reconstruct(c, ptr, lanes)
         c.add(ptr, 8)
-        for j in range(4):
-            for i in range(4):
-                f = 8 + i
-                c.word(122 << 25 | (23 + i) << 15 | f << 7 | 83, "fp_raw")
-                if j < 3:
-                    c.i("srli", 23 + i, 23 + i, 16)
-            for f in range(8, 12):
-                c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
-            c.fp("mul", 11, 11, 6)
-            c.fp("add", 11, 11, 10)
-            c.fp("add", 11, 11, 9)
-            c.fp("mul", 11, 11, 6)
-            c.fp("add", 12 + j if side == 0 else 26 + j, 11, 8)

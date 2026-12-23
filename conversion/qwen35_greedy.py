@@ -58,7 +58,7 @@ def top(sizes, start, *, paired=False):
         c.r("add", 19, 19, 7)
         with c.loop(6, n // 128):
             if paired:
-                reduce2(c, ptr)
+                reduce2(c, ptr, fused=True)
             else:
                 reduce4(c, ptr)
             for j in range(4):

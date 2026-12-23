@@ -28,14 +28,14 @@ def paired_weight(rows):
     return format_weight(direct_weight(pack_weight(w.T[None].astype("f2")), N), N)
 
 
-def reduce2(c, ptr):
+def reduce2(c, ptr, *, fused=False):
     """Return four FP32 logits in f11,15,19,23 from the next two FP16 rows."""
     c.r("add", 20, ptr, 22)
     c.i("ld", 23, ptr, 0)
     c.i("ld", 24, 20, 0)
     for j in range(4):
         for i in range(2):
-            f = 10 + 4 * j + i
+            f = 10 + 4 * j + (1 - i if fused else i)
             c.word(122 << 25 | (23 + i) << 15 | f << 7 | 83, "fp_raw")
             if j < 3:
                 c.i("srli", 23 + i, 23 + i, 16)
@@ -43,10 +43,15 @@ def reduce2(c, ptr):
         for i in range(2):
             f = 10 + 4 * j + i
             c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
-    for f in (11, 15, 19, 23):
-        c.fp("mul", f, f, 6)
-    for f in (11, 15, 19, 23):
-        c.fp("add", f, f, f - 1)
+    if fused:
+        for f in (11, 15, 19, 23):
+            c.fma(f, f - 1, 6)
+    else:
+        # Retain the serialized paired_join signature of existing checkpoints.
+        for f in (11, 15, 19, 23):
+            c.fp("mul", f, f, 6)
+        for f in (11, 15, 19, 23):
+            c.fp("add", f, f, f - 1)
     c.add(ptr, 8)
 
 

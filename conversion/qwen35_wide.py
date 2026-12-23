@@ -11,6 +11,12 @@ from .graph import _layout
 
 def reconstruct4(c, ptr, bases=(1, 8, 12, 26), *, stride=True):
     """Four FP32 results in bases + 3. Default layout preserves exp constants."""
+    lanes = tuple((f, f + 1, f + 2, f + 3) for f in bases)
+    _reconstruct(c, ptr, lanes, stride=stride)
+
+
+def _reconstruct(c, ptr, lanes, *, stride=False):
+    """Each lane lists four FP registers, residual first and destination last."""
     c.add(20, 0, ptr)
     if stride:
         c.li(22, 2 * N)
@@ -20,20 +26,22 @@ def reconstruct4(c, ptr, bases=(1, 8, 12, 26), *, stride=True):
             c.r("add", 20, 20, 22)
     if stride:
         c.add(ptr, 8)
-    for j, f in enumerate(bases):
-        for i in range(4):
-            c.word(122 << 25 | (23 + i) << 15 | (f + i) << 7 | 83, "fp_raw")
+    for j, regs in enumerate(lanes):
+        for i, f in enumerate(reversed(regs)):
+            c.word(122 << 25 | (23 + i) << 15 | f << 7 | 83, "fp_raw")
             if j < 3:
                 c.i("srli", 23 + i, 23 + i, 16)
-    for f in bases:
-        for i in range(4):
-            c.word(
-                32 << 25 | 2 << 20 | (f + i) << 15 | 7 << 12 | (f + i) << 7 | 83,
-                "fp_raw",
-            )
-    for op, b in (("mul", None), ("add", 2), ("add", 1), ("mul", None), ("add", 0)):
-        for f in bases:
-            c.fp(op, f + 3, f + 3, 6 if b is None else f + b)
+    for regs in lanes:
+        for f in regs:
+            c.word(32 << 25 | 2 << 20 | f << 15 | 7 << 12 | f << 7 | 83, "fp_raw")
+    # Scaling by 2**-6 is exact in FP32 throughout this FP16-derived range.
+    # Keep the original addition order and interleave independent lanes.
+    for a, b, _, _ in lanes:
+        c.fma(b, a, 6)
+    for _, b, d, _ in lanes:
+        c.fp("add", b, b, d)
+    for _, b, _, out in lanes:
+        c.fma(out, b, 6)
 
 
 def reduce4(c, ptr):
