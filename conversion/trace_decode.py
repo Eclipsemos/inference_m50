@@ -134,11 +134,15 @@ def run(
     vp_history=False,
     vp_update=False,
     vp_attention=False,
+    early_vp=False,
+    ring_conv=False,
     row_head=False,
     paired_mlp=None,
     paired_qkv=None,
     combined=None,
 ):
+    vp_update = vp_update or early_vp
+    vp_attention = vp_attention or early_vp
     vp_history = vp_history or vp_update or vp_attention
     half_history = half_history or vp_history
     batched_history = batched_history or half_history
@@ -153,6 +157,8 @@ def run(
         vp_history=vp_history,
         vp_update=vp_update,
         vp_attention=vp_attention,
+        early_vp=early_vp,
+        ring_conv=ring_conv,
         row_head=row_head,
         paired_mlp=paired_mlp,
         paired_qkv=paired_qkv,
@@ -194,6 +200,8 @@ def run(
         vp_history=vp_history,
         vp_update=vp_update,
         vp_attention=vp_attention,
+        early_vp=early_vp,
+        ring_conv=ring_conv,
         row_head=row_head,
         paired_mlp=paired_mlp.name if paired_mlp is not None else None,
         paired_qkv=paired_qkv.name if paired_qkv is not None else None,
@@ -207,6 +215,14 @@ if __name__ == "__main__":
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
     p.add_argument("--batched-history", action="store_true")
+    p.add_argument(
+        "--early-vp",
+        action="store_true",
+        help="Use early VP attention and history updates",
+    )
+    p.add_argument(
+        "--ring-conv", action="store_true", help="Use the circular convolution history"
+    )
     p.add_argument(
         "--vp-history",
         action="store_true",
@@ -257,6 +273,8 @@ if __name__ == "__main__":
         or args.paired_qkv is not None
         or args.combined is not None
         or args.row_head
+        or args.early_vp
+        or args.ring_conv
         or args.vp_history
         or args.half_history
         or args.batched_history
@@ -276,12 +294,17 @@ if __name__ == "__main__":
             vp_history=args.vp_history,
             vp_update=args.vp_update,
             vp_attention=args.vp_attention,
+            early_vp=args.early_vp,
+            ring_conv=args.ring_conv,
             row_head=args.row_head,
             paired_mlp=args.paired_mlp,
             paired_qkv=args.paired_qkv,
             combined=args.combined,
         )
     )
+    from .compare_m50 import sha
+
+    row["model_sha256"] = sha(args.path)
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Device memory changed")

@@ -27,6 +27,32 @@ def reference():
 
 
 class TraceTests(unittest.TestCase):
+    def test_early_vp_and_ring(self):
+        from conversion.trace_decode import run
+
+        with (
+            patch("conversion.trace_decode.load"),
+            patch("conversion.trace_decode.parallel_attention"),
+            patch("conversion.trace_decode.TextModel") as model,
+            patch(
+                "conversion.trace_decode.trace",
+                return_value=dict(node="/dev/xh2a_ipu0", token=9),
+            ),
+        ):
+            model.return_value.next_token.return_value = 42
+            result = run(Path("test.xh2"), 0, early_vp=True, ring_conv=True)
+        for name in (
+            "batched_history",
+            "half_history",
+            "vp_history",
+            "vp_update",
+            "vp_attention",
+            "early_vp",
+            "ring_conv",
+        ):
+            self.assertIs(model.call_args.kwargs[name], True)
+            self.assertIs(result[name], True)
+
     def test_replay_inputs(self):
         with (
             patch("inference.engine.QwenEngine") as engine,
