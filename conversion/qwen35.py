@@ -816,7 +816,14 @@ if __name__ == "__main__":
         action="store_true",
         help="Store DeltaNet keys and updates in FP16 (implies batched history, changes results)",
     )
+    run.add_argument(
+        "--vp-history",
+        action="store_true",
+        help="Use XH2 vector history dots (implies FP16 history, changes rounding, capacity must be a multiple of 16 up to 256)",
+    )
     args = parser.parse_args()
+    if args.action == "run":
+        args.half_history |= args.vp_history
     if args.action == "run" and args.half_history and args.second_device is not None:
         parser.error("--half-history requires a single device")
     if args.action == "compile":
@@ -866,6 +873,7 @@ if __name__ == "__main__":
                 history=args.history,
                 batched_history=args.batched_history,
                 half_history=args.half_history,
+                vp_history=args.vp_history,
                 split_rms=args.split_rms,
                 te_controls=args.te_controls,
             )

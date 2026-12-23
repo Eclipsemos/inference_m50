@@ -45,7 +45,9 @@ def check_linked(test, cap, pos, hart, image, ports, repeat):
         reserve(delta + 128 * half, 128)
         reserve(scratch + 128 * half, 128)
         reserve(scratch + 256 + 128 * half, 128)
-        if not half:
+        if half:
+            reserve(scratch + 512 + 136 * cap - 8, 4)
+        else:
             reserve(delta + 256, 4)
             reserve(scratch + 512 + 128 * cap, 8 * pos)
     sizes = dict(zip(pointers, ports, strict=True))
@@ -218,6 +220,39 @@ class VectorHistoryTests(unittest.TestCase):
                 self.assertEqual(row["matches"], row["steps"])
                 self.assertLess(row["rmse_max"], 0.001)
                 self.assertGreater(row["cosine_min"], 0.9999)
+
+    def test_overlap_results(self):
+        import json
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1] / "conversion/baselines"
+
+        def read(name, stage=160):
+            return json.loads((root / f"m{stage}/{name}.jsonl").read_text())
+
+        kernels = read("kernels")
+        self.assertTrue(kernels["guards"])
+        self.assertEqual(kernels["times"][-1]["pos"], 255)
+        self.assertLessEqual(kernels["peaks"]["dots"], 1e-6)
+        self.assertEqual(kernels["peaks"], read("kernels", 159)["peaks"])
+        runs = read("greedy")
+        for before, after in zip(
+            read("greedy", 159)["pairs"], runs["pairs"], strict=True
+        ):
+            for key in ("ids", "tokens", "state"):
+                self.assertEqual(before["scheduled"][key], after["scheduled"][key])
+        refs = [s for r in runs["reference"] for s in r["results"]]
+        self.assertEqual(len(refs), 8)
+        for step in refs:
+            self.assertEqual(step["token"], step["expected"])
+            self.assertLessEqual(step["rmse"], 0.03)
+            self.assertGreaterEqual(step["cosine"], 0.9999)
+
+        server = read("service")
+        samples = read("long")["trials"][2]["samples"]
+        self.assertEqual([r["cached_tokens"] for r in server["rows"]], [0, 0, 4, 2])
+        for i, row in enumerate(server["rows"]):
+            self.assertEqual(row["token_ids"], samples[i]["tokens"])
 
     def test_comparison_requires_reference(self):
         from conversion.compare_schedule import run

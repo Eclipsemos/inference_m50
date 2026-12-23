@@ -79,6 +79,7 @@ class Worker:
         te_controls=False,
         batched_history=False,
         half_history=False,
+        vp_history=False,
     ):
         self.device = device
         self.model = TextModel(
@@ -91,6 +92,7 @@ class Worker:
             te_controls=te_controls,
             batched_history=batched_history,
             half_history=half_history,
+            vp_history=vp_history,
         )
         self.model.bind()
         self.device_greedy = device_greedy
@@ -262,6 +264,7 @@ def build(
     te_controls=False,
     batched_history=False,
     half_history=False,
+    vp_history=False,
 ):
     from tokenizers import Tokenizer
 
@@ -274,6 +277,7 @@ def build(
     ):
         raise ValueError("Check Qwen3.5 tokenizer")
     programs = load(model)
+    half_history = half_history or vp_history
     batched_history = batched_history or half_history
     history = history or batched_history
     linked = linked or history or device_greedy or split_rms or te_controls
@@ -291,6 +295,7 @@ def build(
             te_controls,
             batched_history,
             half_history,
+            vp_history=vp_history,
         )
         for d in devices
     ]
@@ -341,6 +346,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Store DeltaNet keys and updates in FP16 (implies batched history, changes results)",
     )
+    parser.add_argument(
+        "--vp-history",
+        action="store_true",
+        help="Use XH2 vector history dots (implies FP16 history, changes rounding, capacity must be a multiple of 16 up to 256)",
+    )
     args = parser.parse_args()
     with build(
         args.model,
@@ -356,6 +366,7 @@ if __name__ == "__main__":
         args.te_controls,
         args.batched_history,
         args.half_history,
+        vp_history=args.vp_history,
     ) as service:
         print(
             f"Serving {service.model_id} on http://127.0.0.1:{service.server_port}",

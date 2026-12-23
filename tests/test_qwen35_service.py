@@ -1,7 +1,7 @@
 import unittest
 import json
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from conversion.serve_qwen35 import MODEL, Pool, parse, Worker
 
@@ -44,6 +44,33 @@ class Service(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 chat(bad)
+
+    def test_vector_history_options(self):
+        from conversion import serve_qwen35 as service
+
+        programs = {0: Mock(constants={service.TABLE: Mock(shape=(248320, 1024))})}
+        tokenizer = Mock()
+        tokenizer.Tokenizer.from_file.return_value.token_to_id.side_effect = {
+            "<|im_end|>": 248046,
+            "<|endoftext|>": 248044,
+        }.__getitem__
+        with (
+            patch.dict("sys.modules", tokenizers=tokenizer),
+            patch.object(service, "load", return_value=programs),
+            patch.object(service, "parallel_attention", return_value=programs),
+            patch.object(service, "ThreadingHTTPServer"),
+            patch.object(service, "TextModel") as model,
+        ):
+            for vp in (False, True):
+                service.build("model", "tokenizer", [0], 0, vp_history=vp)
+                for key in (
+                    "linked",
+                    "history",
+                    "batched_history",
+                    "half_history",
+                    "vp_history",
+                ):
+                    self.assertIs(model.call_args.kwargs[key], vp)
 
     def test_worker_failure(self):
         worker = Worker.__new__(Worker)

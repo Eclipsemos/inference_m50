@@ -396,10 +396,8 @@ def _wide_update(c, half=False, vp=False):
                 out4(c, 16, (24, 25, 26, 27))
 
 
-def _update_columns(c, batched, wide=False, half=False, vp=False):
-    """Fuse the rank-one update into the loop over stripes of eight columns."""
-    from .qwen35_wide import out4
-
+def _current_dot(c):
+    """Accumulate Q.K in f30 in the original FP32 order. Clobbers x26..29."""
     c.const(30, 0)
     with c.loop(7, 32):
         _pairs(c, 10, 8, 26)
@@ -410,8 +408,15 @@ def _update_columns(c, batched, wide=False, half=False, vp=False):
             c.fp("add", 30, 30, 8 + j)
         c.add(10, 16)
         c.add(11, 16)
+
+
+def _update_columns(c, batched, wide=False, half=False):
+    """Fuse the rank-one update into the loop over stripes of eight columns."""
+    from .qwen35_wide import out4
+
+    _current_dot(c)
     if wide:
-        _wide_update(c, half, vp)
+        _wide_update(c, half)
         return
     c.load(29, 13)
     c.const(28, 1)
