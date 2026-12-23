@@ -50,6 +50,17 @@ python3 -m conversion.qwen35 run paired567-d005.xh2 "$MODEL/tokenizer.json" \
   --device-greedy --split-rms --te-controls --early-vp --ring-conv
 ```
 
+三种主干权重转换器 `conversion.qwen35_paired_mlp`、`conversion.qwen35_paired_qkv` 和 `conversion.qwen35_combined` 都支持 `--damp`。它指定 GPTQ 阻尼系数，范围为 (0, 1]，默认 0.15。仅在离线生成权重时使用，运行时仍传入对应的 NPZ。请记录各文件使用的阻尼和模型来源，文件名与形状无法确认这些信息。下例复测[主干阻尼实验](../reports/qwen35/m11.md#m11156-配对主干的-gptq-阻尼)。三份校准数组已生成时可跳过采集。三组都调整到 1.0 的版本未通过原精度要求。
+
+```bash
+python3 -m conversion.calibrate_head m141-08.xh2 "$MODEL/tokenizer.json" --mlp -o m178cal.npy
+python3 -m conversion.calibrate_head m141-08.xh2 "$MODEL/tokenizer.json" --qkv -o m188cal.npy
+python3 -m conversion.calibrate_head m141-08.xh2 "$MODEL/tokenizer.json" --combined -o m189cal.npy
+python3 -m conversion.qwen35_paired_mlp m141-08.xh2 m178cal.npy --damp 1 -o mlp-d1.npz
+python3 -m conversion.qwen35_paired_qkv m141-08.xh2 m188cal.npy --damp 1 -o qkv-d1.npz
+python3 -m conversion.qwen35_combined m141-08.xh2 m189cal.npy --damp 1 -o combined-d1.npz
+```
+
 [按层配对实验](../reports/qwen35/m11.md#m11152-分层压缩误差与投影选择)允许单独压缩线性注意力层的 Q/K 和 V/门控权重。层号从 0 开始，跳过全注意力层 3、7、11、15、19、23。校准数据仍需包含全部 18 个线性注意力层。省略 `--layers` 会生成全部 36 个权重块，与已有文件格式相同。显式选层的 NPZ 还保存一个 int32 的 `layers` 数组，加载时核对清单与权重键。请使用同一个检查点生成的校准数据和模型包。以下例子仅配对第 9 层。
 
 ```bash

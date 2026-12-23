@@ -30,7 +30,7 @@ def _layers(values):
     return layers
 
 
-def prepare(p, x, *, layers=LAYERS):
+def prepare(p, x, *, layers=LAYERS, damp=0.15):
     layers = _layers(layers)
     if x.ndim != 3 or x.shape[1:] != (len(LAYERS), 1024) or not len(x):
         raise ValueError("Expected calibration for all 18 linear attention layers")
@@ -40,7 +40,7 @@ def prepare(p, x, *, layers=LAYERS):
         keys = [f"layers.{i}.{k}" for k in NAMES]
         for first, second in (keys[:2], keys[2:]):
             matrix = np.concatenate([weights(p.constants[k]) for k in (first, second)])
-            q = quant(matrix, np.ascontiguousarray(x[:, j]))
+            q = quant(matrix, np.ascontiguousarray(x[:, j]), damp=damp)
             yield first, pack(*np.split(q, 2))
 
 
@@ -139,6 +139,9 @@ if __name__ == "__main__":
         nargs="+",
         help="Pair only these linear attention layers (zero-based)",
     )
+    parser.add_argument(
+        "--damp", type=float, default=0.15, help="GPTQ damping in (0, 1] (default 0.15)"
+    )
     args = parser.parse_args()
     layers = _layers(args.layers if args.layers is not None else LAYERS)
     tiles = dict(
@@ -146,6 +149,7 @@ if __name__ == "__main__":
             load(args.model)[0],
             np.load(args.calibration, allow_pickle=False),
             layers=layers,
+            damp=args.damp,
         )
     )
     if args.layers is not None:

@@ -73,7 +73,7 @@ def selected_keys(family):
     return {f"layers.{layer}.{k}" for layer in range(24) for k in names}
 
 
-def prepare(p, x, *, family="all"):
+def prepare(p, x, *, family="all", damp=0.15):
     selected = selected_keys(family)
     if x.ndim != 3 or x.shape[1:] != (144, 1024) or not len(x):
         raise ValueError("Expected 144 calibration slices")
@@ -92,6 +92,7 @@ def prepare(p, x, *, family="all"):
             q = quant(
                 weights(np.concatenate([w, w]))[:1024],
                 np.ascontiguousarray(x[:, 2 * j + h]),
+                damp=damp,
             )
             tiles.append(np.concatenate([q, q]))
         yield prefix + str(1024 * start), pack(*tiles)[:1].copy()
@@ -186,12 +187,16 @@ if __name__ == "__main__":
     parser.add_argument("calibration", type=Path)
     parser.add_argument("-o", type=Path, required=True)
     parser.add_argument("--family", choices=("all", "attention", "down"), default="all")
+    parser.add_argument(
+        "--damp", type=float, default=0.15, help="GPTQ damping in (0, 1] (default 0.15)"
+    )
     args = parser.parse_args()
     tiles = dict(
         prepare(
             load(args.model)[0],
             np.load(args.calibration, allow_pickle=False),
             family=args.family,
+            damp=args.damp,
         )
     )
     with args.o.open("xb") as f:

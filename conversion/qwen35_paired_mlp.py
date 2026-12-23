@@ -101,7 +101,7 @@ def pack(a, b):
     return format_weight(direct_weight(data, 2048), 2048)
 
 
-def prepare(p, x):
+def prepare(p, x, *, damp=0.15):
     if (
         x.ndim != 3
         or x.shape[1:] != (24, 1024)
@@ -114,7 +114,7 @@ def prepare(p, x):
         for offset in (0, 2048):
             names = [f"layers.{i}.{k}.b{offset}_0" for k in ("ff_gate", "up")]
             w = np.concatenate([weights(p.constants[k]) for k in names])
-            q = quant(w, np.ascontiguousarray(x[:, i]))
+            q = quant(w, np.ascontiguousarray(x[:, i]), damp=damp)
             yield names[0], pack(*np.split(q, 2))
 
 
@@ -176,9 +176,12 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("calibration", type=Path)
     parser.add_argument("-o", type=Path, required=True)
+    parser.add_argument(
+        "--damp", type=float, default=0.15, help="GPTQ damping in (0, 1] (default 0.15)"
+    )
     args = parser.parse_args()
     p = load(args.model)[0]
     x = np.load(args.calibration, allow_pickle=False)
-    tiles = dict(prepare(p, x))
+    tiles = dict(prepare(p, x, damp=args.damp))
     with args.o.open("xb") as f:
         np.savez(f, **tiles)
