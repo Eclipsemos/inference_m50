@@ -1,4 +1,4 @@
-"""Distribute each query head's positions across four harts before softmax."""
+"""Parallel grouped query attention with shared key and value reads."""
 
 from dataclasses import replace
 from functools import lru_cache
@@ -15,6 +15,7 @@ from .xh2_scalar import Kernel, tensor
 
 Q = (1, 8, 256)
 KV = (1, 2, 256)
+TILE_POSITION = 24
 
 
 def _guard(c, pos, cap):
@@ -122,16 +123,105 @@ def _score_block(c, n):
     c.add(9, -4 * n)
 
 
-def _group_scores(c):
-    # Full groups of four, then the optional two- and one-position tails.
+def _tiled_score_block(c, n, cap):
+    """Compute four query rows for one KV head while sharing each K load."""
+    # x9 is the number of remaining positions, including this stripe's
+    # first key. The last row can be live while peers append it to cache.
+    for i in range(1, n):
+        c.r("add", 14 + i, 13 + i, 18)
+    c.li(7, 16 * n - 15)
+    c.words.append(_branch(9, 7, 8))
+    c.add(13 + n, 0, 11)
+    for i in range(4 * n):
+        c.fp("bits", i, 0)
+    c.add(20, 0, 10)
+    for j in range(1, 4):
+        c.add(20 + j, 1024, 19 + j)
+    with c.loop(6, 128):
+        for i in range(n):
+            c.i("ld", 24 + i, 14 + i, 0)
+        for j in range(4):
+            c.i("ld", 28 + j, 20 + j, 0)
+        # Keep the low and high lanes in channel order. The independent
+        # accumulators occupy f0..15 and the rounded products f24..31.
+        for lane in range(2):
+            for i in range(n):
+                c.fp("bits", 16 + i, 24 + i)
+            for j in range(4):
+                c.fp("bits", 20 + j, 28 + j)
+            if not lane:
+                for i in range(n):
+                    c.i("srli", 24 + i, 24 + i, 32)
+                for j in range(4):
+                    c.i("srli", 28 + j, 28 + j, 32)
+            for start in range(0, n, 2):
+                indices = range(start, min(start + 2, n))
+                for i in indices:
+                    for j in range(4):
+                        c.fp("mul", 24 + 4 * (i - start) + j, 16 + i, 20 + j)
+                for i in indices:
+                    for j in range(4):
+                        idx = i * 4 + j
+                        c.fp("add", idx, idx, 24 + 4 * (i - start) + j)
+        for i in range(n):
+            c.add(14 + i, 8)
+        for j in range(4):
+            c.add(20 + j, 8)
+    c.const(16, 1 / 16)
+    c.add(24, 0, 13)
+    c.li(26, 4 * cap)
+    for i in range(4 * n):
+        c.fp("mul", i, i, 16)
+    for j in range(4):
+        for i in range(n):
+            c.store(4 * i + j, 24, 64 * i)
+        c.r("add", 24, 24, 26)
+    c.add(13, 64 * n)
+    c.li(7, 32768 * n - 1024)
+    c.r("add", 14, 14, 7)
+    c.add(9, -16 * n)
+
+
+def _score_stripe(c, cap, *, tiled):
+    # Four threads per query, or sixteen per KV head sharing four queries.
+    shift = 4 if tiled else 2
+    stride = 1 << shift
+    _head(c, 10, shift, 1024 * (stride // 4))
+    _head(c, 13, shift, stride * cap)
+    _head(c, 11, 4, 1024)
+    _head(c, 14, 4, 1024)
+    c.i("andi", 27, 28, stride - 1)
+    c.add(19, 1)
+    skip = len(c.words)
+    c.words.append(0)
+    c.r("mul", 20, 27, 18)
+    c.r("add", 14, 14, 20)
+    c.li(20, 4)
+    c.r("mul", 20, 27, 20)
+    c.r("add", 13, 13, 20)
+    c.li(18, 2048 * stride)
+    if not tiled:
+        c.const(12, 1 / 16)
+    c.r("sub", 9, 19, 27)
+    c.add(8, stride - 1, 9)
+    c.i("srli", 8, 8, shift)
+    return skip
+
+
+def _group_scores(c, cap, *, tiled=False):
+    # Process groups of four keys, then two and one for any tail.
+    count = 5 if tiled else 25
     for shift in (2, 1, 0):
-        c.i("srli", 25, 8, shift)
+        c.i("srli", count, 8, shift)
         c.i("andi", 8, 8, (1 << shift) - 1)
         skip = len(c.words)
         c.words.append(0)
-        with c.countdown(25):
-            _score_block(c, 1 << shift)
-        c.words[skip] = _branch(25, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
+        with c.countdown(count):
+            if tiled:
+                _tiled_score_block(c, 1 << shift, cap)
+            else:
+                _score_block(c, 1 << shift)
+        c.words[skip] = _branch(count, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
 
 
 def _paired_values(c, cap):
@@ -213,7 +303,7 @@ def _paired_values(c, cap):
 
 
 @lru_cache(None)
-def scores(cap, *, grouped=False):
+def scores(cap, *, grouped=False, tiled=False):
     c = Kernel(
         [tensor("q", Q), tensor("k", KV), tensor("position", (1,), "int32")],
         [tensor("scores", (8, cap)), tensor("keys", (cap, 2, 256))],
@@ -223,26 +313,10 @@ def scores(cap, *, grouped=False):
     # x28 was scratch for the append.
     c.i("csrrs", 28, 0, 0xCF2)
     c.i("andi", 28, 28, 31)
-    _head(c, 10, 2, 1024)
-    _head(c, 13, 2, 4 * cap)
-    _head(c, 11, 4, 1024)
-    _head(c, 14, 4, 1024)
-    c.i("andi", 27, 28, 3)
-    c.add(19, 1)
-    skip = len(c.words)
-    c.words.append(0)
-    c.r("mul", 20, 27, 18)
-    c.r("add", 14, 14, 20)
-    c.li(20, 4)
-    c.r("mul", 20, 27, 20)
-    c.r("add", 13, 13, 20)
-    c.li(18, 8192)
-    c.const(12, 1 / 16)
-    c.r("sub", 9, 19, 27)
-    c.add(8, 3, 9)
-    c.i("srli", 8, 8, 2)
+    tiled = grouped and tiled and cap > TILE_POSITION
+    skip = _score_stripe(c, cap, tiled=tiled)
     if grouped:
-        _group_scores(c)
+        _group_scores(c, cap, tiled=tiled)
     else:
         c.li(7, 1)
         with c.countdown(8):

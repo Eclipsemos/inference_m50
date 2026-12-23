@@ -145,6 +145,7 @@ class Greedy:
         session,
         *,
         linker=Linked,
+        tiled_capacity=None,
         dual=False,
         reuse=False,
         staged=False,
@@ -170,18 +171,43 @@ class Greedy:
             )
             modules[i] = mod
             start += sum(sizes)
-        self.linked = linker(
-            [*blobs, final],
-            [*modules, self.last],
-            **({"dual": True} if dual else {}),
-            **({"reuse": True} if reuse else {}),
-            **({"staged": True} if staged else {}),
-            **({"stream_projections": True} if stream_projections else {}),
-            **({"stream_mlp": True} if stream_mlp else {}),
+
+        def bind(code):
+            return linker(
+                [*code, final],
+                [*modules, self.last],
+                **({"dual": True} if dual else {}),
+                **({"reuse": True} if reuse else {}),
+                **({"staged": True} if staged else {}),
+                **({"stream_projections": True} if stream_projections else {}),
+                **({"stream_mlp": True} if stream_mlp else {}),
+            )
+
+        self.linked = bind(blobs)
+        self.tiled = None
+        if tiled_capacity is not None:
+            from .qwen35_scores import scores, TILE_POSITION
+
+            if tiled_capacity > TILE_POSITION:
+                # Only the instructions change. Both plans bind the same
+                # modules, including their persistent caches and output.
+                original = scores(tiled_capacity, grouped=True)
+                if blobs.count(original) != 6:
+                    raise ValueError("Expected six grouped attention kernels")
+                new = scores(tiled_capacity, grouped=True, tiled=True)
+                self.tiled = bind([new if x == original else x for x in blobs])
+
+    def plan(self, position):
+        from .qwen35_scores import TILE_POSITION
+
+        return (
+            self.tiled
+            if self.tiled is not None and position >= TILE_POSITION
+            else self.linked
         )
 
-    def run(self):
-        self.linked.run()
+    def run(self, position=0):
+        self.plan(position).run()
         token = int(self.last.get_output("token").numpy()[0])
         if not 0 <= token < 248320:
             raise RuntimeError("Invalid model scores")

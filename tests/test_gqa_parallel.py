@@ -35,6 +35,9 @@ class GQA(unittest.TestCase):
             self.assertTrue(link([a, b]))
             grouped = [scores(n, grouped=True), values(n, grouped=True)]
             self.assertTrue(link(grouped))
+            tiled = scores(n, grouped=True, tiled=True)
+            self.assertEqual(tiled == grouped[0], n <= 24)
+            self.assertEqual(_layout(tiled), _layout(grouped[0]))
             for old, new in zip((a, b), grouped):
                 self.assertEqual(_layout(old), _layout(new))
                 self.assertNotEqual(old, new)
@@ -62,6 +65,77 @@ class GQA(unittest.TestCase):
             self.assertEqual(new.plan[key], p.plan[key])
         with self.assertRaises(ValueError):
             upgrade({0: new}, 17)
+
+    def test_tiled_key_addresses(self):
+        """Trace score ownership on either side of the schedule change."""
+        import struct
+        from conversion.qwen35_scores import scores
+        from conversion.trace_matmul import walk, BASE, PARAM, IO, SCHED, RELOCATED
+        from conversion.xh2_link import link
+        from inference.xh2_packet import parameters
+
+        pointers = tuple(0x1100000000 + i * 0x100000 for i in range(5))
+        query, live, position, out, cache = pointers
+        table = IO + 4096
+        for cap, positions in (
+            (24, (23,)),
+            (25, (23, 24)),
+            (256, (-1, 0, 31, 32, 64, 255, 256)),
+        ):
+            image = link([scores(cap, grouped=True, tiled=True)])
+            segments = [
+                (PARAM, parameters(SCHED, RELOCATED[3], IO, 1)),
+                (IO, struct.pack("<Q", table)),
+                (table, struct.pack("<5Q", *pointers)),
+                (BASE, image),
+            ]
+            for pos in positions:
+                for hart in range(32):
+                    kv = hart // 16
+                    stride = 16 if cap > 24 else 4
+                    heads = range(4 * kv, 4 * kv + 4) if stride == 16 else (hart // 4,)
+                    stores = set()
+                    if 0 <= pos < cap:
+                        stores.update(
+                            cache + pos * 2048 + hart * 64 + k for k in range(0, 64, 8)
+                        )
+                        stores.update(
+                            out + 4 * (h * cap + t)
+                            for h in heads
+                            for t in range(hart % stride, pos + 1, stride)
+                        )
+                    keys = set()
+
+                    def access(addr, n, write):
+                        if addr == position:
+                            return pos & 0xFFFFFFFF
+                        self.assertTrue(0 <= pos < cap)
+                        self.assertEqual(addr % n, 0)
+                        if write:
+                            self.assertEqual(n, 8 if addr >= cache else 4)
+                            stores.remove(addr)
+                        elif query <= addr < live:
+                            self.assertIn((addr - query) // 1024, heads)
+                        elif live <= addr < position:
+                            self.assertEqual((addr - live) // 1024, kv)
+                            if hart % stride != pos % stride:
+                                self.assertEqual((addr - live) // 64, hart)
+                        else:
+                            row, offset = divmod(addr - cache, 2048)
+                            self.assertTrue(0 <= row < pos)
+                            self.assertEqual(row % stride, hart % stride)
+                            self.assertEqual(offset // 1024, kv)
+                            self.assertEqual(n, 8)
+                            self.assertNotIn(addr, keys)
+                            keys.add(addr)
+                        return 0
+
+                    list(walk(image, hart, segments, access=access))
+                    self.assertFalse(stores)
+                    count = (
+                        len(range(hart % stride, pos, stride)) if 0 <= pos < cap else 0
+                    )
+                    self.assertEqual(len(keys), count * 128)
 
     def test_paired_value_addresses(self):
         """Check all V reads, tile scratch and write ownership on the linked kernel."""
@@ -131,11 +205,11 @@ class GQA(unittest.TestCase):
                     list(walk(image, hart, segments, access=access))
                     self.assertFalse(stores)
 
-    def test_paired_value_results(self):
+    def test_grouped_results(self):
         root = Path(__file__).resolve().parents[1] / "conversion/baselines"
         old = json.loads((root / "m147/kernels.jsonl").read_text().splitlines()[0])
-        for name in ("kernels", "paired"):
-            new = json.loads((root / f"m164/{name}.jsonl").read_text())
+        for name in ("m164/kernels", "m164/paired", "m165/kernels", "m165/split"):
+            new = json.loads((root / f"{name}.jsonl").read_text())
             self.assertEqual(new["free_before"], new["free_after"])
             self.assertTrue(new["grouped"])
             self.assertEqual(new["lengths_checked"], 256)
@@ -144,19 +218,20 @@ class GQA(unittest.TestCase):
                 self.assertEqual(a["output"], b["output"])
 
     def test_paired_decode(self):
-        root = Path(__file__).resolve().parents[1] / "conversion/baselines/m164"
-        for name, n, rounds in (("greedy", 32, 5), ("context", 192, 2)):
-            data = json.loads((root / f"{name}.jsonl").read_text())
-            self.assertEqual(len(data["pairs"]), rounds * 2)
-            states = {}
-            for pair in data["pairs"]:
-                a, b = pair["original"], pair["scheduled"]
-                self.assertEqual(len(b["tokens"]), n)
-                for key in ("ids", "tokens", "state"):
-                    self.assertEqual(a[key], b[key])
-                saved = states.setdefault(tuple(b["ids"]), b["state"])
-                self.assertEqual(saved, b["state"])
-            self.assertEqual(len(states), 2)
+        base = Path(__file__).resolve().parents[1] / "conversion/baselines"
+        for root in (base / "m164", base / "m165"):
+            for name, n, rounds in (("greedy", 32, 5), ("context", 192, 2)):
+                data = json.loads((root / f"{name}.jsonl").read_text())
+                self.assertEqual(len(data["pairs"]), rounds * 2)
+                states = {}
+                for pair in data["pairs"]:
+                    a, b = pair["original"], pair["scheduled"]
+                    self.assertEqual(len(b["tokens"]), n)
+                    for key in ("ids", "tokens", "state"):
+                        self.assertEqual(a[key], b[key])
+                    saved = states.setdefault(tuple(b["ids"]), b["state"])
+                    self.assertEqual(saved, b["state"])
+                self.assertEqual(len(states), 2)
 
     def test_board(self):
         root = Path(__file__).resolve().parents[1] / "conversion/baselines"

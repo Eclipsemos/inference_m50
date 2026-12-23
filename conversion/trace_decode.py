@@ -68,7 +68,9 @@ def _measure(step, position, launches, download_bytes):
 
 
 def trace(model, token):
-    launches = len(model.greedy.linked.launches) if model.batched_history else 1
+    launches = (
+        len(model.greedy.plan(model.position).launches) if model.batched_history else 1
+    )
     return _measure(lambda: model.next_token(token), model.position, launches, 4)
 
 

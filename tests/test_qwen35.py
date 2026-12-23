@@ -253,6 +253,19 @@ class TensorEngine(unittest.TestCase):
             self.assertEqual(count(pipe.prefixes[m.tail]), 18 * vp)
             self.assertEqual(count(m.chunk.linked), 72 * vp)
             self.assertEqual(sum(count(g) for g in m.greedy.linked.parts), 18 * vp)
+            self.assertIs(m.greedy.plan(23), m.greedy.linked)
+            self.assertEqual(m.greedy.tiled is not None, vp)
+            if vp:
+                self.assertIs(m.greedy.plan(24), m.greedy.tiled)
+                for short, long in zip(
+                    m.greedy.linked.parts, m.greedy.tiled.parts, strict=True
+                ):
+                    self.assertEqual(short.bindings, long.bindings)
+                    self.assertEqual(short.streams, long.streams)
+                    self.assertEqual(short.pairs, long.pairs)
+                    long.check()
+            else:
+                self.assertIs(m.greedy.plan(255), m.greedy.linked)
         self.assertEqual(*plans)
 
     def test_layer_split(self):

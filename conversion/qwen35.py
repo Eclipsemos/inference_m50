@@ -436,6 +436,7 @@ class TextModel:
         wide_history=True,
         interleaved=True,
         grouped_attention=True,
+        tiled_scores=None,
         residual_sums=True,
         grouped_packs=True,
         stream_projections=True,
@@ -579,6 +580,13 @@ class TextModel:
         self.staged = staged
         self.stream_projections = staged and stream_projections
         self.stream_mlp = self.stream_projections and stream_mlp
+        self.tiled_scores = (
+            self.capacity
+            if self.shared_scores
+            and grouped_attention
+            and (vp_history if tiled_scores is None else tiled_scores)
+            else None
+        )
         self.greedy = None
         self.linked = linked
         self.link_prefill = linked if link_prefill is None else link_prefill
@@ -698,6 +706,7 @@ class TextModel:
             self.greedy = Greedy(
                 self.session,
                 linker=Segmented if self.batched_history else Linked,
+                tiled_capacity=self.tiled_scores,
                 dual=self.dual,
                 reuse=self.reuse_code,
                 staged=self.staged,
@@ -717,7 +726,7 @@ class TextModel:
         for name, value in self._feeds(token, self.position).items():
             mod, arg = pipe.feeds[name]
             mod.set_input(arg, value)
-        output = self.greedy.run()
+        output = self.greedy.run(self.position)
         self.position += 1
         return output
 

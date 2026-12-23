@@ -14,11 +14,17 @@ from .verify_te import check_guards, digest
 from .xh2_link import Linked
 
 
-def run(device, *, grouped=False):
+def run(device, *, grouped=False, tiled=False):
     cap = 256
     opt = rt.Option(device)
-    data = [scores(cap), values(cap)] if grouped else [decode_attention(cap)]
-    data.extend([scores(cap, grouped=grouped), values(cap, grouped=grouped)])
+    if tiled:
+        grouped = True
+        data = [scores(cap, grouped=True, tiled=False), values(cap, grouped=True)]
+    else:
+        data = [scores(cap), values(cap)] if grouped else [decode_attention(cap)]
+    data.extend(
+        [scores(cap, grouped=grouped, tiled=tiled), values(cap, grouped=grouped)]
+    )
     modules = [rt.load_bytes(x, opt) for x in data]
     a, b, c = modules[-3:]
     ref = modules[0]
@@ -93,11 +99,17 @@ def run(device, *, grouped=False):
 if __name__ == "__main__":
     p = ArgumentParser(description=__doc__)
     p.add_argument("--grouped", action="store_true")
+    p.add_argument(
+        "--tiled",
+        action="store_true",
+        help="Compare grouped attention with and without shared K reads",
+    )
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
     args = p.parse_args()
     before = rt.free_bytes(args.device)
-    rows = run(args.device, grouped=args.grouped)
+    args.grouped |= args.tiled
+    rows = run(args.device, grouped=args.grouped, tiled=args.tiled)
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Device memory changed")
@@ -109,6 +121,7 @@ if __name__ == "__main__":
                     free_before=before,
                     free_after=after,
                     grouped=args.grouped,
+                    tiled=args.tiled,
                     lengths_checked=256 if args.grouped else len(rows),
                     repeat=6 if args.grouped else 1,
                     results=rows,

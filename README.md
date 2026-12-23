@@ -51,7 +51,7 @@ python -m inference.hmm example.hmm
 
 [M11](docs/reports/qwen35/m11.md) 支持用 `--linked` 把 0.8B 解码图合并为每步一次提交。SatHex 卡 0 的[流式测试](docs/reports/qwen35/m11.md#m1146-合并前馈激活与下投影打包)中，每次输出 32 个 token，后摩服务 **56.07 token/s**，项目运行时加载同一后摩 GGUF 为 **61.85 token/s**，192 个输出 ID 一致。M11.31 混合精度自研包启用 `--half-history --device-greedy --split-rms --te-controls`，同轮为 **21.03 token/s**，此前有过间歇性超时。权重格式、图和生成结果有差异。实测条件及加载顺序限制见报告。
 
-[M11.54 单卡流式复测](docs/reports/qwen35/m11.md#m1154-查询头复用值向量)中，后摩服务 **55.35 token/s**，项目运行时加载官方 GGUF **62.53 token/s**，加载自编译包 **22.41 token/s**。固定输入回放确认两种包均使用 `/dev/xh2a_ipu0`，驱动执行含等待平均每步分别为 9.67 和 44.58 ms。自编译包复用注意力值向量后，192 token 请求较上版提高 1.74%。`--vp-history` 默认关闭，实验期间仍观察到预填充超时。
+[M11.55 单卡流式复测](docs/reports/qwen35/m11.md#m1155-四个查询头共用键缓存)中，后摩服务 **55.65 token/s**，项目运行时加载官方 GGUF **65.44 token/s**，加载自编译包 **22.57 token/s**。固定输入回放确认两种包均使用 `/dev/xh2a_ipu0`。驱动执行含等待平均每步官方包为 9.55 ms，自编译包为 43.98 ms。启用 `--vp-history --device-greedy` 后，192 token 请求较 M11.54 提高 3.75%。初版有驱动超时，分开两套执行计划后测量通过，长期稳定性待验证。VP 历史默认关闭。
 
 M10 缩小矩阵写回范围，按列分块，并融合前馈层的投影归并与激活。与同轮重测的 M9 独立编译包相比，Qwen3.5-0.8B 和 2B 的短文本解码分别提高 **19.4% 和 28.0%**，绑定显存分别减少 **17.6% 和 4.4%**。详见 [M10 实测与复现](docs/reports/qwen35/m10.md) 和 [同一 GGUF 的运行时对照](docs/benchmarks.md#同一份后摩-gguf)。
 

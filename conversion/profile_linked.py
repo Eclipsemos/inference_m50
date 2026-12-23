@@ -187,6 +187,7 @@ def run(path, device, *, segmented=False, vp_history=False, position=20):
     m.greedy = Greedy(
         m.session,
         linker=SegmentedTrace if segmented else Trace,
+        tiled_capacity=m.tiled_scores,
         dual=segmented,
         reuse=segmented,
         stream_projections=vp_history,
@@ -194,6 +195,7 @@ def run(path, device, *, segmented=False, vp_history=False, position=20):
         staged=segmented,
     )
     base = m.greedy.linked
+    tiled = m.greedy.tiled
     steps = m.session.variants[0].steps
 
     @lru_cache(None)
@@ -235,8 +237,9 @@ def run(path, device, *, segmented=False, vp_history=False, position=20):
         expected.append(token)
     reference = state_digests(m)
 
-    def measure(plan):
+    def measure(plan, wide):
         m.greedy.linked = plan
+        m.greedy.tiled = wide
         for key, value in saved.items():
             value.copy_to(m.session.state[key])
         m.position = position
@@ -250,20 +253,25 @@ def run(path, device, *, segmented=False, vp_history=False, position=20):
                 raise ValueError("Replay changed greedy output")
         return times, state_digests(m)
 
-    baseline, state = measure(base)
+    baseline, state = measure(base, tiled)
     if state != reference:
         raise ValueError("Restoring the saved cache changed the baseline")
     rows = []
     for group, matches in GROUPS.items():
         if not any(counts[k] for k in matches):
             continue
+        wide = None
         if segmented:
             plan, extra = base.expanded(labels, group)
+            if tiled is not None:
+                wide, other = tiled.expanded(labels, group)
+                if extra != other:
+                    raise ValueError("Different replay counts across decode plans")
         else:
             items, extra = replay(base.items, labels, group)
             plan = Linked(*map(list, zip(*items)))
-        times, cache = measure(plan)
-        after, check = measure(base)
+        times, cache = measure(plan, wide)
+        after, check = measure(base, tiled)
         if cache != state or check != state:
             raise ValueError("Replay changed cache")
         delta = [
@@ -280,7 +288,7 @@ def run(path, device, *, segmented=False, vp_history=False, position=20):
         )
         rows.append(row)
         print(group, row["median_ns"] / 1e6, flush=True)
-        del plan
+        del plan, wide
         baseline = after
     return dict(
         counts=counts,
@@ -288,6 +296,9 @@ def run(path, device, *, segmented=False, vp_history=False, position=20):
         pairs=base.pairs,
         streams=[p.streams for p in base.parts] if segmented else [],
         vp_history=vp_history,
+        tiled_positions=[
+            p for p in range(position, position + width) if m.greedy.plan(p) is tiled
+        ],
         ids=prompt,
         generated=expected,
         state=state,
