@@ -299,13 +299,13 @@ def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False):
         # still computes its full 1024. Keep the cross-core events at
         # stream boundaries, as for the uniform loop.
         narrow = list(_load_halves(core, tile, core, 4))
-        for i in range(4):
+        for i in range(count):
             groups = 4 if i % 2 else 8
             lo, hi = [
                 list(_paired_groups(core, tile, half, groups, 4)) for half in (0, 1)
             ]
             ready = [*lo, (60, 7), (60, 0x163), *sync]
-            if i == 3:
+            if i == count - 1:
                 _strided(words, [*ready, *hi, *done, *store, *plan[end:]], constants)
             else:
                 _next_projection(
@@ -403,7 +403,7 @@ def assemble(
     if (
         type(projections) is not int
         or projections not in (1, 2, 4, 8)
-        or (trim_mlp and projections != 4)
+        or (trim_mlp and projections not in (2, 4))
         or (
             projections > 1
             and (

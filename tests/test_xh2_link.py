@@ -157,8 +157,16 @@ class LinkTests(unittest.TestCase):
                 xl.link([d] * 4, staged=True, streams=groups)
         with self.assertRaises(ValueError):
             xl.link([d] * 2, streams={0: 2})
+        doublets = set()
+        self.assertEqual(
+            xl._stream_layouts([d, tail], mods[:2], doublets=doublets), [d, d]
+        )
+        self.assertEqual(doublets, {0})
+        for bad in (mods[0], mod(64, 448, 512), mod(0, 128, 512)):
+            self.assertEqual(xl._stream_layouts([d, tail], [mods[0], bad]), [d, tail])
+        self.assertTrue(xl.link([d] * 2, staged=True, streams={0: 2}, trimmed={0}))
         with self.assertRaisesRegex(ValueError, "four-projection"):
-            xl.link([d] * 2, staged=True, streams={0: 2}, trimmed={0})
+            xl.link([d] * 8, staged=True, streams={0: 8}, trimmed={0})
         prefix = [lookup(128, 1024)] * 256
         off = len(xl.link(prefix))
         image = xl.link(prefix + [d] * 4, staged=True, streams={256: 4})

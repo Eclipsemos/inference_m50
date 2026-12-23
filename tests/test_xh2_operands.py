@@ -117,7 +117,7 @@ class OperandTests(unittest.TestCase):
         tails = [
             list(cg.program(h, **(opts | dict(direct_cols=1536)))) for h in range(32)
         ]
-        for count, trim in ((2, False), (4, False), (8, False), (4, True)):
+        for count, trim in ((2, False), (4, False), (8, False), (2, True), (4, True)):
             pool = cg._strided_pool(plans + (tails[16::4] if trim else []))
             for h, plan in enumerate(plans):
                 words = []
@@ -153,7 +153,7 @@ class OperandTests(unittest.TestCase):
                 self.assertEqual(actual.count((0xFC0,)), 1)
         for kw in (
             dict(projections=3),
-            dict(projections=2, trim_mlp=True),
+            dict(projections=8, trim_mlp=True),
             dict(projections=2, rows=16),
             dict(projections=2, direct_cols=1024),
             dict(projections=2, staged=False),

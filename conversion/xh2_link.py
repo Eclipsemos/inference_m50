@@ -245,8 +245,8 @@ def find_pairs(blobs, modules, *, staged=False):
     return pairs
 
 
-def _stream_layouts(blobs, modules, *, quartets=None):
-    """Normalize compatible gate/up quartets for grouping, recording the original widths."""
+def _stream_layouts(blobs, modules, *, quartets=None, doublets=None):
+    """Normalize the mixed widths of four original or two paired MLP projections."""
     from .qwen35_layout import product
     from .graph import _layout
 
@@ -283,6 +283,23 @@ def _stream_layouts(blobs, modules, *, quartets=None):
         out[i + 1] = out[i + 3] = full
         if quartets is not None:
             quartets.add(i)
+    # Only group an isolated pair. Never change the interpretation of a
+    # partial quartet, or introduce a trimmed tail inside a longer stream.
+    for i in range(len(blobs) - 1):
+        if (
+            blobs[i] != full
+            or blobs[i + 1] != tail
+            or (i and blobs[i - 1] in (full, tail))
+            or (i + 2 < len(blobs) and blobs[i + 2] in (full, tail))
+        ):
+            continue
+        left, right = modules[i : i + 2]
+        if left.get_dev_input("a").buffer().ipu == right.get_dev_input(
+            "a"
+        ).buffer().ipu and _independent(left, right):
+            out[i + 1] = full
+            if doublets is not None:
+                doublets.add(i)
     return out
 
 
@@ -348,8 +365,8 @@ def link(
         raise ValueError("Invalid linked sequence length")
     pairs = pairs or {}
     streams = streams or {}
-    if any(streams.get(i) != 4 for i in trimmed):
-        raise ValueError("Expected a complete four-projection MLP stream")
+    if any(streams.get(i) not in (2, 4) for i in trimmed):
+        raise ValueError("Expected a complete two- or four-projection MLP stream")
     skip = set()
     if streams:
         from .qwen35_layout import product
@@ -506,12 +523,18 @@ class Linked:
         pairs = find_pairs(blobs, modules, staged=staged) if dual else {}
         self.pairs = len(pairs)
         quartets = set()
+        doublets = set()
         if staged and stream_projections and stream_mlp:
-            blobs = _stream_layouts(blobs, modules, quartets=quartets)
+            blobs = _stream_layouts(
+                blobs, modules, quartets=quartets, doublets=doublets
+            )
         self.streams = (
             find_streams(blobs, modules) if staged and stream_projections else {}
         )
         self.trimmed = {i for i in quartets if trim_mlp and self.streams.get(i) == 4}
+        self.trimmed.update(
+            i for i in doublets if trim_mlp and self.streams.get(i) == 2
+        )
         code = rt._upload(
             self.device,
             link(
