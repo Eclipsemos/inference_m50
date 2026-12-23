@@ -135,12 +135,24 @@ class OperandTests(unittest.TestCase):
                 expected = []
                 for j in range(count):
                     base = (123456, 654321 + 100000 * j, 111111 + 10000 * j)
+                    rows = tails[h] if trim and j % 2 else plan
+                    if trim and j == 3:
+                        # Core 0 writes the rightmost 512 columns, core 1 the
+                        # first 1024. B and Y have different slab strides.
+                        a, b, y = base
+                        shift = 1 if h < 16 else -1
+                        base = a, b + shift * 32768, y + shift * 32
+                        rows = (
+                            list(cg.program(h, **(opts | dict(direct_cols=512))))
+                            if h < 16
+                            else plan
+                        )
                     expected.extend(
                         tuple(
                             v.addend + base[v.index] if isinstance(v, Address) else v
                             for v in row
                         )
-                        for row in (tails[h] if trim and j % 2 else plan)
+                        for row in rows
                         if not j
                         or (row[0] != 68 and (row[0] != 4 or row[4].index != 0))
                     )

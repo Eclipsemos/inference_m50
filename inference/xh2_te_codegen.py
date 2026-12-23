@@ -294,18 +294,23 @@ def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False):
     # Each iteration still waits for all consumers of the first half before
     # overwriting it, and completes the current store before changing Y.
     _strided(words, plan[: begin + len(launch)], constants)
-    if trim_mlp and core == 1:
-        # Each odd product has just 512 columns on core 1. Core 0
-        # still computes its full 1024. Keep the cross-core events at
-        # stream boundaries, as for the uniform loop.
-        narrow = list(_load_halves(core, tile, core, 4))
-        for i in range(count):
-            groups = 4 if i % 2 else 8
+    if trim_mlp and (core == 1 or count == 4):
+        # Both odd products have 512 columns in slab 1. Swap slabs for the
+        # final one so each core processes 3584 columns across four products.
+        # Keep the event routing on the executing core.
+        slabs = (core, core, core, 1 - core)[:count]
+        widths = [4 if i % 2 and slab else 8 for i, slab in enumerate(slabs)]
+        for i, groups in enumerate(widths):
             lo, hi = [
                 list(_paired_groups(core, tile, half, groups, 4)) for half in (0, 1)
             ]
             ready = [*lo, (60, 7), (60, 0x163), *sync]
             if i == count - 1:
+                if slabs[i] != core:
+                    packet, wait = store
+                    delta = (slabs[i] - core) * (1024 * 2 // 64)
+                    target = Address(2, packet[4].addend + delta)
+                    store = [(*packet[:4], target, *packet[5:]), wait]
                 _strided(words, [*ready, *hi, *done, *store, *plan[end:]], constants)
             else:
                 _next_projection(
@@ -315,7 +320,7 @@ def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False):
                     hi,
                     sync,
                     store,
-                    loads if i % 2 else narrow,
+                    list(_load_halves(core, tile, slabs[i + 1], widths[i + 1])),
                     8 * (i + 1),
                 )
         return
