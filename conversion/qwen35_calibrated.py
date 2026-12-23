@@ -61,10 +61,32 @@ def gather():
     return parallel(c, "qwen35_te_pack")
 
 
-def upgrade(programs, calibration):
+def compensate(table, calibration, shards):
+    """Rebuild every reordered output tile, using GPTQ with fixed G32 groups."""
+    from .qwen35_gptq_head import validate
+    from .qwen35_paired_mlp import quant, pack as pack_tile
+    from .qwen35 import fp32
+
+    validate(shards)
+    if table.shape != (VOCAB, WIDTH) or table.dtype != np.int16:
+        raise ValueError("Expected the 0.8B embedding table")
+    perm = order(calibration)
+    rows = np.ascontiguousarray(calibration[:, perm])
+    for shard in sorted((*paired_shards(True), *shards)):
+        for j in range(4):
+            row = (shard * 8 + 2 * j) * N
+            values = fp32(table[row : row + 2 * N, perm])
+            q = quant(values, rows, damp=0.55)
+            yield f"logits.b{row}_0", pack_tile(q[:N], q[N:])
+
+
+def upgrade(programs, calibration, *, packed=None, shards=(7,)):
     """Modify a compact M11.31 vocabulary and keep the original input embedding."""
     if set(programs) != {0}:
         raise ValueError("Expected one decoder")
+    from .qwen35_gptq_head import validate
+
+    validate(shards)
     perm = order(calibration)
     p = programs[0]
     weights = p.constants.copy()
@@ -106,8 +128,8 @@ def upgrade(programs, calibration):
                 or uses[s.outputs[0]] != 1
             ):
                 raise ValueError("Expected a private output tile")
-        # Keep shards 0, 5 and 6 and the partial tail at residual precision.
-        if paired or shard == 7:
+        # Always repack existing paired weights to match the new input order.
+        if paired or shard in shards:
             changes.append((offset, base, count))
         offset += count + 1
     for i, base, count in reversed(changes):
@@ -118,7 +140,12 @@ def upgrade(programs, calibration):
         for j, s in enumerate(items[:: count // 4]):
             row = base + 2 * N * j
             key = s.inputs[1]
-            weights[key] = paired_weight(table[row : row + 2 * N, perm])
+            if packed is None:
+                weights[key] = paired_weight(table[row : row + 2 * N, perm])
+            else:
+                if key not in packed:
+                    raise ValueError("Missing paired vocabulary weight")
+                weights[key] = packed[key]
             keep.append(replace(s, inputs=("logits.reordered", key)))
         steps[i : i + count + 1] = [
             *keep,
@@ -150,7 +177,25 @@ if __name__ == "__main__":
     parser.add_argument("path", type=Path)
     parser.add_argument("rows", type=Path)
     parser.add_argument("-o", type=Path, required=True)
+    parser.add_argument(
+        "--gptq",
+        action="store_true",
+        help="Requantize paired tiles after channel reordering",
+    )
+    parser.add_argument(
+        "--shards",
+        type=int,
+        nargs="+",
+        choices=(0, 5, 6, 7),
+        default=(7,),
+        help="Additional full residual shards to pair",
+    )
     a = parser.parse_args()
     if a.o.exists():
         parser.error("Expected a new output path")
-    save(upgrade(load(a.path), np.load(a.rows, allow_pickle=False)), a.o)
+    programs = load(a.path)
+    x = np.load(a.rows, allow_pickle=False)
+    packed = (
+        dict(compensate(programs[0].constants[TABLE], x, a.shards)) if a.gptq else None
+    )
+    save(upgrade(programs, x, packed=packed, shards=a.shards), a.o)

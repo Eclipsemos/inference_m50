@@ -42,6 +42,32 @@ class CalibrationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             upgrade({}, x)
 
+    def test_compensated_order(self):
+        from unittest.mock import patch
+        from conversion.qwen35_calibrated import compensate
+        from conversion.qwen35 import fp32
+
+        x = np.arange(2048, dtype="f").reshape(2, 1024)
+        row = np.arange(1024, dtype="i2") + 0x3000
+        table = np.broadcast_to(row, (248320, 1024))
+
+        def capture(w, calibration, damp):
+            self.assertEqual(damp, 0.55)
+            np.testing.assert_array_equal(w[0], fp32(row)[order(x)])
+            np.testing.assert_array_equal(calibration, x[:, order(x)])
+            return np.zeros((4096, 1), "i1")
+
+        with (
+            patch("conversion.qwen35_paired_mlp.quant", side_effect=capture),
+            patch("conversion.qwen35_paired_mlp.pack", return_value=None),
+        ):
+            it = compensate(table, x, (7,))
+            self.assertEqual(next(it)[0], "logits.b16384_0")
+            it = compensate(table, x, (0, 5, 6, 7))
+            self.assertEqual(next(it)[0], "logits.b0_0")
+        with self.assertRaises(ValueError):
+            next(compensate(table, x, (1,)))
+
     def test_quality(self):
         d = evidence("greedy")
         self.assertEqual(d["free_before"], d["free_after"])
