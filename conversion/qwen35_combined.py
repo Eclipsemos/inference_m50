@@ -3,6 +3,7 @@
 from argparse import ArgumentParser
 from pathlib import Path
 from collections import Counter
+from functools import lru_cache
 from dataclasses import replace
 import numpy as np
 
@@ -14,6 +15,51 @@ from .qwen35_wide import tile
 from .qwen35_layout import product
 from .compile_graph import load
 from .qwen35_paired_mlp import quant, weights, pack
+
+
+@lru_cache(None)
+def split_product():
+    """Private 1024-column result in two 512-column bands at offsets 0 and 1024."""
+    from .build_te import build_shape
+
+    return build_shape(
+        4,
+        2048,
+        1024,
+        narrow=True,
+        local_rows=True,
+        prepacked=True,
+        trim_rows=True,
+        direct=True,
+        formatted=True,
+        resident=True,
+        strided=True,
+        burst=True,
+        split_columns=True,
+    )
+
+
+def split_attention(program):
+    """Change the producer and its sole reader together for linked greedy decode."""
+    uses = Counter(k for s in program.steps for k in s.inputs)
+    uses.update(program.outputs)
+    original = product(1024, resident=True, strided=True, burst=True)
+    opts = dict(residual=True, sums=True, combine=True)
+    target = tile(1024, 1, **opts)
+    changes = {}
+    for i, step in enumerate(program.steps):
+        if not i or step.data != target:
+            continue
+        prev = program.steps[i - 1]
+        if (
+            prev.data == original
+            and prev.outputs == step.inputs[:1]
+            and step.inputs[0].endswith(".attn.te0_0")
+            and uses[step.inputs[0]] == 1
+        ):
+            changes[i - 1] = split_product()
+            changes[i] = tile(1024, 1, **opts, split_columns=True)
+    return changes
 
 
 def selected_keys(family):

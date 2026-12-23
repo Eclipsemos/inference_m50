@@ -178,7 +178,19 @@ def fuse_split(programs):
 
 
 @lru_cache(None, typed=True)
-def tile(n, count, *, residual=False, row=0, chunk=1, sums=False, combine=False):
+def tile(
+    n,
+    count,
+    *,
+    residual=False,
+    row=0,
+    chunk=1,
+    sums=False,
+    combine=False,
+    split_columns=False,
+):
+    if split_columns and (not combine or count != 1 or chunk != 1 or row != 0):
+        raise ValueError("Expected one split attention projection")
     if combine and (not residual or n != 1024 or count not in (1, 2)):
         raise ValueError("Expected combined residual projection")
     if sums and not combine and (not residual or n != 1024 or count not in (2, 4)):
@@ -199,6 +211,12 @@ def tile(n, count, *, residual=False, row=0, chunk=1, sums=False, combine=False)
     for i in range(count):
         _offset(c, 10 + i, row)
         partition(c, 10 + i, n // 32 * 2)
+        if split_columns:
+            # Core 1 writes the second 512 columns at physical column 1024.
+            c.i("andi", 29, 28, 16)
+            c.li(6, 64)
+            c.r("mul", 29, 29, 6)
+            c.r("add", 10 + i, 10 + i, 29)
     partition(c, 10 + count, n // 32 * 4)
     if residual:
         partition(c, out, n // 32 * 4)

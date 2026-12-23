@@ -221,11 +221,17 @@ class Greedy:
         trim_mlp=False,
         overlap=False,
         suppress_eos=False,
+        split_attention=True,
     ):
         steps = session.variants[0].steps
         parts = shards(steps)
         modules = session.pipelines[0].modules[:-3]
         blobs = [s.data for s in steps[:-3]]
+        if staged and split_attention:
+            from .qwen35_combined import split_attention as split_outputs
+
+            for idx, data in split_outputs(session.variants[0]).items():
+                blobs[idx] = data
         final = select(len(parts))
         self.last = rt.load_bytes(final, session.option)
         buf = self.last.get_dev_input("best").buffer()

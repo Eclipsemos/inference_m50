@@ -400,6 +400,7 @@ def assemble(
     strided=False,
     burst=False,
     split_cores=False,
+    split_columns=False,
     staged=False,
     projections=1,
     trim_mlp=False,
@@ -439,6 +440,7 @@ def assemble(
                 formatted=formatted,
                 burst=burst,
                 split_cores=split_cores,
+                split_columns=split_columns,
                 staged=staged,
             )
         )

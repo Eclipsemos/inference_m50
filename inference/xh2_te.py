@@ -182,9 +182,11 @@ def _compute(half, j, rows=None):
     )
 
 
-def _load_halves(core, tile, slab, groups):
+def _load_halves(core, tile, slab, groups, *, split_columns=False):
     """Load only complete 256-column blocks, retaining the original half pitch."""
     span = (groups // 2) * 65536
+    # Both cores read the same slab. Core 1 starts two 64 KiB blocks later.
+    offset = core * 2048 if split_columns else 0
     for half in range(2):
         addr = 0xC0000000 + (half << 28)
         yield (
@@ -192,7 +194,7 @@ def _load_halves(core, tile, slab, groups):
             (span - 1) << 36,
             addr,
             0x4000000003000000 + (span // 16 - 1),
-            Address(1, ((slab * 4 + tile) << 13) + (half << 12)),
+            Address(1, ((slab * 4 + tile) << 13) + (half << 12) + offset),
             (tile << 52) + 0x3F0000100 + (1 << (16 + 2 * tile + core)),
             (addr << 24) + 0x562 + half,
         )
@@ -237,6 +239,7 @@ def _active(
     formatted=False,
     burst=False,
     split_cores=False,
+    split_columns=False,
     staged=False,
 ):
     route = (core << 25) + (tile << 23)
@@ -246,7 +249,7 @@ def _active(
     base_core = 0 if direct_cols is not None and direct_cols <= 1024 else core
     groups = 8
     if direct_cols is not None:
-        width = min(1024, direct_cols - 1024 * base_core)
+        width = 512 if split_columns else min(1024, direct_cols - 1024 * base_core)
         groups = 2 * ((width + 255) // 256)
     for index in (0, 1):
         if index and prepacked:
@@ -255,7 +258,9 @@ def _active(
             direct = direct_cols is not None
             yield from _sync(core, tile)
             if staged:
-                yield from _load_halves(core, tile, base_core, groups)
+                yield from _load_halves(
+                    core, tile, base_core, groups, split_columns=split_columns
+                )
                 yield from _sync(core, tile)
                 continue
             yield (
@@ -396,6 +401,7 @@ def program(
     formatted=False,
     burst=False,
     split_cores=False,
+    split_columns=False,
     staged=False,
 ):
     """Emit packets, SYSTEM immediates and shared slab calls in hart order."""
@@ -413,6 +419,10 @@ def program(
         or direct_cols not in (32, 512, 1024, 1536, 2048)
     ):
         raise ValueError("Expected a supported staged Qwen product")
+    if split_columns and (
+        not staged or split_cores or direct_cols != 1024 or rows != 4
+    ):
+        raise ValueError("Split columns require a staged 4 x 1024 output")
     if split_cores and (not burst or direct_cols not in (512, 1024)):
         raise ValueError("Split cores require a narrow preformatted product")
     if burst and not formatted:
@@ -454,6 +464,7 @@ def program(
             formatted=formatted,
             burst=burst,
             split_cores=split_cores,
+            split_columns=split_columns,
             staged=staged,
         )
     yield (0xF00,)

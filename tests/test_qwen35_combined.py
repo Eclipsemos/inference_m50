@@ -90,6 +90,56 @@ class CombinedTest(unittest.TestCase):
                     ),
                 )
 
+    def test_split_attention(self):
+        from conversion.graph import _layout
+        from conversion.qwen35_combined import split_attention, split_product
+        from inference.xh2_te import program
+
+        p, packed = fixture()
+        q = upgrade({0: p}, packed)[0]
+        changes = split_attention(q)
+        self.assertEqual(len(changes), 48)
+        for i in range(0, len(q.steps), 7):
+            self.assertEqual(changes[i + 1], split_product())
+            for j in (i + 1, i + 2):
+                self.assertNotEqual(q.steps[j].data, changes[j])
+                self.assertEqual(_layout(q.steps[j].data), _layout(changes[j]))
+        # A shared or externally visible product must retain contiguous columns.
+        visible = replace(q, outputs=q.steps[1].outputs)
+        self.assertNotIn(1, split_attention(visible))
+        shared = replace(q, steps=[*q.steps, q.steps[2]])
+        self.assertNotIn(1, split_attention(shared))
+        self.assertFalse(split_attention(p))
+        with self.assertRaises(ValueError):
+            tile(1024, 2, combine=True, residual=True, split_columns=True)
+        opts = dict(
+            rows=4,
+            local_rows=True,
+            prepacked=True,
+            trim_rows=True,
+            direct_cols=1024,
+            formatted=True,
+            burst=True,
+            staged=True,
+            split_columns=True,
+        )
+        for bad in (
+            dict(rows=16),
+            dict(direct_cols=512),
+            dict(split_cores=True),
+            dict(staged=False),
+        ):
+            with self.assertRaises(ValueError):
+                list(program(0, **(opts | bad)))
+        ranges = []
+        for hart in range(0, 32, 4):
+            rows = list(program(hart, **opts))
+            self.assertEqual(sum(r[0] == 8 for r in rows), 8)
+            for r in rows:
+                if r[0] == 4 and r[4].index == 1:
+                    ranges.append((r[4].addend * 64, (r[1] >> 36) + 1))
+        self.assertEqual(sorted(ranges), [(i * 131072, 131072) for i in range(16)])
+
     def test_select_family(self):
         p, packed = fixture()
         for family, tiles in (("attention", 24), ("down", 48), ("all", 72)):

@@ -438,6 +438,9 @@ def link(
             for n in (512, 1024, 1536, 2048)
             for chunk in (1, 4)
         }
+        from .qwen35_combined import split_product
+
+        allowed.add(split_product())
         allowed.add(row_product(16384))
         allowed.add(row_product(16384, bits=4))
         counts = Counter(

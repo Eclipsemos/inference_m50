@@ -1,0 +1,1 @@
+{"device": 0, "free_before": 21088948224, "free_after": 21088948224, "tests": [{"n": 1024, "chunk": 1, "median_us": [101.20904166666666, 84.48679166666668], "bitwise": true, "guards": true}, {"n": 1024, "chunk": 4, "median_us": [103.88266666666667, 84.34091666666667], "bitwise": true, "guards": true}]}
