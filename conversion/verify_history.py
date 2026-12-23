@@ -90,12 +90,14 @@ def validate(device):
     )
 
 
-def unpack_history(bits, *, vp=False, vp_update=False):
+def unpack_history(bits, *, vp=False, vp_update=False, early_vp=False):
     """Read 128 half keys, 128 half deltas and eight FP32 words per head and row."""
     if bits.dtype != np.int16 or bits.ndim != 3 or bits.shape[-1] != 272:
         raise ValueError("Expected a packed history")
     if vp_update:
-        from .qwen35_delta import CAP, PREFIX
+        from .qwen35_delta import CAP, PREFIX, EARLY_PREFIX
+
+        prefix = EARLY_PREFIX if early_vp else PREFIX
 
         if not vp or bits.shape != (16, CAP, 272):
             raise ValueError("Expected 256-row VP history")
@@ -108,7 +110,7 @@ def unpack_history(bits, *, vp=False, vp_update=False):
             .reshape(16, CAP, 128)
         )
         np.testing.assert_array_equal(
-            delta[:, :PREFIX], flat[:, 66048:].reshape(16, PREFIX, 128)
+            delta[:, :prefix], flat[:, 66048:].reshape(16, PREFIX, 128)[:, :prefix]
         )
         tail = np.zeros((16, CAP, 16), np.int16)
         tail[..., :2] = flat[:, 65536:66048].reshape(16, CAP, 2)
@@ -177,6 +179,7 @@ def compare_rows(
     half=False,
     vp=False,
     vp_update=False,
+    early_vp=False,
     cap=64,
 ):
     from statistics import median
@@ -199,6 +202,7 @@ def compare_rows(
             half=vp or (half and i),
             vp=vp_update or (vp and i),
             vp_update=vp_update and i,
+            early_vp=early_vp and i,
         )
         for i in (False, True)
     ]
@@ -221,7 +225,7 @@ def compare_rows(
         if half and name == "delta_state":
             if vp:
                 a = unpack_history(a, vp=vp_update)
-            b = unpack_history(b, vp=vp, vp_update=vp_update)
+            b = unpack_history(b, vp=vp, vp_update=vp_update, early_vp=early_vp)
             np.testing.assert_array_equal(
                 a[..., :128].astype("f2").astype("f"), b[..., :128]
             )
@@ -289,10 +293,10 @@ def compare_rows(
                 err = check_vp_scores(raw, keys, current["q"], current["k"], i)
                 peaks["dots"] = max(peaks.get("dots", 0.0), err)
                 if vp_update:
-                    from .qwen35_delta import PREFIX
+                    from .qwen35_delta import PREFIX, EARLY_PREFIX
 
                     mods[1].manager.workspace.copy_to_host(raw)
-                    if i >= PREFIX:
+                    if i >= (EARLY_PREFIX if early_vp else PREFIX):
                         error = check_weighted(raw, delta, i)
                         peaks["weighted"] = max(peaks.get("weighted", 0.0), error)
                     else:
@@ -301,7 +305,28 @@ def compare_rows(
         times = [[], []]
         for r in range(
             6
-            if i in (0, 1, 2, 3, 4, 6, 8, 16, 32, 63, 64, 127, 128, 191, 192, 254, 255)
+            if i
+            in (
+                0,
+                1,
+                2,
+                3,
+                4,
+                6,
+                8,
+                13,
+                14,
+                16,
+                32,
+                63,
+                64,
+                127,
+                128,
+                191,
+                192,
+                254,
+                255,
+            )
             else 1
         ):
             for j in ((r % 2), 1 - r % 2):
@@ -339,6 +364,7 @@ def compare_rows(
         half=half,
         vp=vp,
         vp_update=vp_update,
+        early_vp=early_vp,
         wide=wide,
         guards=True,
     )
@@ -437,7 +463,9 @@ if __name__ == "__main__":
         action="store_true",
         help="Use VP weighted histories with 256-row capacity",
     )
+    p.add_argument("--early-vp", action="store_true")
     args = p.parse_args()
+    args.vp_update |= args.early_vp
     if args.vp_update and args.capacity != 256:
         p.error("--vp-update requires --capacity 256")
     args.vp_history |= args.vp_update
@@ -486,6 +514,7 @@ if __name__ == "__main__":
                 half=args.half_history,
                 vp=args.vp_history,
                 vp_update=args.vp_update,
+                early_vp=args.early_vp,
                 cap=args.capacity,
             )
             if args.paired

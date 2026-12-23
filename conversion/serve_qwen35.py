@@ -82,6 +82,7 @@ class Worker:
         vp_history=False,
         vp_update=False,
         vp_attention=False,
+        early_vp=False,
     ):
         self.device = device
         self.model = TextModel(
@@ -97,6 +98,7 @@ class Worker:
             vp_history=vp_history,
             vp_update=vp_update,
             vp_attention=vp_attention,
+            early_vp=early_vp,
         )
         self.model.bind()
         self.device_greedy = device_greedy
@@ -271,6 +273,7 @@ def build(
     vp_history=False,
     vp_update=False,
     vp_attention=False,
+    early_vp=False,
 ):
     from tokenizers import Tokenizer
 
@@ -283,6 +286,8 @@ def build(
     ):
         raise ValueError("Check Qwen3.5 tokenizer")
     programs = load(model)
+    vp_update |= early_vp
+    vp_attention |= early_vp
     vp_history = vp_history or vp_update or vp_attention
     half_history = half_history or vp_history
     batched_history = batched_history or half_history
@@ -305,6 +310,7 @@ def build(
             vp_history=vp_history,
             vp_update=vp_update,
             vp_attention=vp_attention,
+            early_vp=early_vp,
         )
         for d in devices
     ]
@@ -370,6 +376,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Use VP weighted histories with 256-row capacity",
     )
+    parser.add_argument(
+        "--early-vp",
+        action="store_true",
+        help="Start VP attention at position 8 and weighted history at 14 (changes rounding)",
+    )
     args = parser.parse_args()
     with build(
         args.model,
@@ -388,6 +399,7 @@ if __name__ == "__main__":
         vp_history=args.vp_history,
         vp_update=args.vp_update,
         vp_attention=args.vp_attention,
+        early_vp=args.early_vp,
     ) as service:
         print(
             f"Serving {service.model_id} on http://127.0.0.1:{service.server_port}",

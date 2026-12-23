@@ -86,6 +86,10 @@ class Service(unittest.TestCase):
             ):
                 self.assertTrue(model.call_args.kwargs[key])
 
+            service.build("model", "tokenizer", [0], 0, early_vp=True)
+            for key in ("vp_history", "vp_attention", "vp_update", "early_vp"):
+                self.assertTrue(model.call_args.kwargs[key])
+
     def test_worker_failure(self):
         worker = Worker.__new__(Worker)
         worker.device = 1

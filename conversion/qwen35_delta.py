@@ -19,6 +19,7 @@ CAP = 256
 # After 256 FP32 decays the 32-byte-per-position tail can also hold
 # 28 complete rows. Replicate only those deltas for short FP32 reductions.
 PREFIX = (HEAD_ROW_BYTES - 512 - 4) * CAP // 256
+EARLY_PREFIX = 14
 STRIDE = workspace(CAP) // 16
 
 
@@ -137,8 +138,8 @@ def mirror_store(c):
     c.add(4, 1024)
 
 
-def update(c):
-    c.li(7, PREFIX)
+def update(c, *, early=False):
+    c.li(7, EARLY_PREFIX if early else PREFIX)
     short = len(c.words)
     c.words.append(0)
     _wide_update(c, True, vp=True, mirrored=True)

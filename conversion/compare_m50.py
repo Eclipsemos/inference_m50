@@ -152,6 +152,7 @@ def project(
     vp_history=False,
     vp_update=False,
     vp_attention=False,
+    early_vp=False,
     row_head=False,
     paired_mlp=None,
     paired_qkv=None,
@@ -175,6 +176,7 @@ def project(
             vp_history=vp_history,
             vp_update=vp_update,
             vp_attention=vp_attention,
+            early_vp=early_vp,
             row_head=row_head,
             paired_mlp=paired_mlp,
             paired_qkv=paired_qkv,
@@ -304,11 +306,14 @@ def run(
     vp_history=False,
     vp_update=False,
     vp_attention=False,
+    early_vp=False,
     row_head=False,
     paired_mlp=None,
     paired_qkv=None,
     combined=None,
 ):
+    vp_update |= early_vp
+    vp_attention |= early_vp
     vp_history = vp_history or vp_update or vp_attention
     if text and not gguf_only and tokenizer_path is None:
         raise ValueError("Compiled text comparison requires --tokenizer")
@@ -370,6 +375,7 @@ def run(
                 vp_history=vp_history,
                 vp_update=vp_update,
                 vp_attention=vp_attention,
+                early_vp=early_vp,
                 row_head=row_head,
                 paired_mlp=paired_mlp,
                 paired_qkv=paired_qkv,
@@ -420,6 +426,7 @@ def run(
             vp_history=vp_history,
             vp_update=vp_update,
             vp_attention=vp_attention,
+            early_vp=early_vp,
             row_head=row_head,
             paired_mlp_sha256=sha(paired_mlp) if paired_mlp is not None else None,
             paired_qkv_sha256=sha(paired_qkv) if paired_qkv is not None else None,
@@ -519,7 +526,14 @@ if __name__ == "__main__":
         type=Path,
         help="Experimental calibrated gate/up weights, changes scores",
     )
+    p.add_argument(
+        "--early-vp",
+        action="store_true",
+        help="Start VP attention at position 8 and weighted history at 14 (changes rounding)",
+    )
     args = p.parse_args()
+    args.vp_update |= args.early_vp
+    args.vp_attention |= args.early_vp
     args.vp_history |= args.vp_update or args.vp_attention
     row = run(
         args.root.resolve(),
@@ -543,6 +557,7 @@ if __name__ == "__main__":
         vp_history=args.vp_history,
         vp_update=args.vp_update,
         vp_attention=args.vp_attention,
+        early_vp=args.early_vp,
         row_head=args.row_head,
         paired_mlp=args.paired_mlp,
         paired_qkv=args.paired_qkv,

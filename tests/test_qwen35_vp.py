@@ -392,6 +392,9 @@ class VectorHistoryTests(unittest.TestCase):
         unpacked = unpack_history(state, vp=True, vp_update=True)
         np.testing.assert_array_equal(unpacked, unpack_history(rows))
         state[0, -1, -1] ^= 1
+        np.testing.assert_array_equal(
+            unpack_history(state, vp=True, vp_update=True, early_vp=True), unpacked
+        )
         with self.assertRaises(AssertionError):
             unpack_history(state, vp=True, vp_update=True)
         raw = np.zeros((16, 35328), "u1")

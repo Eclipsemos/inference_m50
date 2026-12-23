@@ -72,7 +72,21 @@ class VectorAttention(unittest.TestCase):
                     with self.subTest(keys=keys, pos=pos, hart=hart):
                         self.check_hart(image, segments, keys, pos, hart)
 
-    def check_hart(self, image, segments, keys, pos, hart):
+    def test_early_packets(self):
+        table = IO + 4096
+        for keys in (True, False):
+            image = link([(vp.scores if keys else vp.values)(early=True)])
+            segments = [
+                (PARAM, parameters(SCHED, WORK, IO, 1)),
+                (IO, struct.pack("<Q", table)),
+                (table, struct.pack("<5Q", *PTR)),
+                (BASE, image),
+            ]
+            for pos in (7, 8, 9):
+                for hart in range(32):
+                    self.check_hart(image, segments, keys, pos, hart, vp.EARLY_START)
+
+    def check_hart(self, image, segments, keys, pos, hart, start=vp.START):
         head = hart // 16
         lane = hart % 4
         tile = hart // 4
@@ -86,7 +100,7 @@ class VectorAttention(unittest.TestCase):
             writes.update(range(base, base + n))
 
         valid = 0 <= pos < 256
-        long = valid and pos >= vp.START
+        long = valid and pos >= start
         if valid:
             if not long:
                 reserve(state + 2048 * pos + 64 * hart, 64)

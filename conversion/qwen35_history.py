@@ -615,6 +615,7 @@ def history(
     half=False,
     vp=False,
     vp_update=False,
+    early_vp=False,
 ):
     stride = 544 if half else 1056
     if vp_update and (not vp or capacity != 256):
@@ -727,7 +728,7 @@ def history(
         from .qwen35_vp import dots, workspace
 
         size = workspace(capacity)
-        dots(c, capacity, vp_update=vp_update)
+        dots(c, capacity, vp_update=vp_update, early_vp=early_vp)
     elif fused:
         _shared_prefix(c, capacity, columns, True, batched, wide, half)
     else:
@@ -832,6 +833,7 @@ def upgrade(
     half=False,
     vp=False,
     vp_update=False,
+    early_vp=False,
 ):
     p = programs[0]
     old = recurrent(unroll=8, block=4)
@@ -846,6 +848,7 @@ def upgrade(
         half=half,
         vp=vp,
         vp_update=vp_update,
+        early_vp=early_vp,
     )
     if sum(s.data == old for s in p.steps) != 18:
         raise ValueError("History requires all 18 scheduled delta kernels")

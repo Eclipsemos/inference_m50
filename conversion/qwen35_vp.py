@@ -157,7 +157,7 @@ def workspace(capacity):
     return 16 * (capacity * 136 + 512)
 
 
-def dots(c, capacity, *, vp_update=False):
+def dots(c, capacity, *, vp_update=False, early_vp=False):
     from .qwen35_history import _pairs, _compress, _current_dot, _wide_update
 
     # x17 points to the current key, x19 to this hart's delta half.
@@ -207,7 +207,7 @@ def dots(c, capacity, *, vp_update=False):
     if vp_update:
         from .qwen35_delta import update
 
-        update(c)
+        update(c, early=early_vp)
     else:
         _wide_update(c, True, vp=True)
 

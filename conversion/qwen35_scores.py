@@ -403,7 +403,7 @@ def values(cap, *, grouped=False):
     return parallel(c, "qwen35_gqa_values", workspace=32 * 4 * cap)
 
 
-def upgrade(programs, capacity, *, grouped=False, vp_attention=False):
+def upgrade(programs, capacity, *, grouped=False, vp_attention=False, early_vp=False):
     if vp_attention:
         from . import qwen35_vp_gqa
 
@@ -411,7 +411,10 @@ def upgrade(programs, capacity, *, grouped=False, vp_attention=False):
             raise ValueError(
                 "VP attention requires grouped attention with capacity 256"
             )
-        score, value = qwen35_vp_gqa.scores(), qwen35_vp_gqa.values()
+        score, value = (
+            qwen35_vp_gqa.scores(early=early_vp),
+            qwen35_vp_gqa.values(early=early_vp),
+        )
     else:
         score, value = (
             scores(capacity, grouped=grouped),

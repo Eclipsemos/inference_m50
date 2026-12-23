@@ -479,6 +479,7 @@ class TextModel:
         vp_history=False,
         vp_update=False,
         vp_attention=False,
+        early_vp=False,
         wide_history=True,
         interleaved=True,
         grouped_attention=True,
@@ -520,6 +521,8 @@ class TextModel:
         if len(keys) != 6 or len({info.shape for info in keys}) != 1:
             raise ValueError("Expected all six attention caches")
         self.capacity = keys[0].shape[0]
+        if early_vp and not (vp_update and vp_attention):
+            raise ValueError("Early VP requires both VP update and VP attention")
         self.shared_scores = False
         if linked and shared_scores:
             from .qwen35_attention import decode_attention
@@ -533,6 +536,7 @@ class TextModel:
                     self.capacity,
                     grouped=grouped_attention,
                     vp_attention=vp_attention,
+                    early_vp=early_vp,
                 )
                 self.shared_scores = True
         if vp_attention and (not self.shared_scores or not vp_history or tiled_scores):
@@ -577,6 +581,7 @@ class TextModel:
                 half=half_history,
                 vp=vp_history,
                 vp_update=vp_update,
+                early_vp=early_vp,
             )
         self.paired = linked if paired is None else paired
         if self.paired:
@@ -1023,8 +1028,15 @@ if __name__ == "__main__":
         action="store_true",
         help="Use VP weighted histories with 256-row capacity",
     )
+    run.add_argument(
+        "--early-vp",
+        action="store_true",
+        help="Start VP attention at position 8 and weighted history at 14 (changes rounding)",
+    )
     args = parser.parse_args()
     if args.action == "run":
+        args.vp_update |= args.early_vp
+        args.vp_attention |= args.early_vp
         args.vp_history |= args.vp_update or args.vp_attention
         args.half_history |= args.vp_history
     if args.action == "run" and args.half_history and args.second_device is not None:
@@ -1086,6 +1098,7 @@ if __name__ == "__main__":
                 vp_history=args.vp_history,
                 vp_update=args.vp_update,
                 vp_attention=args.vp_attention,
+                early_vp=args.early_vp,
                 row_head=args.row_head,
                 paired_mlp=args.paired_mlp,
                 paired_qkv=args.paired_qkv,

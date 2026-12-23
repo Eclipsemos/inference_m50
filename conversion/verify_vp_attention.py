@@ -27,10 +27,10 @@ def unpack(raw, keys):
     return banks.reshape(2, 4, 2, 64, 128).transpose(2, 4, 0, 1, 3).reshape(256, 2, 256)
 
 
-def check_cache(mod, data, pos, keys):
+def check_cache(mod, data, pos, keys, *, start=vp.START):
     raw = mod.get_output("keys" if keys else "values").numpy()
     n = pos + 1
-    fp = min(n, vp.START)
+    fp = min(n, start)
     np.testing.assert_array_equal(raw[:fp], data[:fp])
     np.testing.assert_array_equal(raw[fp:128], 0)
     rows = unpack(raw, keys)
@@ -64,11 +64,12 @@ def check_operands(x, data, y, pos, keys, workspace):
     return diff
 
 
-def measure(device, keys):
+def measure(device, keys, *, early=False):
+    threshold = vp.EARLY_START if early else vp.START
     data = (
-        [old.scores(256, grouped=True, tiled=True), vp.scores()]
+        [old.scores(256, grouped=True, tiled=True), vp.scores(early=early)]
         if keys
-        else [old.values(256, grouped=True), vp.values()]
+        else [old.values(256, grouped=True), vp.values(early=early)]
     )
     mods = [rt.load_bytes(x, rt.Option(device)) for x in data]
     guards = [g for m in mods for g in guarded(m)]
@@ -100,8 +101,8 @@ def measure(device, keys):
             return y[:, : pos + 1] if keys else y
 
         a, b = [output(m) for m in mods]
-        check_cache(mods[1], values, pos, keys)
-        if pos < vp.START:
+        check_cache(mods[1], values, pos, keys, start=threshold)
+        if pos < threshold:
             np.testing.assert_array_equal(a.view("u4"), b.view("u4"))
         else:
             if not keys:
@@ -111,7 +112,24 @@ def measure(device, keys):
         if not np.isfinite(diff) or diff > 0.005:
             raise ValueError(f"Unexpected FP32 discrepancy at {pos}: {diff}")
         peak = max(peak, diff)
-        if pos not in (0, 7, 15, 23, 24, 31, 32, 63, 64, 95, 127, 128, 159, 191, 255):
+        if pos not in (
+            0,
+            7,
+            8,
+            15,
+            23,
+            24,
+            31,
+            32,
+            63,
+            64,
+            95,
+            127,
+            128,
+            159,
+            191,
+            255,
+        ):
             continue
         runs = [[], []]
         for j in range(6):
@@ -137,10 +155,11 @@ if __name__ == "__main__":
     p = ArgumentParser(description=__doc__)
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
+    p.add_argument("--early-vp", action="store_true")
     args = p.parse_args()
     before = rt.free_bytes(args.device)
-    keys = measure(args.device, True)
-    values = measure(args.device, False)
+    keys = measure(args.device, True, early=args.early_vp)
+    values = measure(args.device, False, early=args.early_vp)
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Device memory changed")
@@ -153,7 +172,7 @@ if __name__ == "__main__":
                     free_after=after,
                     keys=keys,
                     values=values,
-                    start=vp.START,
+                    start=vp.EARLY_START if args.early_vp else vp.START,
                 )
             ),
             file=f,

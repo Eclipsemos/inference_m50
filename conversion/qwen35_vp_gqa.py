@@ -32,6 +32,7 @@ from .pointwise import exp_setup, exp_negative, exp_negative4
 from .qwen35_wide import out4
 
 START = 24
+EARLY_START = 8
 KEY_STRIDE = 2048 + 32768
 VALUE_STRIDE = 4096 + KEY_STRIDE
 
@@ -57,7 +58,7 @@ def _begin(c):
 
 
 @lru_cache(None)
-def scores():
+def scores(*, early=False):
     c = Kernel(
         [tensor("q", Q), tensor("k", KV), tensor("position", (1,), "int32")],
         [tensor("scores", (8, 256)), tensor("keys", (256, 2, 256))],
@@ -88,7 +89,7 @@ def scores():
         _compress(c, 22, 8)
         c.add(20, 16)
     c.words[skip] = _branch(8, 6, 4 * (len(c.words) - skip))
-    c.li(7, START)
+    c.li(7, EARLY_START if early else START)
     branch = len(c.words)
     c.words.append(0)
     _append(c, 11, 14)
@@ -173,7 +174,7 @@ def _query(c):
 
 
 @lru_cache(None)
-def values():
+def values(*, early=False):
     c = Kernel(
         [
             tensor("scores", (8, 256)),
@@ -201,7 +202,7 @@ def values():
             _half(c, i, 22)
             c.add(22, 256)
         c.add(23, 16)
-    c.li(7, START)
+    c.li(7, EARLY_START if early else START)
     branch = len(c.words)
     c.words.append(0)
     _append(c, 11, 14)
