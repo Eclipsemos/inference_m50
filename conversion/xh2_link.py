@@ -132,7 +132,7 @@ def _independent(left, right):
     return separate(a[-1], b) and separate(b[-1], a[:-1])
 
 
-def _split_code(data, *, split=True, staged=False, projections=1):
+def _split_code(data, *, split=True, staged=False, projections=1, trim_mlp=False):
     from .qwen35_layout import product
     from .graph import _layout
     from inference.xh2_te_codegen import assemble
@@ -167,6 +167,7 @@ def _split_code(data, *, split=True, staged=False, projections=1):
         split_cores=split,
         staged=staged,
         projections=projections,
+        trim_mlp=trim_mlp,
     )[0]
     return np.frombuffer(image, "<u4")
 
@@ -185,8 +186,8 @@ def find_pairs(blobs, modules, *, staged=False):
     return pairs
 
 
-def _stream_layouts(blobs, modules):
-    """Only widen a complete gate/up quartet with the same physical layout."""
+def _stream_layouts(blobs, modules, *, quartets=None):
+    """Normalize compatible gate/up quartets for grouping, recording the original widths."""
     from .qwen35_layout import product
     from .graph import _layout
 
@@ -221,6 +222,8 @@ def _stream_layouts(blobs, modules):
         # occupies four physical rows of 2048 FP16 elements. Consumers
         # retain the original logical widths and never read padding.
         out[i + 1] = out[i + 3] = full
+        if quartets is not None:
+            quartets.add(i)
     return out
 
 
@@ -271,12 +274,14 @@ def _routine(body):
     return words[3:].tobytes() + bytes(-len(body) % 8)
 
 
-def link(blobs, *, pairs=None, reuse=False, staged=False, streams=None):
+def link(blobs, *, pairs=None, reuse=False, staged=False, streams=None, trimmed=()):
     """Insert one extra table lookup after each IO load. Preserve 8-byte alignment."""
     if not 1 <= len(blobs) <= 4096:
         raise ValueError("Invalid linked sequence length")
     pairs = pairs or {}
     streams = streams or {}
+    if any(streams.get(i) != 4 for i in trimmed):
+        raise ValueError("Expected a complete four-projection MLP stream")
     skip = set()
     if streams:
         from .qwen35_layout import product
@@ -314,7 +319,7 @@ def link(blobs, *, pairs=None, reuse=False, staged=False, streams=None):
             for chunk in (1, 4)
         }
         counts = Counter(
-            (data, i in pairs, streams.get(i, 1))
+            (data, i in pairs, streams.get(i, 1), i in trimmed)
             for i, data in enumerate(blobs)
             if i not in skip
             and i - 1 not in pairs
@@ -326,12 +331,17 @@ def link(blobs, *, pairs=None, reuse=False, staged=False, streams=None):
         count = streams.get(i, 1)
         dual = i in pairs
         more = i + count + dual < len(blobs)
-        shared = reuse and more and data in allowed and counts[data, dual, count] > 1
-        key = data, more and not shared, dual, count
+        trim = i in trimmed
+        shared = (
+            reuse and more and data in allowed and counts[data, dual, count, trim] > 1
+        )
+        key = data, more and not shared, dual, count, trim
         if key not in cache:
             image = pairs.get(i)
             if staged and not dual:
-                image = _split_code(data, split=False, staged=True, projections=count)
+                image = _split_code(
+                    data, split=False, staged=True, projections=count, trim_mlp=trim
+                )
             cache[key] = (
                 _terminate(image, key[1])
                 if image is not None
@@ -403,6 +413,7 @@ class Linked:
         staged=False,
         stream_projections=False,
         stream_mlp=False,
+        trim_mlp=False,
         timeout_us=8_000_000,
     ):
         if not modules or len(blobs) != len(modules):
@@ -422,14 +433,23 @@ class Linked:
             self.bindings.append((mod, mod.io))
         pairs = find_pairs(blobs, modules, staged=staged) if dual else {}
         self.pairs = len(pairs)
+        quartets = set()
         if staged and stream_projections and stream_mlp:
-            blobs = _stream_layouts(blobs, modules)
+            blobs = _stream_layouts(blobs, modules, quartets=quartets)
         self.streams = (
             find_streams(blobs, modules) if staged and stream_projections else {}
         )
+        self.trimmed = {i for i in quartets if trim_mlp and self.streams.get(i) == 4}
         code = rt._upload(
             self.device,
-            link(blobs, pairs=pairs, reuse=reuse, staged=staged, streams=self.streams),
+            link(
+                blobs,
+                pairs=pairs,
+                reuse=reuse,
+                staged=staged,
+                streams=self.streams,
+                trimmed=self.trimmed,
+            ),
         )
         self.io = rt._table(self.device, [io for mod, io in self.bindings])
         packet = rt.parameters(
@@ -498,6 +518,7 @@ class Segmented:
         staged=False,
         stream_projections=False,
         stream_mlp=False,
+        trim_mlp=False,
     ):
         if not 1 <= len(blobs) <= 4096 or len(blobs) != len(modules):
             raise ValueError("Expected a complete linked sequence")
@@ -522,6 +543,7 @@ class Segmented:
                 staged=staged,
                 stream_projections=stream_projections,
                 stream_mlp=stream_mlp,
+                trim_mlp=trim_mlp,
                 timeout_us=8_000_000 // len(segments),
             )
             for s in segments

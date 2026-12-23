@@ -142,7 +142,11 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(xl.find_streams([d, formatted(2048)], mods[:2]), {})
         tail = formatted(1536, resident=True, strided=True, burst=True)
         quartet = [d, tail, d, tail]
-        self.assertEqual(xl._stream_layouts(quartet, mods[:4]), [d] * 4)
+        quartets = set()
+        self.assertEqual(
+            xl._stream_layouts(quartet, mods[:4], quartets=quartets), [d] * 4
+        )
+        self.assertEqual(quartets, {0})
         self.assertEqual(quartet, [d, tail, d, tail])
         for items in (quartet[:3], quartet[::-1], [d, tail, d, formatted(1536)]):
             self.assertEqual(xl._stream_layouts(items, mods[: len(items)]), items)
@@ -153,6 +157,8 @@ class LinkTests(unittest.TestCase):
                 xl.link([d] * 4, staged=True, streams=groups)
         with self.assertRaises(ValueError):
             xl.link([d] * 2, streams={0: 2})
+        with self.assertRaisesRegex(ValueError, "four-projection"):
+            xl.link([d] * 2, staged=True, streams={0: 2}, trimmed={0})
         prefix = [lookup(128, 1024)] * 256
         off = len(xl.link(prefix))
         image = xl.link(prefix + [d] * 4, staged=True, streams={256: 4})

@@ -151,6 +151,7 @@ class Greedy:
         staged=False,
         stream_projections=False,
         stream_mlp=False,
+        trim_mlp=False,
     ):
         steps = session.variants[0].steps
         parts = shards(steps)
@@ -181,6 +182,7 @@ class Greedy:
                 **({"staged": True} if staged else {}),
                 **({"stream_projections": True} if stream_projections else {}),
                 **({"stream_mlp": True} if stream_mlp else {}),
+                **({"trim_mlp": True} if trim_mlp else {}),
             )
 
         self.linked = bind(blobs)

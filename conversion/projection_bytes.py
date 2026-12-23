@@ -64,7 +64,12 @@ def projections(model):
         pairs = find_pairs(blobs, modules[offset : offset + n], staged=True)
         if len(pairs) != part.pairs:
             raise ValueError("Unexpected projection pair count")
-        streams = {j for i, count in part.streams.items() for j in range(i, i + count)}
+        streams = {
+            j
+            for i, count in part.streams.items()
+            if i not in part.trimmed
+            for j in range(i, i + count)
+        }
         for i, (s, (mod, _)) in enumerate(zip(steps, part.bindings, strict=True)):
             if not mod.generated_te:
                 continue
@@ -77,7 +82,7 @@ def projections(model):
             used.add(key)
             group = "head" if s.outputs[0].startswith("logits.") else "tower"
             split = i in pairs or i - 1 in pairs
-            # The MLP stream widens padded 1536-column products to 2048.
+            # Only untrimmed streams read all columns in the padded tile.
             effective = 2048 if i in streams else width
             requested, distinct = transfers(effective, split)
             allocated = p.constants[key].nbytes
@@ -100,7 +105,7 @@ def projections(model):
     )
 
 
-def analyze(path, device):
+def analyze(path, device, *, trim_mlp=True):
     m = TextModel(
         parallel_attention(load(path)),
         device,
@@ -114,6 +119,7 @@ def analyze(path, device):
         vp_history=True,
         vp_update=True,
         vp_attention=True,
+        trim_mlp=trim_mlp,
     )
     m.bind_greedy()
     return projections(m)
@@ -123,6 +129,11 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path)
     parser.add_argument("gguf", type=Path)
+    parser.add_argument(
+        "--padded-mlp",
+        action="store_true",
+        help="Count the previous full-width MLP schedule",
+    )
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("-o", type=Path, required=True)
     args = parser.parse_args()
@@ -133,7 +144,7 @@ if __name__ == "__main__":
     ):
         raise ValueError("Expected Qwen3.5 decoder weight metadata")
     before = rt.free_bytes(args.device)
-    report = analyze(args.model, args.device)
+    report = analyze(args.model, args.device, trim_mlp=not args.padded_mlp)
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Unexpected device allocation change")

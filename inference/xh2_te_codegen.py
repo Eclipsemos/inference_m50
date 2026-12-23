@@ -259,7 +259,7 @@ def _strided(words, plan, constants):
         spare.extend(tmp)
 
 
-def _stream_projection(words, plan, constants, hart, count):
+def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False):
     """Use one A conversion and prefetch the next B during the second K half.
 
     x3 points into the linked IO table, x4 holds the next binding. The
@@ -294,12 +294,51 @@ def _stream_projection(words, plan, constants, hart, count):
     # Each iteration still waits for all consumers of the first half before
     # overwriting it, and completes the current store before changing Y.
     _strided(words, plan[: begin + len(launch)], constants)
+    if trim_mlp and core == 1:
+        # Each odd product has just 512 columns on core 1. Core 0
+        # still computes its full 1024. Keep the cross-core events at
+        # stream boundaries, as for the uniform loop.
+        narrow = list(_load_halves(core, tile, core, 4))
+        for i in range(4):
+            groups = 4 if i % 2 else 8
+            lo, hi = [
+                list(_paired_groups(core, tile, half, groups, 4)) for half in (0, 1)
+            ]
+            ready = [*lo, (60, 7), (60, 0x163), *sync]
+            if i == 3:
+                _strided(words, [*ready, *hi, *done, *store, *plan[end:]], constants)
+            else:
+                _next_projection(
+                    words,
+                    constants,
+                    ready,
+                    hi,
+                    sync,
+                    store,
+                    loads if i % 2 else narrow,
+                    8 * (i + 1),
+                )
+        return
     words.append(_emit(Instruction("addi", 17, 0, None, count - 1)))
     loop = len(words)
+    _next_projection(words, constants, before, second, sync, store, loads, 8)
+    words.extend(
+        [
+            _emit(Instruction("addi", 3, 3, None, 8)),
+            _emit(Instruction("addi", 17, 17, None, -1)),
+            _branch(17, 0, 8) & ~(1 << 12),
+        ]
+    )
+    words.append(_jump(4 * (loop - len(words))))
+    _strided(words, plan[begin + len(launch) :], constants)
+
+
+def _next_projection(words, constants, before, second, sync, store, loads, offset):
+    """Prefetch the next two B halves without changing the current Y."""
     _strided(words, before, constants)
     words.extend(
         [
-            _emit(Instruction("ld", 4, 3, None, 8)),
+            _emit(Instruction("ld", 4, 3, None, offset)),
             _emit(Instruction("ld", 15, 4, None, 8)),
             _emit(Instruction("srli", 15, 15, None, 6)),
         ]
@@ -312,15 +351,6 @@ def _stream_projection(words, plan, constants, hart, count):
         ]
     )
     _strided(words, [*loads[1:], *sync], constants)
-    words.extend(
-        [
-            _emit(Instruction("addi", 3, 3, None, 8)),
-            _emit(Instruction("addi", 17, 17, None, -1)),
-            _branch(17, 0, 8) & ~(1 << 12),
-        ]
-    )
-    words.append(_jump(4 * (loop - len(words))))
-    _strided(words, plan[begin + len(launch) :], constants)
 
 
 def _lower(words, plan, constants, symbols, hart):
@@ -367,11 +397,13 @@ def assemble(
     split_cores=False,
     staged=False,
     projections=1,
+    trim_mlp=False,
 ):
     """Include function offsets so the ELF inspector can resolve calls."""
     if (
         type(projections) is not int
         or projections not in (1, 2, 4, 8)
+        or (trim_mlp and projections != 4)
         or (
             projections > 1
             and (
@@ -406,8 +438,26 @@ def assemble(
         )
         for h in range(32)
     ]
+    pool_plans = plans
+    if trim_mlp:
+        pool_plans = plans + [
+            list(
+                program(
+                    h,
+                    rows=4,
+                    local_rows=True,
+                    trim_rows=True,
+                    prepacked=True,
+                    direct_cols=1536,
+                    formatted=True,
+                    burst=True,
+                    staged=True,
+                )
+            )
+            for h in range(16, 32, 4)
+        ]
     constants = (
-        _strided_pool(plans)
+        _strided_pool(pool_plans)
         if strided
         else _pool(
             [r for r in plan if r[0] != "call"] + list(_body(plan)) for plan in plans
@@ -444,7 +494,9 @@ def assemble(
         pos = dispatch + hart * 3 + 2
         words[pos] = _jump(4 * (len(words) - pos))
         if projections > 1:
-            _stream_projection(words, plan, constants, hart, projections)
+            _stream_projection(
+                words, plan, constants, hart, projections, trim_mlp=trim_mlp
+            )
         elif strided:
             _strided(words, plan, constants)
         elif resident:

@@ -89,8 +89,15 @@ def run(
     vp_history=False,
     tiled_scores=False,
     vp_attention=False,
+    trim_mlp=False,
     device_greedy=False,
 ):
+    if trim_mlp:
+        if vp_attention or tiled_scores or not device_greedy:
+            raise ValueError(
+                "Trimmed MLP comparison requires --device-greedy and sets VP attention on both sides"
+            )
+        vp_history = True
     if vp_attention:
         from .qwen35_vp_gqa import START
 
@@ -210,9 +217,11 @@ def run(
             or (stream_projections and bool(models)),
             stream_mlp=half or (stream_mlp and bool(models)),
             half_history=half,
-            vp_history=vp_history and (vp_attention or tiled_scores or bool(models)),
-            vp_update=vp_attention,
-            vp_attention=vp_attention and bool(models),
+            vp_history=vp_history
+            and (trim_mlp or vp_attention or tiled_scores or bool(models)),
+            vp_update=vp_attention or trim_mlp,
+            vp_attention=trim_mlp or (vp_attention and bool(models)),
+            trim_mlp=trim_mlp and bool(models),
             tiled_scores=(vp_attention and not models)
             or (tiled_scores and bool(models)),
             packed_norm=vp_history
@@ -262,12 +271,13 @@ def run(
                     )
         executed = model.session.variants[0]
         if vp_history:
-            if vp_attention and sum(m.vp_cache is not None for m in pipe.modules) != (
-                12 if models else 0
+            if (
+                sum(m.vp_cache is not None for m in pipe.modules)
+                != 12 * variants["vp_attention"]
             ):
-                raise ValueError("Expected six VP attention pairs in candidate only")
+                raise ValueError("Unexpected VP attention count")
             count = sum(m.vp_history for m in pipe.modules)
-            if count != (18 if models or tiled_scores or vp_attention else 0):
+            if count != (18 if variants["vp_history"] else 0):
                 raise ValueError(
                     "Expected exactly 18 vector history kernels in candidate"
                 )
@@ -394,6 +404,10 @@ def run(
     for model in models:
         if device_greedy:
             model.bind_greedy()
+            if trim_mlp and sum(len(p.trimmed) for p in model.greedy.linked.parts) != (
+                24 if model is models[1] else 0
+            ):
+                raise ValueError("Expected 24 trimmed MLP quartets in candidate only")
             if vp_attention and (model.greedy.tiled is not None) != (
                 model is models[0]
             ):
@@ -434,7 +448,11 @@ def run(
                             f"Non-repeatable VP comparison at round {r}, prompt {j}, "
                             f"variant {variant}, changed {changed}"
                         )
-            for key in ("tokens",) if vp_history and not tiled_scores else keys:
+            for key in (
+                ("tokens",)
+                if vp_history and not tiled_scores and not trim_mlp
+                else keys
+            ):
                 if values[0][key] != values[1][key]:
                     raise ValueError(f"Different {key} at round {r}, prompt {j}")
             pairs.append(dict(first=first, original=values[0], scheduled=values[1]))
@@ -630,6 +648,11 @@ if __name__ == "__main__":
         help="Compare scalar and experimental VP history with FP16 storage. Requires --history --split-rms --refs",
     )
     p.add_argument(
+        "--trim-mlp",
+        action="store_true",
+        help="Compare padded and trimmed MLP streams with VP attention and VP updates on both sides",
+    )
+    p.add_argument(
         "--vp-attention",
         action="store_true",
         help="Compare grouped VP attention to tiled scores with VP updates on both sides",
@@ -701,6 +724,7 @@ if __name__ == "__main__":
         vp_history=args.vp_history,
         tiled_scores=args.tiled_scores,
         vp_attention=args.vp_attention,
+        trim_mlp=args.trim_mlp,
         device_greedy=args.device_greedy,
         split_rms=args.split_rms,
     )

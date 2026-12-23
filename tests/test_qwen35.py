@@ -246,10 +246,16 @@ class TensorEngine(unittest.TestCase):
             plans.append(m.session.variants[0].plan)
             self.assertEqual(len(pipe.modules), 749)
             self.assertEqual(len(m.greedy.linked.launches), 7)
+            self.assertEqual(len(pipe.linked.trimmed), 24)
+            self.assertEqual(len(pipe.prefixes[m.tail].trimmed), 24)
+            self.assertFalse(m.chunk.linked.trimmed)
+            self.assertEqual(
+                sum(len(part.trimmed) for part in m.greedy.linked.parts), 24
+            )
             if attention:
                 from conversion.projection_bytes import projections
 
-                record = json.loads((BASE.parent / "m168/weights.jsonl").read_text())
+                record = json.loads((BASE.parent / "m169/weights.jsonl").read_text())
                 self.assertEqual(projections(m), record["compiled"])
 
             def count(graph):
@@ -282,6 +288,44 @@ class TensorEngine(unittest.TestCase):
                 self.assertIs(m.greedy.plan(255), m.greedy.linked)
         self.assertEqual(plans[0], plans[1])
         self.assertEqual(plans[1], plans[2])
+
+    def test_trimmed_records(self):
+        def read(name, stage=169):
+            return json.loads(
+                (BASE.parent / f"m{stage}" / f"{name}.jsonl").read_text(encoding="utf8")
+            )
+
+        k = read("kernels")
+        self.assertEqual(k["free_before"], k["free_after"])
+        self.assertTrue(k["guards"])
+        self.assertEqual([t["products"] for t in k["tests"]], [4, 24])
+        for test in k["tests"]:
+            self.assertTrue(test["bitwise"] and test["trim_mlp"])
+        for stage, mib in ((168, 1348), (169, 1300)):
+            groups = read("weights", stage)["compiled"]["groups"]
+            self.assertEqual(sum(g["products"] for g in groups), 432)
+            self.assertEqual(sum(g["requested"] for g in groups), mib * 1024**2)
+        for name, n, count in (("greedy", 32, 16), ("context", 192, 4)):
+            r = read(name)
+            self.assertEqual(r["n"], n)
+            self.assertEqual(len(r["pairs"]), count)
+            self.assertEqual([s["trim_mlp"] for s in r["specs"]], [False, True])
+            for i, pair in enumerate(r["pairs"]):
+                self.assertEqual(pair["first"], (i // 2 + i % 2) % 2)
+                for key in ("ids", "tokens", "state"):
+                    self.assertEqual(pair["original"][key], pair["scheduled"][key])
+                    self.assertEqual(
+                        pair["original"][key], r["pairs"][i % 2]["original"][key]
+                    )
+                self.assertEqual(len(pair["scheduled"]["tokens"]), n)
+            checks = [t for ref in r["reference"] for t in ref["results"]]
+            self.assertEqual(len(checks), 8)
+            for t in checks:
+                self.assertEqual(t["token"], t["expected"])
+                self.assertLessEqual(t["rmse"], 0.03)
+                self.assertGreaterEqual(t["cosine"], 0.9999)
+        for p in read("greedy")["full"]:
+            self.assertEqual(p["original"]["logits"], p["scheduled"]["logits"])
 
     def test_layer_split(self):
         from conversion.qwen35_split import split, SplitModel

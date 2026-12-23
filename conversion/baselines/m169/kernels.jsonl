@@ -1,0 +1,1 @@
+{"device":0,"tests":[{"mlp":true,"trim_mlp":true,"count":4,"products":4,"reuse":false,"code_bytes":[76104,94184],"median_us":[143.536875,139.016],"bitwise":true},{"mlp":true,"trim_mlp":true,"count":4,"products":24,"reuse":true,"code_bytes":[152384,188544],"median_us":[66.0366875,60.007125],"bitwise":true}],"guards":true,"free_before":21088948224,"free_after":21088948224}

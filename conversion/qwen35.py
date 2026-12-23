@@ -443,6 +443,7 @@ class TextModel:
         grouped_packs=True,
         stream_projections=True,
         stream_mlp=True,
+        trim_mlp=True,
         packed_norm=True,
         projected_conv=True,
         packed_gate=True,
@@ -592,6 +593,7 @@ class TextModel:
         self.staged = staged
         self.stream_projections = staged and stream_projections
         self.stream_mlp = self.stream_projections and stream_mlp
+        self.trim_mlp = self.stream_mlp and trim_mlp
         self.tiled_scores = (
             self.capacity
             if self.shared_scores
@@ -650,6 +652,7 @@ class TextModel:
                 staged=self.staged,
                 stream_projections=self.stream_projections,
                 stream_mlp=self.stream_mlp,
+                trim_mlp=self.trim_mlp,
             )
         if self.link_prefill and self.tail not in pipe.prefixes:
             from .xh2_link import Linked
@@ -662,6 +665,7 @@ class TextModel:
                 staged=self.staged,
                 stream_projections=self.stream_projections,
                 stream_mlp=self.stream_mlp,
+                trim_mlp=self.trim_mlp,
             )
 
     @staticmethod
@@ -725,6 +729,7 @@ class TextModel:
                 staged=self.staged,
                 stream_projections=self.stream_projections,
                 stream_mlp=self.stream_mlp,
+                trim_mlp=self.trim_mlp,
             )
 
     def next_token(self, token):

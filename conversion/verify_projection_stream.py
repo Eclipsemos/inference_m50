@@ -13,7 +13,8 @@ from .verify_te import guarded, check_guards
 from .xh2_link import Linked
 
 
-def measure(device, *, mlp=False):
+def measure(device, *, mlp=False, trim_mlp=False):
+    mlp = mlp or trim_mlp
     rng = np.random.default_rng(150)
     blobs = []
     option = rt.Option(device)
@@ -41,13 +42,18 @@ def measure(device, *, mlp=False):
                     staged=True,
                     reuse=reuse,
                     stream_projections=mlp or b,
-                    stream_mlp=mlp and b,
+                    stream_mlp=trim_mlp or (mlp and b),
+                    trim_mlp=trim_mlp and b,
                 )
                 for b in (False, True)
             ]
-            if plans[0].streams or plans[1].streams != {
-                i: count for i in range(0, len(batch), count)
-            }:
+            expected = {i: count for i in range(0, len(batch), count)}
+            if (
+                plans[0].streams != (expected if trim_mlp else {})
+                or plans[1].streams != expected
+                or plans[0].trimmed
+                or plans[1].trimmed != (set(expected) if trim_mlp else set())
+            ):
                 raise ValueError("Unexpected stream schedule")
             times = [[], []]
             for r in range(20):
@@ -62,7 +68,8 @@ def measure(device, *, mlp=False):
                     results[j] = [
                         m.get_output("y").numpy().copy() for m in mods[:count]
                     ]
-                    if mlp and j:
+                    # Only the old widened stream guarantees zero padding.
+                    if mlp and j == (0 if trim_mlp else 1):
                         for mod in mods[1:count:2]:
                             raw = np.empty((4, 2048), "f2")
                             mod.get_dev_output("y").buffer().copy_to_host(raw)
@@ -74,6 +81,7 @@ def measure(device, *, mlp=False):
                     np.testing.assert_array_equal(a.view("u2"), b.view("u2"))
             test = dict(
                 mlp=mlp,
+                trim_mlp=trim_mlp,
                 count=count,
                 products=len(batch),
                 reuse=reuse,
@@ -92,11 +100,14 @@ if __name__ == "__main__":
     p.add_argument(
         "--mlp", action="store_true", help="Test mixed 2048/1536-column quartets"
     )
+    p.add_argument(
+        "--trim-mlp", action="store_true", help="Compare padded and trimmed MLP streams"
+    )
     p.add_argument("--device", type=int, default=0)
     p.add_argument("-o", type=Path, required=True)
     a = p.parse_args()
     before = rt.free_bytes(a.device)
-    tests = measure(a.device, mlp=a.mlp)
+    tests = measure(a.device, mlp=a.mlp, trim_mlp=a.trim_mlp)
     after = rt.free_bytes(a.device)
     if before != after:
         raise ValueError("Device memory changed")

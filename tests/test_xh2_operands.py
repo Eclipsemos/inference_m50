@@ -114,11 +114,14 @@ class OperandTests(unittest.TestCase):
             staged=True,
         )
         plans = [list(cg.program(h, **opts)) for h in range(32)]
-        pool = cg._strided_pool(plans)
-        for count in (2, 4, 8):
+        tails = [
+            list(cg.program(h, **(opts | dict(direct_cols=1536)))) for h in range(32)
+        ]
+        for count, trim in ((2, False), (4, False), (8, False), (4, True)):
+            pool = cg._strided_pool(plans + (tails[16::4] if trim else []))
             for h, plan in enumerate(plans):
                 words = []
-                cg._stream_projection(words, plan, pool, h, count)
+                cg._stream_projection(words, plan, pool, h, count, trim_mlp=trim)
                 actual = replay(words, pool, count)
 
                 def packets(rows, kind):
@@ -137,7 +140,7 @@ class OperandTests(unittest.TestCase):
                             v.addend + base[v.index] if isinstance(v, Address) else v
                             for v in row
                         )
-                        for row in plan
+                        for row in (tails[h] if trim and j % 2 else plan)
                         if not j
                         or (row[0] != 68 and (row[0] != 4 or row[4].index != 0))
                     )
@@ -150,6 +153,7 @@ class OperandTests(unittest.TestCase):
                 self.assertEqual(actual.count((0xFC0,)), 1)
         for kw in (
             dict(projections=3),
+            dict(projections=2, trim_mlp=True),
             dict(projections=2, rows=16),
             dict(projections=2, direct_cols=1024),
             dict(projections=2, staged=False),
