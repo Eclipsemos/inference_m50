@@ -27,6 +27,7 @@ _SINGLE = {
 _PARALLEL = {
     "xh2_row_w8",
     "xh2_row_w4",
+    "xh2_row_w16",
     "qwen35_parallel_rms",
     "qwen35_sum",
     "qwen35_scale",

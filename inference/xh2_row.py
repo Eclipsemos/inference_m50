@@ -1,4 +1,4 @@
-"""Single-row G32E8 W4A16 and W8A16 projection schedules for the two measured M50 shapes."""
+"""Single-row G32E8 W4A16, W8A16 and W16A16 projection schedules for the two measured M50 shapes."""
 
 from .xh2_te import Address, _barrier, _sync
 
@@ -68,7 +68,7 @@ def _load(core, index, block, bits):
             Address(
                 1,
                 0x10000000000000
-                + (bits << 39)
+                + (min(bits, 8) << 39)
                 + (block << shift)
                 + (pair << (shift - 1)),
             ),
@@ -77,15 +77,15 @@ def _load(core, index, block, bits):
         )
 
 
-def _metadata(core, tile, index, block, groups):
+def _metadata(core, tile, index, block, groups, *, wide=False):
     # Bias and exponent fragments share the final part of each rolling buffer.
     base = 0xC800000 + (index % 3) * 0x4C80000
-    bias = 0x18000000 + (groups << 20) + (block << 17)
+    bias = 0x18000000 + (groups << 20) + (block << (16 if wide else 17))
     yield (
         40,
         (base << 32) + bias,
-        0x4000000483030007,
-        0x4000000003030007,
+        0x4000000483030003 if wide else 0x4000000483030007,
+        0x4000000003030003 if wide else 0x4000000003030007,
         _mask(core, tile),
         (base << 24) + (bias >> 2) + 0x2AA,
     )
@@ -133,6 +133,9 @@ def _distribute(core, tile, index):
 
 
 def _active(core, tile, groups, bits):
+    # W16 uses twice as many 128-column blocks for the same output.
+    wide = bits == 16
+    span = groups * (2 if wide else 1)
     route = (core << 25) + (tile << 23)
     signal = route + 0x8000000
     mask = 0x3F0000100 + (0x55 << (16 + core))
@@ -154,7 +157,7 @@ def _active(core, tile, groups, bits):
     )
     yield from _sync(core, tile)
     if not tile:
-        bias = 0x18000000 + (groups << 20)
+        bias = 0x18000000 + (span << 20)
         yield (
             4,
             ((groups << 9) - 1) << 36,
@@ -171,38 +174,40 @@ def _active(core, tile, groups, bits):
     if not tile:
         yield (
             4,
-            ((groups << 12) - 1) << 36,
+            ((span << 12) - 1) << 36,
             0x18000000,
-            0x4000000003000000 + (groups << 8) - 1,
+            0x4000000003000000 + (span << 8) - 1,
             Address(3, 0),
             mask,
-            0x180000000014E5 + (groups << 17),
+            0x180000000014E5 + (span << 17),
         )
     yield from _ready(core, tile)
-    for i in range(groups):
+    for i in range(span):
         yield from _sync(core, tile)
         if not i:
             if not tile:
-                yield from _load(core, 0, groups - 1, bits)
-            yield from _metadata(core, tile, 0, groups - 1, groups)
+                yield from _load(core, 0, span - 1, bits)
+            yield from _metadata(core, tile, 0, span - 1, span, wide=wide)
             yield from _sync(core, tile)
         yield (60, 0xA4 + 2 * (i % 3) - tile // 2)
-        if not tile and i + 1 < groups:
-            yield from _load(core, i + 1, groups - 2 - i, bits)
+        if not tile and i + 1 < span:
+            yield from _load(core, i + 1, span - 2 - i, bits)
         yield from _distribute(core, tile, i)
-        if i + 1 < groups:
-            yield from _metadata(core, tile, i + 1, groups - 2 - i, groups)
+        if i + 1 < span:
+            yield from _metadata(core, tile, i + 1, span - 2 - i, span, wide=wide)
         if i:
             yield (60, 7)
-        block = groups - 1 - i
+        block = span - 1 - i
         yield (
             8,
             0x400000000,
-            0x2000000000000000 + (block << 49),
+            0x2000000000000000 + (block << (48 if wide else 49)),
             0,
             0x3F00000,
-            0x3C900 + ((i % 2) << 57),
-            0x3520001540000207 + (block << 41),
+            (0x1C900 if wide else 0x3C900) + ((i % 2) << 57),
+            0x3520001540000A07 + (block << 40)
+            if wide
+            else 0x3520001540000207 + (block << 41),
         )
     yield (60, 7)
     if groups == 32:
@@ -235,7 +240,8 @@ def _active(core, tile, groups, bits):
 def program(hart, columns, *, bits=8):
     if (
         type(bits) is not int
-        or bits not in (4, 8)
+        or bits not in (4, 8, 16)
+        or (bits == 16 and columns != 2048)
         or type(hart) is not int
         or not 0 <= hart < 32
         or type(columns) is not int

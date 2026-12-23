@@ -1,4 +1,4 @@
-"""Assemble XH2 W4A16 and W8A16 single-row products with runtime weight bindings."""
+"""Assemble XH2 W4A16, W8A16 and W16A16 single-row products with runtime weight bindings."""
 
 from functools import lru_cache
 import struct
@@ -24,14 +24,18 @@ def offsets(columns, *, bits=8):
     # Byte offsets of W0, shared bias, E0, W1, E1, end.
     if (
         type(bits) is not int
-        or bits not in (4, 8)
+        or bits not in (4, 8, 16)
+        or (bits == 16 and columns != 2048)
         or type(columns) is not int
         or columns not in (2048, 16384)
     ):
         raise ValueError("Unsupported single-row width")
     n = columns // 2
     w = 128 * bits
-    return tuple(n * j for j in (0, w, w + 2, w + 18, 2 * w + 18, 2 * w + 34))
+    e = 32 if bits == 16 else 16
+    return tuple(
+        n * j for j in (0, w, w + 2, w + 2 + e, 2 * w + 2 + e, 2 * (w + e + 1))
+    )
 
 
 def _plan(hart, columns, bits):

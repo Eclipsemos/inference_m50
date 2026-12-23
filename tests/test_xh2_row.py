@@ -1,4 +1,4 @@
-"""Regression against the two measured W8A16 hardware command streams."""
+"""Regression against the measured single-row hardware command streams."""
 
 from hashlib import sha256
 import json
@@ -23,6 +23,11 @@ class RowTest(unittest.TestCase):
         ]
         for bits, width, digest in (
             (
+                16,
+                2048,
+                "30b940498e6871338e6be333b0f1d4f30bea4763a0663f60d1448c6d21f758d2",
+            ),
+            (
                 8,
                 2048,
                 "fc325299aa38c5e962b62773a2aee68625058c35bc668fb3db49a69bd6309dac",
@@ -44,7 +49,10 @@ class RowTest(unittest.TestCase):
             ),
         ):
             data = product(width, bits=bits)
-            self.assertEqual(offsets(width, bits=bits)[-1], (128 * bits + 17) * width)
+            self.assertEqual(
+                offsets(width, bits=bits)[-1],
+                (128 * bits + (33 if bits == 16 else 17)) * width,
+            )
             for image, segments in (
                 (_section(data)[1].tobytes(), streams(width, RELOCATED, bits=bits)[1]),
                 (link([data], indexed=True), indexed),
@@ -68,8 +76,28 @@ class RowTest(unittest.TestCase):
                     self.assertEqual(trial["native_w4"], trial["w4"])
                     self.assertEqual(trial["native_w8"], trial["w4"])
 
+    def test_w16_board_evidence(self):
+        folder = Path(__file__).resolve().parents[1] / "conversion/baselines/m201"
+        row = json.loads((folder / "row.jsonl").read_text())
+        self.assertTrue(row["guards"] and row["bitwise_native"])
+        self.assertEqual(row["free_before"], row["free_after"])
+        self.assertEqual(row["columns"], 2048)
+        self.assertEqual(row["trace"]["harts"], 32)
+        self.assertEqual(row["trace"]["bindings"], 2)
+        self.assertEqual(len(row["results"]), 7)
+        for trial in row["results"]:
+            self.assertEqual(trial["native_w16"], trial["w16"])
+            self.assertLess(trial["native_w16"]["relative_l2"], 0.002)
+        from conversion.verify_linear_row import measure
+
+        for option in ("large", "w4"):
+            with self.assertRaisesRegex(ValueError, "W16"):
+                measure(folder, 0, w16=True, **{option: True})
+
     def test_invalid(self):
-        for bits in (3, 5, 4.0, 16):
+        with self.assertRaises(ValueError):
+            product(16384, bits=16)
+        for bits in (3, 5, 4.0, 16.0):
             with self.assertRaises(ValueError):
                 product(2048, bits=bits)
         for n in (0, True, 2048.0, 1024, 32768):

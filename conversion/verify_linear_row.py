@@ -90,11 +90,14 @@ def compare(y, ref):
     )
 
 
-def measure(root, device, *, large=False, native=False, w4=False):
+def measure(root, device, *, large=False, native=False, w4=False, w16=False):
+    if w16 and (w4 or large):
+        raise ValueError("W16 requires the 2048-column W8 and W16 probes")
     cols = LARGE if large else N
     widths = (4,) if w4 else (8,) if large else (8, 16)
-    bits = widths[0]
-    native = native or w4
+    index = 1 if w16 else 0
+    bits = widths[index]
+    native = native or w4 or w16
     paths = [root / f"row_w{b}.hmm" for b in widths]
     weights, metadata = zip(
         *(verify_layout(p, b, cols) for p, b in zip(paths, widths, strict=True))
@@ -103,7 +106,7 @@ def measure(root, device, *, large=False, native=False, w4=False):
     if native:
         from .trace_linear_row import verify
 
-        trace = verify(paths[0], cols, bits=bits)
+        trace = verify(paths[index], cols, bits=bits)
     opt = rt.Option(device)
     direct = [rt.load(p, opt) for p in paths]
     labels = [f"w{n}" for n in widths]
@@ -115,7 +118,7 @@ def measure(root, device, *, large=False, native=False, w4=False):
             labels.append("native_w8")
             weights = (*weights, weights[0])
         direct.append(rt.load_bytes(native_product(cols, bits=bits), opt))
-        weights = (*weights, weights[0])
+        weights = (*weights, weights[index])
         labels.append(f"native_w{bits}")
     guards = [g for m in direct for g in guarded(m)]
     if native:
@@ -150,15 +153,27 @@ def measure(root, device, *, large=False, native=False, w4=False):
             y.get_output("out").numpy().ravel().copy()
         ]
         if native:
-            np.testing.assert_array_equal(outputs[0].view("u2"), outputs[-2].view("u2"))
+            np.testing.assert_array_equal(
+                outputs[index].view("u2"), outputs[-2].view("u2")
+            )
         if w4:
             np.testing.assert_array_equal(outputs[0].view("u2"), outputs[1].view("u2"))
         scores = {}
         for key, arr, w in zip(labels, outputs, (*weights, weights[0]), strict=True):
             ref = x.ravel().astype("d") @ w.astype("d")
             scores[key] = compare(arr, ref)
+        # Only the W4/W8 fixture weights are FP16-exact. W16 can round
+        # differently from FP64 -> FP16. Require identical device outputs
+        # above, and bound the one-hot error by one adjacent FP16 value.
+        if i is not None and w16:
+            expected = weights[index][i].astype("f2")
+            got = outputs[index]
+            if np.any(got < np.nextafter(expected, np.float16(-np.inf))) or np.any(
+                got > np.nextafter(expected, np.float16(np.inf))
+            ):
+                raise ValueError("W16 one-hot error exceeds one FP16 step")
         if i is not None and any(
-            scores[k]["exact_fp16"] != cols for k in (f"w{bits}", "project_w8")
+            scores[k]["exact_fp16"] != cols for k in (labels[0], "project_w8")
         ):
             raise ValueError("One-hot projection mismatch")
         results.append(dict(index=i, **scores))
@@ -212,13 +227,14 @@ def measure(root, device, *, large=False, native=False, w4=False):
         pair = Linked([data, data], [direct[-1], other], indexed=True)
         pair.run()
         np.testing.assert_array_equal(
-            direct[-1].get_output("y").numpy().ravel().view("u2"), outputs[0].view("u2")
+            direct[-1].get_output("y").numpy().ravel().view("u2"),
+            outputs[index].view("u2"),
         )
-        direct[0].set_input("x", -x)
-        direct[0].run(sync=True)
+        direct[index].set_input("x", -x)
+        direct[index].run(sync=True)
         np.testing.assert_array_equal(
             other.get_output("y").numpy().view("u2"),
-            direct[0].get_output("y").numpy().view("u2"),
+            direct[index].get_output("y").numpy().view("u2"),
         )
     check_guards(guards)
     return dict(
@@ -245,13 +261,23 @@ if __name__ == "__main__":
         action="store_true",
         help="Compare packed W4 with the same values stored as W8",
     )
+    parser.add_argument(
+        "--w16",
+        action="store_true",
+        help="Check the generated single-row 2048-column W16 projection against its W16 probe",
+    )
     parser.add_argument("--large", action="store_true")
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("-o", type=Path, required=True)
     args = parser.parse_args()
     before = rt.free_bytes(args.device)
     report = measure(
-        args.directory, args.device, large=args.large, native=args.native, w4=args.w4
+        args.directory,
+        args.device,
+        large=args.large,
+        native=args.native,
+        w4=args.w4,
+        w16=args.w16,
     )
     after = rt.free_bytes(args.device)
     if before != after:
