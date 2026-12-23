@@ -445,6 +445,7 @@ def run(
         if gguf_only
         else dict(
             linked=linked,
+            packed_cache=linked,
             history=history,
             device_greedy=device_greedy,
             split_rms=split_rms,

@@ -492,6 +492,7 @@ class TextModel:
         suppress_eos=False,
         trim_mlp=True,
         packed_inputs=True,
+        packed_cache=True,
         packed_norm=True,
         final_sums=True,
         normalized_rope=True,
@@ -737,6 +738,9 @@ class TextModel:
             else None
         )
         self.packed_inputs = linked and packed_inputs
+        self.packed_cache = (
+            linked and packed_cache and programs[0].constants[TABLE].shape[1] == 1024
+        )
         self.decode_inputs = None
         self.greedy = None
         self.suppress_eos = suppress_eos
@@ -762,6 +766,8 @@ class TextModel:
 
     def bind(self, *, chunks=True):
         if 0 not in self.session.pipelines:
+            if self.packed_cache:
+                self.session.bind_cache()
             inputs = (
                 _DecodeInputs(self.session.option.manager.device, self.capacity)
                 if self.packed_inputs

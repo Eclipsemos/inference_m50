@@ -64,6 +64,38 @@ class TensorEngine(unittest.TestCase):
             cls.programs = compile_text(root, te=True)
             cls.fused = compile_text(root, te=True, fused=True)
 
+    def test_cache_region(self):
+        from conversion.compile_graph import Session
+
+        with patch("conversion.compile_graph.rt.Option"):
+            session = Session(self.fused)
+        device = session.option.manager.device
+        region = device.allocate.return_value
+        region.slice.side_effect = lambda offset, size: Mock(start=offset, size=size)
+        table = Mock()
+        session.state[TABLE] = table
+        session.bind_cache()
+        session.bind_cache()
+        names = self.fused[0].plan["cache"]
+        self.assertEqual(set(session.state), {*names, TABLE})
+        buffers = [session.state[k].buffer() for k in names]
+        offset = 0
+        for b in sorted(buffers, key=lambda x: x.start):
+            self.assertEqual(b.start, offset)
+            offset += (b.size + 4095) & ~4095
+        device.allocate.assert_called_once_with(offset)
+        self.assertEqual(
+            sum(b.size for b in buffers), self.fused[0].plan["cache_bytes"]
+        )
+        region.zero.assert_called_once_with()
+        session.position = 10
+        session.reset()
+        self.assertEqual(session.position, 0)
+        self.assertEqual(region.zero.call_count, 2)
+        table.set_zero.assert_not_called()
+        for b in buffers:
+            b.zero.assert_not_called()
+
     def test_fused_graph(self):
         p = self.fused[0]
         self.assertEqual(len(p.steps), 1152)

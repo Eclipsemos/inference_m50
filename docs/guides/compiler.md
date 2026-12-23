@@ -40,6 +40,8 @@ python3 -m conversion.qwen35 run m242-08.xh2 "$MODEL/tokenizer.json" \
   --device-greedy --split-rms --te-controls --early-vp
 ```
 
+0.8B 模型的链接执行默认将持久缓存分配在连续的设备内存中，每次重置都完整清零。若卡上无法分配这么大的连续空间，Python 接口可用 `TextModel(..., packed_cache=False)` 恢复逐张量分配。详见[首 token 对照](../reports/qwen35/m11.md#m11116-一次清零全部解码缓存)。
+
 单卡可选用[校准前馈压缩](../reports/qwen35/m11.md#m1168-校准前馈门控与上投影)。仅限实验，八步 CPU 对照的最大 RMSE 为 0.06368，超过 0.03 门槛。请用同一个模型包完成校准、权重生成和推理。下例同时开启两项实验向量优化，曾有设备超时记录。
 
 ```bash

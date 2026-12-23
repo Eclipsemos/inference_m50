@@ -12,7 +12,7 @@ from zipfile import ZipFile, ZipInfo
 import numpy as np
 
 from .block import Config, Step, Pipeline
-from .graph import Program, compile_graph, plan
+from .graph import Program, _layout, compile_graph, plan
 from .norms import rotary_table
 from inference import xh2_runtime as rt
 
@@ -184,9 +184,45 @@ class Session:
         self.pipelines = {}
         self.state = {}
         self.position = 0
+        self.cache_region = None
+
+    def bind_cache(self):
+        """Give a single decoder one zeroable allocation for all recurrent state."""
+        if self.cache_region is not None:
+            return
+        if set(self.variants) != {0} or self.pipelines:
+            raise ValueError("Expected an unbound single decoder")
+        p = self.variants[0]
+        names = set(p.plan["cache"])
+        if not names or names.intersection(self.state):
+            raise ValueError("Expected unbound cache tensors")
+        offsets = {}
+        size = 0
+        for step in p.steps:
+            if names.isdisjoint(step.outputs):
+                continue
+            for name, (_, info) in zip(
+                step.outputs, _layout(step.data)[1], strict=True
+            ):
+                if name in names:
+                    offsets[name] = (size, info)
+                    size += (info.size + 4095) & ~4095
+        if offsets.keys() != names:
+            raise ValueError("Missing cache outputs")
+        region = self.option.manager.device.allocate(size)
+        tensors = {
+            key: rt.Tensor(info, region.slice(offset, info.size))
+            for key, (offset, info) in offsets.items()
+        }
+        region.zero()
+        self.cache_region = region
+        self.state.update(tensors)
 
     def reset(self):
         self.position = 0
+        if self.cache_region is not None:
+            self.cache_region.zero()
+            return
         for key in next(iter(self.variants.values())).plan["cache"]:
             if key in self.state:
                 self.state[key].set_zero()
