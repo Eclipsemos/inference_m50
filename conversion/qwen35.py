@@ -491,6 +491,7 @@ class TextModel:
         trim_mlp=True,
         packed_inputs=True,
         packed_norm=True,
+        normalized_rope=True,
         projected_split=True,
         projected_conv=True,
         packed_gate=True,
@@ -611,6 +612,16 @@ class TextModel:
             from .qwen35_wide import fuse_split
 
             programs = fuse_split(programs)
+        if (
+            normalized_rope
+            and self.linear_wide
+            and wide_io
+            and self.paired
+            and wide_norm
+        ):
+            from .qwen35_rope import fuse as fuse_rope
+
+            programs = fuse_rope(programs)
         if te_controls:
             from .qwen35_controls import upgrade as project_controls
 
