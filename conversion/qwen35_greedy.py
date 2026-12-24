@@ -333,6 +333,7 @@ class Greedy:
         suppress_eos=False,
         split_attention=True,
         packed_qk=True,
+        alternate_reads=False,
     ):
         steps = session.variants[0].steps
         parts = shards(steps)
@@ -405,6 +406,7 @@ class Greedy:
                 **({"stream_mlp": True} if stream_mlp else {}),
                 **({"trim_mlp": True} if trim_mlp else {}),
                 **({"compact_mlp": True} if compact else {}),
+                **({"alternate_reads": True} if compact and alternate_reads else {}),
             )
 
         self.linked = bind(blobs)

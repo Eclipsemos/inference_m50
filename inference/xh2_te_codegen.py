@@ -337,14 +337,23 @@ def _stream_constants(rows=4, *, compact=False):
 
 
 def _stream_projection(
-    words, plan, constants, hart, count, *, trim_mlp=False, rows=4, compact=False
+    words,
+    plan,
+    constants,
+    hart,
+    count,
+    *,
+    trim_mlp=False,
+    rows=4,
+    compact=False,
+    alternate_reads=False,
 ):
     """Convert A once. Fetch B for the next product while computing both K halves.
 
     x3 points into the linked IO table, x4 holds the next binding. x2
     remains the shared routine's return address. Only advance Y after store.
     """
-    from .xh2_te import _sync, _load_halves
+    from .xh2_te import _compute, _sync, _load_halves
 
     if hart % 4:
         _strided(words, plan, constants)
@@ -395,11 +404,19 @@ def _stream_projection(
         read, wait = _stream_load(
             core, tile, (i + 1) % 2, *block(i + 1), compact=compact
         )
+        # Keep one core issuing the next DMA at the start of this product.
+        # The other starts it after the last multiply of the first K half.
+        # Both still use the opposite B window and the same completion fence.
+        if alternate_reads and core != i % 2:
+            split = body.index(_compute(0, groups - 1, rows)) + 1
+            body[split:split] = read
+        else:
+            body[:0] = read
         # All tiles must finish the current output and the next load before
         # swapping windows. The compute and store waits remain per product.
         _strided(
             words,
-            [*read, *body, (60, 7), *sync, store, (60, 0xE5), wait, *sync],
+            [*body, (60, 7), *sync, store, (60, 0xE5), wait, *sync],
             constants,
         )
         words.extend(
@@ -517,6 +534,7 @@ def assemble(
     projections=1,
     trim_mlp=False,
     compact_mlp=False,
+    alternate_reads=False,
     worker=(),
     relative_worker=False,
     stream_pairs=False,
@@ -682,6 +700,7 @@ def assemble(
                 trim_mlp=trim_mlp,
                 rows=rows,
                 compact=compact_mlp,
+                alternate_reads=alternate_reads,
             )
         elif strided:
             _strided(words, plan, constants)

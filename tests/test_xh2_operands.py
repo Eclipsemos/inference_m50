@@ -237,6 +237,47 @@ class OperandTests(unittest.TestCase):
                     compact=compact,
                 )
                 actual = replay(words, pool, count)
+                if not trim or compact:
+                    alternate = []
+                    cg._stream_projection(
+                        alternate,
+                        plan,
+                        pool,
+                        h,
+                        count,
+                        trim_mlp=trim,
+                        rows=opts["rows"],
+                        compact=compact,
+                        alternate_reads=True,
+                    )
+                    shifted = replay(alternate, pool, count)
+                    self.assertEqual(
+                        self._stream_packets(shifted, compact=compact),
+                        self._stream_packets(actual, compact=compact),
+                    )
+                    if h % 4 == 0:
+                        # Next-product loads must alternate between the start
+                        # and midpoint, including compact half-width products.
+                        progress = []
+                        multiplies = 0
+                        for row in shifted:
+                            if row[0] == 4 and row[2] in cg._B_WINDOWS:
+                                progress.append(multiplies)
+                            elif row[0] == 8:
+                                multiplies += 1
+                            elif row[0] == 0:
+                                multiplies = 0
+                        core = h // 16
+                        self.assertEqual(
+                            progress,
+                            [0]
+                            + [
+                                (4 if trim and i == 1 and core else 8)
+                                if core != i % 2
+                                else 0
+                                for i in range(count - 1)
+                            ],
+                        )
                 if compact and h % 4 == 0:
                     self.assertEqual(sum(r[0] == 4 and bool(r[2]) for r in actual), 4)
 

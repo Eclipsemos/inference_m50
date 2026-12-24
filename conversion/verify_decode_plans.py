@@ -167,6 +167,7 @@ def benchmark(
     local_gates=False,
     compact_mlp=False,
     overlap_history=False,
+    alternate_reads=False,
 ):
     model = TextModel(
         parallel_attention(load(path)),
@@ -185,7 +186,7 @@ def benchmark(
         overlap=True,
         early_vp=True,
         ring_conv=True,
-        scaled_linear=compact_mlp or overlap_history,
+        scaled_linear=compact_mlp or overlap_history or alternate_reads,
     )
     if (
         rounds < 2
@@ -219,6 +220,15 @@ def benchmark(
         packed_qk=not packed_qk,
     )
     p = model.greedy.linked
+    if alternate_reads:
+        if not p.options.get("compact_mlp"):
+            raise ValueError("Expected a decoder with compact MLP tails")
+        options = dict(p.options, alternate_reads=True)
+        candidate = ProfilePlan(p.blobs, p.modules, **options)
+        result = measure(model, candidate, rounds, count)
+        if not result["shared_slots"]:
+            raise ValueError("No alternate weight reads were selected")
+        return result
     if compact_mlp:
         if not p.options.get("compact_mlp"):
             raise ValueError("Expected a decoder with compact MLP tails")
@@ -282,6 +292,11 @@ if __name__ == "__main__":
     parser.add_argument("--tokens", type=int, default=32)
     variant = parser.add_mutually_exclusive_group()
     variant.add_argument(
+        "--alternate-reads",
+        action="store_true",
+        help="Alternate early weight reads between cores on scaled linear projections",
+    )
+    variant.add_argument(
         "--overlap-history",
         action="store_true",
         help="Compute the historical convolution terms during QKV projection with scaled linear weights",
@@ -340,6 +355,7 @@ if __name__ == "__main__":
         local_gates=args.local_gates,
         compact_mlp=args.compact_mlp,
         overlap_history=args.overlap_history,
+        alternate_reads=args.alternate_reads,
     )
     after = rt.free_bytes(args.device)
     if before != after:
@@ -354,6 +370,7 @@ if __name__ == "__main__":
                     share_selection=not (
                         args.control
                         or args.compact_mlp
+                        or args.alternate_reads
                         or args.overlap_history
                         or args.pair_streams
                         or args.packed_qk
@@ -368,6 +385,7 @@ if __name__ == "__main__":
                     compare_pair_streams=args.pair_streams,
                     compare_compact_mlp=args.compact_mlp,
                     compare_overlap_history=args.overlap_history,
+                    compare_alternate_reads=args.alternate_reads,
                     program_sha256=digest,
                     free_before=before,
                     free_after=after,

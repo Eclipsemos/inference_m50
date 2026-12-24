@@ -93,6 +93,7 @@ def profile(
         stream_projections=True,
         stream_mlp=True,
         trim_mlp=True,
+        alternate_reads=model.alternate_reads,
         overlap=True,
     )
     plan = greedy.linked

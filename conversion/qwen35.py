@@ -769,6 +769,7 @@ class TextModel:
             or not 1 <= self.group_size <= MAX_GROUP_SIZE
         ):
             raise ValueError("Invalid launch group size")
+        self.alternate_reads = scaled_linear and self.trim_mlp
         self.stream_prefill = scaled_linear and self.trim_mlp
         self.prefill_steps = None
         scaled_rows = scaled_rows or scaled_linear
@@ -916,6 +917,7 @@ class TextModel:
                 stream_projections=self.stream_projections,
                 stream_mlp=self.stream_mlp,
                 trim_mlp=self.trim_mlp,
+                alternate_reads=self.alternate_reads,
             )
 
     def next_token(self, token):

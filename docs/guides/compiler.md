@@ -77,6 +77,13 @@ python -m conversion.verify_decode_plans paired567-d005.xh2 --overlap-history --
 python -m conversion.compare_decode_rounds conversion/baselines/m432/long.jsonl overlap.json
 ```
 
+启用 `--scaled-linear` 的单步设备选词会在确认前馈权重尾部连续后，让两个核轮流推迟下一块预读。下面的对照只改变权重搬运的发令时机。每组生成 144 个 token，固定代码起始地址并核对生成 ID 和末尾缓存。预填充与完整词表路径沿用原时序。
+
+```bash
+python -m conversion.verify_decode_plans paired567-d005.xh2 --alternate-reads --rounds 6 --tokens 144 -o reads.json
+python -m conversion.compare_decode_rounds conversion/baselines/m432/long.jsonl reads.json
+```
+
 同一包可用[固定地址对照](../../conversion/verify_decode_plans.py)检查连续两对下投影的预读。`--pair-streams` 让第一组分别执行两对，第二组用双缓冲区。两组均使用相同的设备选词和分段边界，每对检查完整输出 ID 和缓存摘要。`starts` 记录每段内成功合并的起始下标。结果是直接解码时间，未包含 HTTP。测量见 [M11.172](../reports/qwen35/m11.md#m11172-双核下投影的双缓冲)。
 
 ```bash
