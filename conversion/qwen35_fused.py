@@ -19,6 +19,7 @@ def _normalize(
     packed_qk=False,
     local_gate=False,
     local_k=False,
+    private_half=False,
 ):
     # Duplicate the reduction for harts sharing a row. The order of the FP32
     # sum stays identical to the single-writer kernel, with no shared scratch.
@@ -31,7 +32,25 @@ def _normalize(
     if paired:
         from .qwen35_pairs import squared_sum
 
-        squared_sum(c, width)
+        if private_half:
+            from .qwen35_te import PACK_SCRATCH
+            from inference.xh2_vector import _branch
+
+            if not local_gate or (width, take) != (128, 64):
+                raise ValueError("Expected a private half of a 128-value gate")
+            # normalized_gate leaves this hart's byte offset (0 or 256)
+            # in x29. Select two sources but sum channels in original order.
+            c.add(22, 256, 21)
+            c.li(7, PACK_SCRATCH)
+            c.words.append(_branch(29, 0, 12))
+            c.add(21, 0, 7)
+            c.words.append(_branch(0, 0, 8) & ~(1 << 12))
+            c.add(22, 0, 7)
+            with c.loop(8, 2):
+                squared_sum(c, take)
+                c.add(21, 0, 22)
+        else:
+            squared_sum(c, width)
     else:
         with c.loop(7, width // 8):
             for j in range(8):
@@ -48,8 +67,7 @@ def _normalize(
         c.i("andi", 28, 28, width // take - 1)
         c.li(29, 4 * take)
         c.r("mul", 29, 29, 28)
-        # The reduction needs the full shared head. The second pass can
-        # read this hart's private copy and overwrite it in place.
+        # The second pass may overwrite this hart's private copy in place.
         if local_gate:
             from .qwen35_te import PACK_SCRATCH
 

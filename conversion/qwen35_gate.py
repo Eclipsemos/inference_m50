@@ -218,7 +218,17 @@ def normalized_gate(
     c.li(12, PACK_SCRATCH)
     c.r("sub", 12, 12, 29)
     _normalize(
-        c, 10, 11, 12, 128, 64, 1e-6, paired=True, wide=True, local_gate=local_gate
+        c,
+        10,
+        11,
+        12,
+        128,
+        64,
+        1e-6,
+        paired=True,
+        wide=True,
+        local_gate=local_gate,
+        private_half=local_gate and folded,
     )
     if not combine:
         c.add(13, 0, 5)

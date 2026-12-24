@@ -516,4 +516,16 @@ class ProjectedConvTests(unittest.TestCase):
                     for w in ((False,) if gate else (True, False))
                 )
                 self.assertEqual(events, other)
+                if gate and folded:
+                    # Only the sibling half is shared during the reduction.
+                    # Both the reduction and the normalization use our copy.
+                    removed.update(removed.copy())
+                    self.assertEqual(
+                        sum(
+                            n
+                            for (a, _, w), n in after.items()
+                            if addr(16) <= a < addr(17) and not w
+                        ),
+                        32,
+                    )
                 self.assertEqual(before, after + removed)
