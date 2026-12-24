@@ -48,7 +48,17 @@ def transfers(width, split):
     return sum(b - a for a, b in ranges), distinct
 
 
-def projections(model):
+def operator_group(output):
+    if output.startswith("logits."):
+        return "head"
+    if not output.startswith("layers.") or output.count(".") < 3:
+        raise ValueError("Expected a scheduled projection")
+    # A single interval includes all products in a stream or core pair.
+    key = output.split(".")[2]
+    return {"up": "ff_gate", "gate": "qkv", "v": "k"}.get(key, key)
+
+
+def projections(model, *, by_operator=False):
     if not (model.staged and model.dual and model.batched_history):
         raise ValueError("Expected staged, paired and segmented decoding")
     p = model.session.variants[0]
@@ -81,6 +91,8 @@ def projections(model):
                 raise ValueError("Weight used twice")
             used.add(key)
             group = "head" if s.outputs[0].startswith("logits.") else "tower"
+            if by_operator:
+                group = operator_group(s.outputs[0])
             split = i in pairs or i - 1 in pairs
             # Only untrimmed streams read all columns in the padded tile.
             effective = 2048 if i in streams else width
@@ -105,7 +117,7 @@ def projections(model):
     )
 
 
-def analyze(path, device, *, trim_mlp=True):
+def analyze(path, device, *, trim_mlp=True, scaled_linear=False):
     m = TextModel(
         parallel_attention(load(path)),
         device,
@@ -120,9 +132,12 @@ def analyze(path, device, *, trim_mlp=True):
         vp_update=True,
         vp_attention=True,
         trim_mlp=trim_mlp,
+        early_vp=scaled_linear,
+        ring_conv=scaled_linear,
+        scaled_linear=scaled_linear,
     )
     m.bind_greedy()
-    return projections(m)
+    return projections(m, by_operator=scaled_linear)
 
 
 if __name__ == "__main__":
@@ -134,6 +149,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Count the previous full-width MLP schedule",
     )
+    parser.add_argument(
+        "--scaled-linear",
+        action="store_true",
+        help="Use scaled linear attention, early VP and ring convolution and group weights by operator",
+    )
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("-o", type=Path, required=True)
     args = parser.parse_args()
@@ -144,7 +164,12 @@ if __name__ == "__main__":
     ):
         raise ValueError("Expected Qwen3.5 decoder weight metadata")
     before = rt.free_bytes(args.device)
-    report = analyze(args.model, args.device, trim_mlp=not args.padded_mlp)
+    report = analyze(
+        args.model,
+        args.device,
+        trim_mlp=not args.padded_mlp,
+        scaled_linear=args.scaled_linear,
+    )
     after = rt.free_bytes(args.device)
     if before != after:
         raise ValueError("Unexpected device allocation change")
@@ -158,6 +183,13 @@ if __name__ == "__main__":
         decoder_weights=summary["weight_bytes"],
         weight_segments=summary["weight_count"],
         shared_segments=summary["external_count"],
+    )
+    from .compare_m50 import sha
+
+    result.update(
+        program_sha256=sha(args.model),
+        scaled_linear=args.scaled_linear,
+        trim_mlp=not args.padded_mlp,
     )
     with args.o.open("x") as f:
         print(json.dumps(result), file=f)
