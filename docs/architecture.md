@@ -20,6 +20,18 @@ flowchart TD
   linux --> card["M50"]
 ```
 
+## 已经独立验证到哪一层
+
+| 能力 | 已在 M50 上验证 | 还缺什么 |
+|---|---|---|
+| [用户态运行时](reports/runtime/driver.md) | 直接操作驱动，管理显存、传输、图提交和同步。运行已验证的单设备 HMM0 图无需厂商用户态库 | 仍依赖 XH2A 内核驱动与设备固件 |
+| [格式和执行文件](reports/runtime/formats.md) | 解析后摩 GGUF、HMM0 和部分 HMMS 布局，识别共享权重，重新封装已有图 | 未覆盖任意版本的设备代码与多卡调度 |
+| [设备算子](reports/hardware/transformer.md) | 自行生成矩阵乘、归一化、RoPE 和注意力等算子，针对特定布局安排计算和搬运 | 尚无完整指令规范和通用优化后端 |
+| [独立编译](guides/compiler.md) | 从 Qwen3.5-0.8B、2B 的 BF16 文本权重生成可执行程序包 | 30B MoE、27B MTP 和 8B 视觉模型的运行验证使用后摩编译图 |
+| [双卡](guides/models.md#双卡模式) | 双副本并发，0.8B 和 2B 经主机传递中间结果的跨卡分层 | 当前两卡分属不同 CTC 组，35B 双卡 HMMS 未跑通 |
+
+[同轮三方测速](benchmarks.md#qwen35-08b-单卡三方实测)把加载官方图与独立编译分开比较。速度和数值回归目前主要针对 0.8B 的短文本，不能据此推断大模型和长上下文的表现。
+
 ## 跟踪一次 GGUF 请求
 
 1. [启动脚本](../inference/run.sh)选择 Python 和模型路径，[CLI](../inference/qwen35.py)解析设备和采样选项。[HoumoGGUF](../inference/houmo_gguf.py)读取目录、词向量和预编译图。
