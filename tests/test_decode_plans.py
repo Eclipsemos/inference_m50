@@ -165,6 +165,24 @@ class SharedCodeTests(unittest.TestCase):
             ):
                 measure(model, self.b, 2, 2)
 
+    def test_timeout_identifies_plan_and_restores_launches(self):
+        model = SimpleNamespace(greedy=SimpleNamespace(linked=self.a), position=77)
+        original = self.a.launches
+        for n, name in enumerate(("original", "scheduled")):
+            failure = TimeoutError("driver timeout")
+            with (
+                patch(
+                    "conversion.verify_decode_plans.sample",
+                    side_effect=[{}] * n + [failure],
+                ),
+                self.assertRaisesRegex(
+                    TimeoutError, f"round 0, prompt 0, {name}, model position 77"
+                ) as error,
+            ):
+                measure(model, self.b, 2, 2)
+            self.assertIs(error.exception.__cause__, failure)
+            self.assertIs(self.a.launches, original)
+
     def test_detect_drift_even_if_both_plans_agree(self):
         model = SimpleNamespace(greedy=SimpleNamespace(linked=self.a))
         result = dict(seconds=[1, 0.5], tokens=[1, 2], state={"history": 1})

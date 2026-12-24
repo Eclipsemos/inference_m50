@@ -121,7 +121,14 @@ def measure(model, candidate, rounds, count):
             values = [None, None]
             for i in (first, 1 - first):
                 with shared.use(i):
-                    values[i] = sample(model, ids, count, True)
+                    try:
+                        values[i] = sample(model, ids, count, True)
+                    except TimeoutError as exc:
+                        name = "scheduled" if i else "original"
+                        raise TimeoutError(
+                            f"Decode timeout at round {r}, prompt {j}, "
+                            f"{name}, model position {model.position}"
+                        ) from exc
             a, b = values
             # A pair can agree even when both drifted since the first round.
             if r:
