@@ -463,6 +463,7 @@ def link(
     indexed=False,
     workers=None,
     early_dot=False,
+    history_candidates=(),
     share_selection=False,
     trace_cycles=False,
     stagger=False,
@@ -539,6 +540,13 @@ def link(
         from .qwen35_overlap import schedule_dots, dot_worker
 
         blobs, dots = schedule_dots(blobs)
+    histories = set()
+    if dots and history_candidates:
+        from .qwen35_overlap import conv_worker, schedule_history
+
+        blobs, histories = schedule_history(
+            blobs, streams, history_candidates, dots, workers, trimmed
+        )
     widths = {**streams, **dict.fromkeys(pair_streams, 4)}
     parts = []
     cache = {}
@@ -576,6 +584,8 @@ def link(
         more = i + widths.get(i, 2 if dual else 1) < len(blobs)
         trim = i in trimmed
         worker = dot_worker() if i in dots else workers.get(i, ())
+        if i in histories:
+            worker = conv_worker()
         start = offsets.get(worker) if more else None
         if start is not None:
             worker = relative_worker()
@@ -795,6 +805,7 @@ class Linked:
         stream_pairs=True,
         local_residuals=True,
         local_values=True,
+        overlap_history=True,
         local_gates=True,
         stream_mlp=False,
         trim_mlp=False,
@@ -854,7 +865,7 @@ class Linked:
         self.trimmed.update(
             i for i in doublets if trim_mlp and self.streams.get(i) == 2
         )
-        from .qwen35_overlap import schedule
+        from .qwen35_overlap import history_streams, schedule
 
         workers = schedule(blobs, modules, self.streams)
         self.overlapped = len(workers)
@@ -864,6 +875,11 @@ class Linked:
                 blobs,
                 workers=workers,
                 early_dot=bool(self.local_values),
+                history_candidates=history_streams(
+                    modules, self.streams, self.local_values, self.workspace.size
+                )
+                if overlap_history and self.local_values and stream_chunk == 1
+                else (),
                 share_selection=share_selection,
                 pairs=pairs,
                 pair_streams=self.pair_streams,
@@ -967,6 +983,7 @@ class Segmented:
         stream_pairs=True,
         local_residuals=True,
         local_values=True,
+        overlap_history=True,
         local_gates=True,
         stream_mlp=False,
         trim_mlp=False,
@@ -1003,6 +1020,7 @@ class Segmented:
                 stream_pairs=stream_pairs,
                 local_residuals=local_residuals,
                 local_values=local_values,
+                overlap_history=overlap_history,
                 local_gates=local_gates,
                 stream_mlp=stream_mlp,
                 trim_mlp=trim_mlp,

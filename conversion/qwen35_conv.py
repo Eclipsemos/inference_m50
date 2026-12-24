@@ -136,13 +136,13 @@ def _ring_pointers(c):
         c.add(27, (i + 2) % 3 * 16, 29)
 
 
-def _taps(c, ring, *, keep_current=False):
+def _taps(c, ring, *, keep_current=False, taps=range(4)):
     """Convolve the saved history and current input with BF16 weights in x22..25."""
     # The folded decoder keeps the current input in f12..15. Accumulate
     # history in f26..29 until the last multiply has consumed that input.
     acc = 26 if keep_current else 12
     upper, expanded = (20, 21) if keep_current else (30, 31)
-    for t in range(4):
+    for t in taps:
         current = keep_current and t == 3
         for i in range(4):
             if not current:
@@ -162,8 +162,9 @@ def _taps(c, ring, *, keep_current=False):
         if t:
             for i in range(4):
                 c.fp("add", (12 if current else acc) + i, acc + i, 1 + i)
-    for i in range(4):
-        c.fp("add", 12 + i, 12 + i, 0)
+    if 3 in taps:
+        for i in range(4):
+            c.fp("add", 12 + i, 12 + i, 0)
 
 
 def _read_group(c, rows):
@@ -179,7 +180,69 @@ def _read_group(c, rows):
             c.r("add", 30, 30, 22)
 
 
-def _ring_stripe(c, paired, *, keep_current=False):
+# Each worker keeps three 64-channel stripes, then stages one for lane 0.
+# Stay below VALUE_SCRATCH, private K/Q, and the projection input.
+_HISTORY = 0x1007700
+_HISTORY_SHARED = 1024
+
+
+def _shared_history(c, dst):
+    from inference.xh2_te_codegen import WORKSPACE_OFFSET
+
+    c.i("csrrs", dst, 0, 0xCF3)
+    c.i("srli", dst, dst, 24)
+    c.i("ld", dst, dst, WORKSPACE_OFFSET)
+    c.li(6, _HISTORY_SHARED)
+    c.r("add", dst, dst, 6)
+
+
+def _history_pointers(c):
+    """x13 writes the oldest ring slot. x10 reads precomputed FP32 sums."""
+    from .qwen35_vp import _shl
+    from inference.xh2_vector import _branch
+
+    c.add(29, 0, 13)
+    _shl(c, 6, 28, 4)
+    c.r("add", 13, 13, 6)
+    c.i("csrrs", 30, 0, 0xCF2)
+    c.i("andi", 30, 30, 31)
+    c.i("andi", 31, 30, 3)
+    c.li(6, 3)
+    c.r("sub", 6, 6, 8)
+    _shl(c, 6, 6, 8)
+    c.li(10, _HISTORY)
+    c.r("add", 10, 10, 6)
+    pos = len(c.words)
+    c.words.append(0)
+    c.i("srli", 30, 30, 2)
+    c.li(31, 768)
+    c.r("mul", 30, 30, 31)
+    c.r("add", 30, 30, 6)
+    _shared_history(c, 10)
+    c.r("add", 10, 10, 30)
+    c.words[pos] = _branch(31, 0, 4 * (len(c.words) - pos))
+
+
+def _load_history(c):
+    for j in range(2):
+        c.i("ld", 14 + j, 10, 8 * j)
+    c.i("ld", 16, 11, 24)
+    c.i("ld", 20, 3, 0)
+    c.li(22, 4096)
+    c.r("add", 30, 3, 22)
+    c.i("ld", 21, 30, 0)
+
+
+def _finish_history(c):
+    for j in range(2):
+        c.fp("bits", 26 + 2 * j, 14 + j)
+        c.i("srli", 14 + j, 14 + j, 32)
+        c.fp("bits", 27 + 2 * j, 14 + j)
+    c.add(25, 0, 16)
+    _taps(c, True, keep_current=True, taps=(3,))
+
+
+def _ring_stripe(c, paired, *, keep_current=False, precomputed=False):
     """Overlap the next group of reads with the current SiLU and writeback."""
     from inference.xh2_vector import _branch
     from .qwen35_wide import _unpack4, _combine4, _combine_pair
@@ -190,13 +253,21 @@ def _ring_stripe(c, paired, *, keep_current=False):
     else:
         rows = (20, 21, 6, 31)
         lanes = tuple((f, f + 1, f + 2, f + 3) for f in (1, 8, 12, 26))
-    _read_group(c, rows)
+
+    def read():
+        if precomputed:
+            _load_history(c)
+        else:
+            _read_group(c, rows)
+
+    read()
     with c.loop(7, 16):
         if keep_current:
             # Unpack x20..21 in place so that x22..25 can hold all four
             # weights throughout conversion and state writeback.
-            for t in range(4):
-                c.i("ld", 22 + t, 11, 8 * t)
+            if not precomputed:
+                for t in range(4):
+                    c.i("ld", 22 + t, 11, 8 * t)
             _unpack4(c, lanes, first=20)
             c.add(3, 8)
         else:
@@ -224,15 +295,22 @@ def _ring_stripe(c, paired, *, keep_current=False):
         if paired and not keep_current:
             for t in range(4):
                 c.i("ld", 22 + t, 11, 8 * t)
-        _taps(c, True, keep_current=keep_current)
+        if precomputed:
+            _finish_history(c)
+        else:
+            _taps(c, True, keep_current=keep_current)
         c.add(11, 32)
-        for reg in (13, 10, 27):
-            c.add(reg, 48)
+        if precomputed:
+            c.add(13, 48)
+            c.add(10, 16)
+        else:
+            for reg in (13, 10, 27):
+                c.add(reg, 48)
         # The next stripe may switch heads or tensors. Never read past this one.
         c.li(6, 1)
         skip = len(c.words)
         c.words.append(0)
-        _read_group(c, rows)
+        read()
         c.words[skip] = _branch(7, 6, 4 * (len(c.words) - skip)) & ~(1 << 12)
         activation4(c, "silu")
         out4(c, 12, (12, 13, 14, 15))
@@ -275,6 +353,7 @@ def normalized_conv(
     local_v=False,
     local_k=False,
     folded=False,
+    precomputed=False,
 ):
     """Convolve one complete Q or K head per hart and a 64-channel V stripe."""
     from inference.xh2_vector import _branch
@@ -282,6 +361,8 @@ def normalized_conv(
     from .qwen35_te import STACK_TOP, VALUE_SCRATCH
     from .qwen35_vp import workspace
 
+    if precomputed and not local_k:
+        raise ValueError("Precomputed history requires private keys")
     if folded and (paired or not ring):
         raise ValueError("Folded QKV requires separate ring projections")
     if local_k and not (local_v and folded):
@@ -376,10 +457,14 @@ def normalized_conv(
         c.r("mul", 28, 28, 6)
         c.r("sub", 28, 27, 28)
     with c.loop(8, 3):
-        if ring:
+        if precomputed:
+            _history_pointers(c)
+        elif ring:
             _ring_pointers(c)
         if ring and chunk == 1:
-            _ring_stripe(c, paired or folded, keep_current=local_k)
+            _ring_stripe(
+                c, paired or folded, keep_current=local_k, precomputed=precomputed
+            )
         else:
             _stripe(c, paired or folded, ring=ring)
         if ring:

@@ -70,6 +70,13 @@ M50_RUNTIME=driver OPENBLAS_NUM_THREADS=1 taskset -c 4-7 python3 -m conversion.v
   paired567-d005.xh2 --compact-mlp --rounds 6 --tokens 144 -o compact-mlp.json
 ```
 
+[M11.278](../reports/qwen35/m11.md#m11278-投影期间并行计算卷积历史项的整模验收) 在启用 `--scaled-linear` 的设备贪心解码中，利用投影期间空闲的线程预计算卷积历史项。只有四块投影与卷积位于同一段、历史输入与投影输出没有地址重叠且后续内积可提前计算时才启用。下面的命令比较原调度和新调度，第二条命令另外核对已有长测。使用相同模型包和 144 个输出才适合与该记录比较。
+
+```bash
+python -m conversion.verify_decode_plans paired567-d005.xh2 --overlap-history --rounds 4 --tokens 144 -o overlap.json
+python -m conversion.compare_decode_rounds conversion/baselines/m432/long.jsonl overlap.json
+```
+
 同一包可用[固定地址对照](../../conversion/verify_decode_plans.py)检查连续两对下投影的预读。`--pair-streams` 让第一组分别执行两对，第二组用双缓冲区。两组均使用相同的设备选词和分段边界，每对检查完整输出 ID 和缓存摘要。`starts` 记录每段内成功合并的起始下标。结果是直接解码时间，未包含 HTTP。测量见 [M11.172](../reports/qwen35/m11.md#m11172-双核下投影的双缓冲)。
 
 ```bash

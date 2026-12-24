@@ -166,6 +166,7 @@ def benchmark(
     local_values=False,
     local_gates=False,
     compact_mlp=False,
+    overlap_history=False,
 ):
     model = TextModel(
         parallel_attention(load(path)),
@@ -184,7 +185,7 @@ def benchmark(
         overlap=True,
         early_vp=True,
         ring_conv=True,
-        scaled_linear=compact_mlp,
+        scaled_linear=compact_mlp or overlap_history,
     )
     if (
         rounds < 2
@@ -202,6 +203,7 @@ def benchmark(
         linker=partial(
             ProfilePlan,
             stream_pairs=not pair_streams,
+            overlap_history=not overlap_history,
             local_residuals=not local_residuals,
             local_values=not (local_values or packed_qk),
             local_gates=not (local_gates or local_values or packed_qk),
@@ -238,8 +240,11 @@ def benchmark(
             or local_residuals
             or local_values
             or local_gates
+            or overlap_history
         ),
     )
+    if overlap_history:
+        options["overlap_history"] = True
     if pair_streams:
         options["stream_pairs"] = True
     if local_residuals:
@@ -276,6 +281,11 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--tokens", type=int, default=32)
     variant = parser.add_mutually_exclusive_group()
+    variant.add_argument(
+        "--overlap-history",
+        action="store_true",
+        help="Compute the historical convolution terms during QKV projection with scaled linear weights",
+    )
     variant.add_argument(
         "--compact-mlp",
         action="store_true",
@@ -329,6 +339,7 @@ if __name__ == "__main__":
         local_values=args.local_values,
         local_gates=args.local_gates,
         compact_mlp=args.compact_mlp,
+        overlap_history=args.overlap_history,
     )
     after = rt.free_bytes(args.device)
     if before != after:
@@ -343,6 +354,7 @@ if __name__ == "__main__":
                     share_selection=not (
                         args.control
                         or args.compact_mlp
+                        or args.overlap_history
                         or args.pair_streams
                         or args.packed_qk
                         or args.local_residuals
@@ -355,6 +367,7 @@ if __name__ == "__main__":
                     compare_local_gates=args.local_gates,
                     compare_pair_streams=args.pair_streams,
                     compare_compact_mlp=args.compact_mlp,
+                    compare_overlap_history=args.overlap_history,
                     program_sha256=digest,
                     free_before=before,
                     free_after=after,

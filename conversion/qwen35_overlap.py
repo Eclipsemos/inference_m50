@@ -129,3 +129,142 @@ def schedule_dots(blobs):
             dots.add(i)
             out[i + 2] = replacements[out[i + 2]]
     return out, dots
+
+
+@lru_cache(None)
+def conv_worker():
+    """Compute three historical convolution terms on the idle projection lanes."""
+    from .qwen35_conv import _shared_history, _HISTORY, _ring_pointers, _taps
+    from .qwen35_kernels import Kernel, _sd
+    from .qwen35_vp import _shl
+    from .qwen35_wide import out4
+    from inference.xh2_vector import _branch
+
+    c = Kernel([], [])
+    c.words.clear()
+    # x3 points to projection 0. conv is four entries ahead.
+    c.i("ld", 6, 3, 32)
+    c.i("ld", 11, 6, 24)
+    c.i("ld", 27, 6, 32)
+    c.i("ld", 13, 6, 64)
+    c.i("lw", 27, 27, 0)
+    c.li(28, 0x55555556)
+    c.r("mul", 28, 28, 27)
+    c.i("srli", 28, 28, 32)
+    c.li(6, 3)
+    c.r("mul", 28, 28, 6)
+    c.r("sub", 28, 27, 28)
+    # x8 = hart and x9 = lane 0's stripe (64 channels)
+    c.add(8, 1, 4)
+    c.i("srli", 7, 4, 2)
+    c.i("andi", 6, 4, 3)
+    c.li(9, 3)
+    c.r("mul", 9, 9, 7)
+    c.r("add", 9, 9, 6)
+    c.add(4, 0, 11)
+    c.add(5, 0, 13)
+    c.li(12, _HISTORY)
+    # h owns Q (even) or K (odd) for head h//2 plus V stripe h.
+    # Lane 0 runs the projection. Lanes 1 and 2 split its Q and lane 3
+    # computes its V. Stripe numbers 0..31, 32..63 and 64..95 are Q, K, V.
+    for stripe in range(4):
+        if stripe < 2:
+            c.i("andi", 6, 8, 1)
+            _shl(c, 6, 6, 5)
+            c.i("srli", 7, 8, 1)
+            _shl(c, 7, 7, 1)
+            c.r("add", 6, 6, 7)
+            c.add(6, stripe)
+        elif stripe == 2:
+            c.add(6, 64, 8)
+        else:
+            c.i("srli", 7, 8, 2)
+            _shl(c, 7, 7, 2)
+            c.i("andi", 6, 8, 3)
+            c.add(6, -1)
+            c.li(11, 2)
+            c.words.append(_branch(6, 11, 12))
+            c.add(7, 64)
+            c.li(6, 0)
+            c.r("add", 6, 6, 7)
+        _shl(c, 11, 6, 9)
+        c.r("add", 11, 11, 4)
+        c.li(7, 768)
+        c.r("mul", 13, 6, 7)
+        c.r("add", 13, 13, 5)
+        _ring_pointers(c)
+        with c.loop(7, 16):
+            for j in range(6):
+                c.i("ld", 14 + j, (13, 10, 27)[j // 2], 8 * (j % 2))
+            for j in range(3):
+                c.i("ld", 22 + j, 11, 8 * j)
+            _taps(c, True, keep_current=True, taps=range(3))
+            out4(c, 12, (26, 27, 28, 29))
+            for reg in (13, 10, 27):
+                c.add(reg, 48)
+            c.add(11, 32)
+    _shared_history(c, 3)
+    _shl(c, 9, 9, 8)
+    c.r("add", 3, 3, 9)
+    c.li(12, _HISTORY + 768)
+    with c.loop(7, 4):
+        for j in range(8):
+            c.i("ld", 14 + j, 12, j * 8)
+        for j in range(8):
+            _sd(c, 14 + j, 3, j * 8)
+        c.add(12, 64)
+        c.add(3, 64)
+    return tuple(c.words)
+
+
+def history_streams(modules, streams, local_values, workspace_size):
+    """The history, position and weights must survive all four projection stores."""
+    from .qwen35_vp import workspace
+
+    if workspace_size < workspace(256):
+        return set()
+
+    def span(t):
+        addr = t.buffer().ipu
+        return addr, addr + t.info.size
+
+    result = set()
+    for j in local_values:
+        i = j - 4
+        if i < 0 or streams.get(i) != 4:
+            continue
+        m = modules[j]
+        reads = [
+            span(m.get_dev_input("w")),
+            span(m.get_dev_input("position")),
+            span(m.get_dev_output("conv_state")),
+        ]
+        writes = [span(p.get_dev_output("y")) for p in modules[i:j]]
+        if not any(a < d and c < b for a, b in reads for c, d in writes):
+            result.add(i)
+    return result
+
+
+def schedule_history(blobs, streams, candidates, dots, workers, trimmed):
+    """Bind the producer and its immediate consumer only as a matched pair."""
+    from .qwen35_conv import normalized_conv
+    from .qwen35_layout import product
+
+    opts = dict(ring=True, packed_qk=True, local_v=True, local_k=True, folded=True)
+    expected = normalized_conv(**opts)
+    full = product(2048, resident=True, strided=True, burst=True)
+    out = list(blobs)
+    active = set()
+    for i, n in streams.items():
+        if (
+            n == 4
+            and i in candidates
+            and i not in workers
+            and i not in trimmed
+            and i + 5 in dots
+            and blobs[i] == full
+            and blobs[i + 4] == expected
+        ):
+            out[i + 4] = normalized_conv(**opts, precomputed=True)
+            active.add(i)
+    return out, active
