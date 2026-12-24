@@ -347,6 +347,7 @@ def _stream_projection(
     rows=4,
     compact=False,
     alternate_reads=False,
+    skip_top=False,
 ):
     """Convert A once. Fetch B for the next product while computing both K halves.
 
@@ -394,9 +395,12 @@ def _stream_projection(
                 store = (*store[:4], target, *store[5:])
             _strided(words, [*body, *done, store, *plan[end:]], constants)
             break
+        # Two paired vocabulary shards share A. Their descriptors have a
+        # selection binding between the fourth and fifth product.
+        index = i + 1 + int(skip_top and i >= 3)
         words.extend(
             [
-                _emit(Instruction("ld", 4, 3, None, 8 * (i + 1))),
+                _emit(Instruction("ld", 4, 3, None, 8 * index)),
                 _emit(Instruction("ld", 15, 4, None, 8)),
                 _emit(Instruction("srli", 15, 15, None, 6)),
             ]
@@ -535,6 +539,7 @@ def assemble(
     trim_mlp=False,
     compact_mlp=False,
     alternate_reads=False,
+    skip_top=False,
     worker=(),
     relative_worker=False,
     stream_pairs=False,
@@ -543,6 +548,7 @@ def assemble(
     if (
         type(projections) is not int
         or projections not in (1, 2, 4, 8)
+        or (skip_top and (projections != 8 or not worker or rows != 4))
         or (trim_mlp and projections not in (2, 4))
         or (compact_mlp and not (trim_mlp and projections == 4 and rows == 4))
         or (
@@ -701,6 +707,7 @@ def assemble(
                 rows=rows,
                 compact=compact_mlp,
                 alternate_reads=alternate_reads,
+                skip_top=skip_top,
             )
         elif strided:
             _strided(words, plan, constants)

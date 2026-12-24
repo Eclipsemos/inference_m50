@@ -168,6 +168,7 @@ def benchmark(
     compact_mlp=False,
     overlap_history=False,
     alternate_reads=False,
+    merge_vocab=False,
 ):
     model = TextModel(
         parallel_attention(load(path)),
@@ -186,7 +187,7 @@ def benchmark(
         overlap=True,
         early_vp=True,
         ring_conv=True,
-        scaled_linear=compact_mlp or overlap_history or alternate_reads,
+        scaled_linear=compact_mlp or overlap_history or alternate_reads or merge_vocab,
     )
     if (
         rounds < 2
@@ -218,8 +219,20 @@ def benchmark(
         trim_mlp=True,
         overlap=True,
         packed_qk=not packed_qk,
+        alternate_reads=merge_vocab,
     )
     p = model.greedy.linked
+    if merge_vocab:
+        if not p.options.get("alternate_reads"):
+            raise ValueError("Expected the scaled linear decoder with alternate reads")
+        candidate = ProfilePlan(p.blobs, p.modules, **dict(p.options, merge_vocab=True))
+        starts = [part.vocab_pairs for part in candidate.parts]
+        if sum(map(len, starts)) != 6:
+            raise ValueError("Expected six pairs of vocabulary shards")
+        result = measure(model, candidate, rounds, count)
+        if result["shared_slots"] != 1:
+            raise ValueError("Expected only the vocabulary segment to change")
+        return dict(result, starts=starts)
     if alternate_reads:
         if not p.options.get("compact_mlp"):
             raise ValueError("Expected a decoder with compact MLP tails")
@@ -292,6 +305,11 @@ if __name__ == "__main__":
     parser.add_argument("--tokens", type=int, default=32)
     variant = parser.add_mutually_exclusive_group()
     variant.add_argument(
+        "--merge-vocab",
+        action="store_true",
+        help="Test two adjacent paired vocabulary shards per projection stream",
+    )
+    variant.add_argument(
         "--alternate-reads",
         action="store_true",
         help="Alternate early weight reads between cores on scaled linear projections",
@@ -356,6 +374,7 @@ if __name__ == "__main__":
         compact_mlp=args.compact_mlp,
         overlap_history=args.overlap_history,
         alternate_reads=args.alternate_reads,
+        merge_vocab=args.merge_vocab,
     )
     after = rt.free_bytes(args.device)
     if before != after:
@@ -370,6 +389,7 @@ if __name__ == "__main__":
                     share_selection=not (
                         args.control
                         or args.compact_mlp
+                        or args.merge_vocab
                         or args.alternate_reads
                         or args.overlap_history
                         or args.pair_streams
@@ -386,6 +406,7 @@ if __name__ == "__main__":
                     compare_compact_mlp=args.compact_mlp,
                     compare_overlap_history=args.overlap_history,
                     compare_alternate_reads=args.alternate_reads,
+                    compare_merge_vocab=args.merge_vocab,
                     program_sha256=digest,
                     free_before=before,
                     free_after=after,

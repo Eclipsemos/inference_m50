@@ -1,0 +1,1 @@
+{"device":0,"command":"python3 -m conversion.verify_decode_plans $TEMP_MODEL --merge-vocab --rounds 4 --tokens 144 -o m476cli.json","status":"aborted","stdout":"0 0 35.326 35.294","error":"ValueError: Decode mismatch at round 0, prompt 1 (original vs scheduled) changed state history, keys, state, values"}

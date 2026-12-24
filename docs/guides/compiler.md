@@ -84,6 +84,14 @@ python -m conversion.verify_decode_plans paired567-d005.xh2 --alternate-reads --
 python -m conversion.compare_decode_rounds conversion/baselines/m432/long.jsonl reads.json
 ```
 
+在同一独立包上可用 `--merge-vocab` 测试合并相邻词表分片的实验调度。它保留双核交替预读，只替换词表所在的最后一段，要求匹配六对分片。长测曾出现输出 ID 相同但缓存摘要不同，日常生成默认关闭。若任一对结果不同，首条命令报错退出，不生成成功记录。
+
+```bash
+M50_RUNTIME=driver OPENBLAS_NUM_THREADS=1 taskset -c 4-7 python3 -m conversion.verify_decode_plans \
+  paired567-d005.xh2 --merge-vocab --rounds 6 --tokens 144 -o merge-vocab.json
+python3 -m conversion.compare_decode_rounds conversion/baselines/m432/long.jsonl merge-vocab.json
+```
+
 同一包可用[固定地址对照](../../conversion/verify_decode_plans.py)检查连续两对下投影的预读。`--pair-streams` 让第一组分别执行两对，第二组用双缓冲区。两组均使用相同的设备选词和分段边界，每对检查完整输出 ID 和缓存摘要。`starts` 记录每段内成功合并的起始下标。结果是直接解码时间，未包含 HTTP。测量见 [M11.172](../reports/qwen35/m11.md#m11172-双核下投影的双缓冲)。
 
 ```bash

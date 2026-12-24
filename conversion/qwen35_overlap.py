@@ -63,6 +63,75 @@ def schedule(blobs, modules, streams):
     return result
 
 
+def vocabulary_pairs(blobs, modules, streams, jobs):
+    """Match 14 paired shards after the first shard with residual weights.
+
+    Each merged stream crosses one top descriptor. Its two selections run
+    during the following stream, extending both sets of score lifetimes.
+    Require private score storage across the entire run, including the
+    preceding top's inputs and all the per-shard result slots.
+    """
+    from .qwen35_layout import product
+
+    starts = sorted(jobs)
+    if len(starts) != 14 or starts != [starts[0] + 5 * i for i in range(14)]:
+        return ()
+    first = starts[0]
+    if first < 1 or starts[-1] + 4 >= len(blobs):
+        return ()
+    full = product(2048, resident=True, strided=True, burst=True)
+    source = (
+        modules[first].get_dev_input("a").buffer().ipu if blobs[first] == full else None
+    )
+    if source is None:
+        return ()
+
+    def span(t):
+        addr = t.buffer().ipu
+        return addr, addr + t.info.size
+
+    slots = []
+    reads = []
+    for j in range(15):
+        index = first + j * 5 - 1
+        op = modules[index]
+        if blobs[index] != top(SIZES, j * sum(SIZES), paired=bool(j)) or getattr(
+            op, "_previous_top", None
+        ) != (j * sum(SIZES), bool(j)):
+            return ()
+        slots.append(span(op.get_dev_output("best")))
+        if not j:
+            reads.extend(span(op.get_dev_input(k)) for k in op.inputs)
+            continue
+        start = index - 4
+        if streams.get(start) != 4 or len(op.inputs) != 4:
+            return ()
+        for k, name in enumerate(op.inputs):
+            mod = modules[start + k]
+            if (
+                blobs[start + k] != full
+                or mod.get_dev_input("a").buffer().ipu != source
+            ):
+                return ()
+            reads.extend(span(mod.get_dev_input(arg)) for arg in ("a", "b"))
+            score = span(mod.get_dev_output("y"))
+            if score != span(op.get_dev_input(name)):
+                return ()
+            slots.append(score)
+    slots.sort()
+    if any(a[1] > b[0] for a, b in zip(slots, slots[1:])):
+        return ()
+    if any(a < d and c < b for a, b in slots for c, d in reads):
+        return ()
+    # Leave the first worker and the last four products at their original
+    # widths. Each pair can then hand off both tops to a subsequent worker.
+    pairs = tuple(starts[1:-1:2])
+    # On staggered tables the first page has a copy through entry 70.
+    if any(i < 64 and i + 8 > 70 for i in pairs):
+        return ()
+    return pairs
+
+
 @lru_cache(None)
 def dot_worker():
     """Read Q through the history binding two entries ahead. K is hart-local."""

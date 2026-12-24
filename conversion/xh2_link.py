@@ -228,6 +228,7 @@ def _split_code(
     trim_mlp=False,
     compact_mlp=False,
     alternate_reads=False,
+    skip_top=False,
     worker=(),
     relative_worker=False,
     stream_pairs=False,
@@ -269,6 +270,7 @@ def _split_code(
         trim_mlp=trim_mlp,
         compact_mlp=compact_mlp,
         alternate_reads=alternate_reads,
+        skip_top=skip_top,
         worker=worker,
         relative_worker=relative_worker,
         stream_pairs=stream_pairs,
@@ -427,7 +429,8 @@ def _staggered_table(tables, cycles=None):
     if cycles is not None:
         entries[0] = cycles.ipu
     addresses = [t.ipu for t in tables]
-    # A stream starting below 64 can look ahead up to seven entries.
+    # A regular stream starting below 64 can look ahead seven entries.
+    # A merged vocabulary stream can reach eight, but must end by entry 70.
     # A worker starting at 64 reads entry 63 using a negative displacement.
     # Copy both sides of the boundary, retaining the original entry order.
     entries[64 : 64 + min(71, len(tables))] = addresses[:71]
@@ -452,6 +455,34 @@ def _cycle_stamp(count, index, *, stagger=False):
     )
 
 
+def _combine_vocab(streams, workers, starts, skip, stagger):
+    """Return workers and stream widths without changing the IO table."""
+    from .qwen35_overlap import paired_offsets
+
+    widths = dict(streams)
+    jobs = dict(workers)
+    for i in starts:
+        if any(streams.get(k) != 4 or k not in jobs for k in (i, i + 5, i + 10)):
+            raise ValueError("Expected three complete vocabulary streams")
+        # The first four products and the next four are separated by top.
+        # The staggered table has copies up to entry 70 on the lower page.
+        if stagger and i < 64 and i + 8 > 70:
+            raise ValueError("Missing staggered vocabulary descriptor")
+        first = jobs.pop(i + 5)
+        second = jobs[i + 10]
+        if first not in paired_offsets() or second not in paired_offsets():
+            raise ValueError("Expected paired selection workers")
+        offset = _io_offset(i + 4, stagger) - _io_offset(i + 10, stagger)
+        jobs[i + 10] = (
+            _emit(Instruction("ld", 6, 3, None, offset)),
+            *first[1:],
+            *second,
+        )
+        skip.add(i + 5)
+        widths[i] = 8
+    return jobs, widths
+
+
 def link(
     blobs,
     *,
@@ -465,6 +496,7 @@ def link(
     alternate_reads=False,
     indexed=False,
     workers=None,
+    vocab_pairs=(),
     early_dot=False,
     history_candidates=(),
     share_selection=False,
@@ -551,6 +583,8 @@ def link(
             blobs, streams, history_candidates, dots, workers, trimmed
         )
     widths = {**streams, **dict.fromkeys(pair_streams, 4)}
+    if vocab_pairs:
+        workers, widths = _combine_vocab(widths, workers, vocab_pairs, skip, stagger)
     parts = []
     cache = {}
     routines = {}
@@ -599,7 +633,16 @@ def link(
             and counts[data, dual, count, trim] > 1
             and (i not in workers or start is not None)
         )
-        key = data, more and not shared, dual, count, trim, worker, start is not None
+        key = (
+            data,
+            more and not shared,
+            dual,
+            count,
+            trim,
+            worker,
+            start is not None,
+            i in vocab_pairs,
+        )
         if key not in cache:
             image = pairs.get(i)
             if i in pair_streams:
@@ -613,6 +656,7 @@ def link(
                     trim_mlp=trim,
                     compact_mlp=compact_mlp and trim and count == 4,
                     alternate_reads=alternate_reads and count > 1,
+                    skip_top=i in vocab_pairs,
                     worker=worker,
                     relative_worker=start is not None,
                 )
@@ -815,6 +859,7 @@ class Linked:
         trim_mlp=False,
         compact_mlp=False,
         alternate_reads=False,
+        merge_vocab=False,
         share_selection=False,
         indexed=False,
         timeout_us=8_000_000,
@@ -874,11 +919,17 @@ class Linked:
 
         workers = schedule(blobs, modules, self.streams)
         self.overlapped = len(workers)
+        self.vocab_pairs = ()
+        if merge_vocab and workers and not share_selection:
+            from .qwen35_overlap import vocabulary_pairs
+
+            self.vocab_pairs = vocabulary_pairs(blobs, modules, self.streams, workers)
         code = rt._upload(
             self.device,
             link(
                 blobs,
                 workers=workers,
+                vocab_pairs=self.vocab_pairs,
                 early_dot=bool(self.local_values),
                 history_candidates=history_streams(
                     modules, self.streams, self.local_values, self.workspace.size
@@ -995,6 +1046,7 @@ class Segmented:
         trim_mlp=False,
         compact_mlp=False,
         alternate_reads=False,
+        merge_vocab=False,
         share_selection=False,
         indexed=False,
         trace_cycles=False,
@@ -1033,6 +1085,7 @@ class Segmented:
                 trim_mlp=trim_mlp,
                 compact_mlp=compact_mlp,
                 alternate_reads=alternate_reads,
+                merge_vocab=merge_vocab,
                 share_selection=share_selection,
                 indexed=indexed,
                 timeout_us=8_000_000 // len(segments),

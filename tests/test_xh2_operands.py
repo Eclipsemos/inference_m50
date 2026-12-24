@@ -7,7 +7,7 @@ from conversion.qwen35_layout import product
 from conversion.graph import _layout
 
 
-def replay(words, const, count=1):
+def replay(words, const, count=1, *, skip_top=False):
     mem = {v: k for k, v in const.items()}
     regs = {0: 0, 14: 123456, 15: 654321, 16: 111111, 17: 222222}
     for j in range((len(mem) + 255) // 256):
@@ -17,7 +17,7 @@ def replay(words, const, count=1):
     regs[3] = 1 << 20
     for j in range(1, count):
         table = (2 << 20) + j * 64
-        mem[regs[3] + 8 * j] = table
+        mem[regs[3] + 8 * (j + int(skip_top and j >= 4))] = table
         mem[table] = (123456 + 10000 * j) * 64
         mem[table + 8] = (654321 + 100000 * j) * 64
         mem[table + 16] = (111111 + 10000 * j) * 64

@@ -164,6 +164,32 @@ class SharedCodeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "compact MLP"):
                 vp.benchmark(None, 0, 2, 8, False, alternate_reads=True)
 
+    def test_merge_vocab_compares_only_the_last_segment(self):
+        from conversion import verify_decode_plans as vp
+
+        base = SimpleNamespace(blobs=[], modules=[], options={"alternate_reads": True})
+        tail = SimpleNamespace(vocab_pairs=(6, 16, 26, 36, 46, 56))
+        candidate = SimpleNamespace(parts=[SimpleNamespace(vocab_pairs=()), tail])
+        with (
+            patch.object(vp, "load"),
+            patch.object(vp, "parallel_attention"),
+            patch.object(vp, "TextModel", return_value=Mock(capacity=256)) as build,
+            patch.object(vp, "ProfilePlan", return_value=candidate) as plan,
+            patch.object(
+                vp, "Greedy", return_value=SimpleNamespace(linked=base)
+            ) as bind,
+            patch.object(vp, "measure", return_value=dict(shared_slots=1)) as test,
+        ):
+            result = vp.benchmark(None, 0, 2, 8, False, merge_vocab=True)
+            self.assertTrue(build.call_args.kwargs["scaled_linear"])
+            self.assertTrue(bind.call_args.kwargs["alternate_reads"])
+            plan.assert_called_once_with([], [], alternate_reads=True, merge_vocab=True)
+            self.assertEqual(result["starts"], [(), tail.vocab_pairs])
+            self.assertIs(test.call_args.args[1], candidate)
+            tail.vocab_pairs = ()
+            with self.assertRaisesRegex(ValueError, "six pairs"):
+                vp.benchmark(None, 0, 2, 8, False, merge_vocab=True)
+
     def test_alternate_and_check_results(self):
         model = SimpleNamespace(greedy=SimpleNamespace(linked=self.a))
         result = dict(seconds=[1, 0.5], tokens=[1, 2], state={"a": 1})
