@@ -91,6 +91,19 @@ class LinkTests(unittest.TestCase):
             [slice(0, 121), slice(121, 240)],
         )
 
+    def test_buffered_pair_cuts(self):
+        segments = [slice(0, 121), slice(121, 241), slice(241, 362)]
+        xl._keep_buffered_pairs(segments, {119, 239})
+        self.assertEqual(segments, [slice(0, 119), slice(119, 239), slice(239, 362)])
+        for width, cut in [(126, 119), (127, 121)]:
+            segments = [slice(0, 121), slice(121, 121 + width)]
+            xl._keep_buffered_pairs(segments, {119})
+            self.assertEqual(segments, [slice(0, cut), slice(cut, 121 + width)])
+        # Two consecutive pairs with overlapping tensors are not buffered.
+        segments = [slice(0, 121), slice(121, 241)]
+        xl._keep_buffered_pairs(segments, {117, 121})
+        self.assertEqual(segments, [slice(0, 121), slice(121, 241)])
+
     def test_relocation(self):
         single = lookup(128, 1024)
         te = product(512)

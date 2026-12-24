@@ -900,6 +900,17 @@ def _stream_segments(count, pairs, streams):
             start = end
 
 
+def _keep_buffered_pairs(segments, buffered):
+    """Move the first pair to the next launch if a cut splits a double buffer."""
+    for i, following in enumerate(segments[1:]):
+        current = segments[i]
+        start = current.stop - 2
+        if start in buffered and following.stop - start <= 128:
+            # Keep all later cuts fixed and stay within the staggered IO table.
+            segments[i] = slice(current.start, start)
+            segments[i + 1] = slice(start, following.stop)
+
+
 class Segmented:
     """One ordered driver group of shorter kernels for batched greedy decode."""
 
@@ -935,6 +946,8 @@ class Segmented:
             layouts = _stream_layouts(blobs, modules) if stream_mlp else blobs
             streams = find_streams(layouts, modules)
             segments = list(_stream_segments(len(blobs), pairs, streams))
+            if pairs and stream_pairs and len(segments) > 1:
+                _keep_buffered_pairs(segments, _pair_streams(blobs, modules, pairs))
         else:
             segments = list(_segments(len(blobs), pairs))
         self.parts = [
