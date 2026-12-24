@@ -191,8 +191,13 @@ class OperandTests(unittest.TestCase):
                 )
 
     def test_streamed_operands(self):
+        for rows in (4, 16):
+            with self.subTest(rows=rows):
+                self._check_streamed_operands(rows)
+
+    def _check_streamed_operands(self, rows):
         opts = dict(
-            rows=4,
+            rows=rows,
             local_rows=True,
             trim_rows=True,
             prepacked=True,
@@ -207,11 +212,15 @@ class OperandTests(unittest.TestCase):
         ]
         for count, trim in ((2, False), (4, False), (8, False), (2, True), (4, True)):
             pool = cg._strided_pool(
-                plans + (tails[16::4] if trim else []) + list(cg._stream_constants())
+                plans
+                + (tails[16::4] if trim else [])
+                + list(cg._stream_constants(opts["rows"]))
             )
             for h, plan in enumerate(plans):
                 words = []
-                cg._stream_projection(words, plan, pool, h, count, trim_mlp=trim)
+                cg._stream_projection(
+                    words, plan, pool, h, count, trim_mlp=trim, rows=opts["rows"]
+                )
                 actual = replay(words, pool, count)
 
                 # Resolve each projection's physical bindings independently.
@@ -246,7 +255,7 @@ class OperandTests(unittest.TestCase):
         for kw in (
             dict(projections=3),
             dict(projections=8, trim_mlp=True),
-            dict(projections=2, rows=16),
+            dict(projections=2, rows=8),
             dict(projections=2, direct_cols=1024),
             dict(projections=2, staged=False),
         ):

@@ -769,6 +769,7 @@ class TextModel:
             or not 1 <= self.group_size <= MAX_GROUP_SIZE
         ):
             raise ValueError("Invalid launch group size")
+        self.stream_prefill = scaled_linear and self.trim_mlp
         self.prefill_steps = None
         scaled_rows = scaled_rows or scaled_linear
         if two_rows or scaled_rows:
@@ -817,6 +818,7 @@ class TextModel:
                 staged=self.staged,
                 indexed=self.indexed,
                 original_steps=self.prefill_steps,
+                stream=self.stream_prefill,
             )
 
         pipe = self.session.pipelines[0]

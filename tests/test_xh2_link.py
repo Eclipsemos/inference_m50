@@ -187,6 +187,21 @@ class LinkTests(unittest.TestCase):
         d = formatted(2048, resident=True, strided=True, burst=True)
         mods = [mod(0, 128 * i + 64, 128 * i + 128) for i in range(14)]
         self.assertEqual(xl.find_streams([d] * 14, mods), {0: 8, 8: 4, 12: 2})
+        pre, end = (
+            formatted(n, 4, resident=True, strided=True, burst=True)
+            for n in (2048, 1536)
+        )
+        self.assertEqual(xl.find_streams([pre, pre], mods[:2]), {})
+        self.assertEqual(xl.find_streams([d, pre], mods[:2], chunk=4), {})
+        q = set()
+        group = xl._stream_layouts([pre, end, pre, end], mods[:4], quartets=q, chunk=4)
+        self.assertEqual(q, {0})
+        self.assertEqual(group, [pre] * 4)
+        streams = xl.find_streams(group, mods[:4], chunk=4)
+        self.assertEqual(streams, {0: 4})
+        self.assertTrue(xl.link(group, staged=True, streams=streams, trimmed=q))
+        with self.assertRaises(ValueError):
+            xl.link([pre, d], staged=True, streams={0: 2})
         for m in (
             mod(64, 256, 320),
             mod(0, 128, 320),

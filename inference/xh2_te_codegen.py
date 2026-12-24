@@ -293,7 +293,7 @@ def _stream_load(core, tile, slot, slab, groups):
     return [move(lo), wait, move(hi)], (60, 0x163)
 
 
-def _stream_body(core, tile, slot, groups):
+def _stream_body(core, tile, slot, groups, rows=4):
     from .xh2_te import _sync, _paired_groups
 
     delta = _B_WINDOWS[slot] - _B_WINDOWS[0]
@@ -301,7 +301,7 @@ def _stream_body(core, tile, slot, groups):
         if half:
             yield (60, 7)
             yield from _sync(core, tile)
-        for row in _paired_groups(core, tile, half, groups, 4):
+        for row in _paired_groups(core, tile, half, groups, rows):
             if row[0] == 44 and row[2] >= _B_WINDOWS[0]:
                 # Adjust both source fields, leaving the zero padding alone.
                 row = (*row[:2], row[2] + delta, row[3], row[4] + (delta >> 2))
@@ -309,7 +309,7 @@ def _stream_body(core, tile, slot, groups):
 
 
 @lru_cache(None)
-def _stream_constants():
+def _stream_constants(rows=4):
     """Cover both windows and both source slabs, including the swapped MLP tail."""
     extra = []
     for core in (0, 1):
@@ -319,12 +319,16 @@ def _stream_constants():
                     for groups in (4, 8):
                         loads, wait = _stream_load(core, tile, slot, slab, groups)
                         extra.append(
-                            (*loads, wait, *_stream_body(core, tile, slot, groups))
+                            (
+                                *loads,
+                                wait,
+                                *_stream_body(core, tile, slot, groups, rows),
+                            )
                         )
     return tuple(extra)
 
 
-def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False):
+def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False, rows=4):
     """Convert A once. Fetch B for the next product while computing both K halves.
 
     x3 points into the linked IO table, x4 holds the next binding. x2
@@ -364,7 +368,7 @@ def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False):
     _strided(words, [*plan[:begin], *first, wait, *sync, start], constants)
     for i in range(count):
         slab, groups = block(i)
-        body = list(_stream_body(core, tile, i % 2, groups))
+        body = list(_stream_body(core, tile, i % 2, groups, rows))
         if i == count - 1:
             if slab != core:
                 target = Address(2, store[4].addend + (slab - core) * 32)
@@ -514,7 +518,7 @@ def assemble(
             and (
                 not staged
                 or not strided
-                or rows != 4
+                or rows not in (4, 16)
                 or direct_cols != 2048
                 or split_cores
             )
@@ -559,7 +563,7 @@ def assemble(
             list(
                 program(
                     h,
-                    rows=4,
+                    rows=rows,
                     local_rows=True,
                     trim_rows=True,
                     prepacked=True,
@@ -572,7 +576,7 @@ def assemble(
             for h in range(16, 32, 4)
         ]
     if projections > 1 or stream_pairs:
-        pool_plans = [*pool_plans, *_stream_constants()]
+        pool_plans = [*pool_plans, *_stream_constants(rows)]
     constants = (
         _strided_pool(pool_plans)
         if strided
@@ -608,7 +612,7 @@ def assemble(
     calls = []
     if relative_worker and not worker:
         raise ValueError("Missing relative selection worker")
-    if worker and (projections not in (4, 8) or trim_mlp):
+    if worker and (rows != 4 or projections not in (4, 8) or trim_mlp):
         raise ValueError("Expected a full vocabulary stream")
     for hart, plan in enumerate(plans):
         if n == LARGE:
@@ -646,7 +650,7 @@ def assemble(
             _stream_pairs(words, plan, constants, hart)
         elif projections > 1:
             _stream_projection(
-                words, plan, constants, hart, projections, trim_mlp=trim_mlp
+                words, plan, constants, hart, projections, trim_mlp=trim_mlp, rows=rows
             )
         elif strided:
             _strided(words, plan, constants)

@@ -277,20 +277,20 @@ def _pair_streams(blobs, modules, pairs):
     return starts
 
 
-def _stream_layouts(blobs, modules, *, quartets=None, doublets=None):
+def _stream_layouts(blobs, modules, *, quartets=None, doublets=None, chunk=1):
     """Normalize the mixed widths of four original or two paired MLP projections."""
     from .qwen35_layout import product
     from .graph import _layout
 
     full, tail = (
-        product(n, resident=True, strided=True, burst=True) for n in (2048, 1536)
+        product(n, chunk, resident=True, strided=True, burst=True) for n in (2048, 1536)
     )
     (a, b), (y,) = _layout(full)
     (other_a, other_b), (other_y,) = _layout(tail)
     if (
         (a, b) != (other_a, other_b)
-        or y[1].shape != (1, 4, 2048)
-        or other_y[1].shape != (1, 4, 1536)
+        or y[1].shape != (1, 4 * chunk, 2048)
+        or other_y[1].shape != (1, 4 * chunk, 1536)
         or y[1].stride != other_y[1].stride
         or y[1].size != other_y[1].size
         or y[1].dtype != other_y[1].dtype
@@ -310,7 +310,7 @@ def _stream_layouts(blobs, modules, *, quartets=None, doublets=None):
         ):
             continue
         # Both weights are stored in two complete slabs and Y already
-        # occupies four physical rows of 2048 FP16 elements. Consumers
+        # occupies full physical rows of 2048 FP16 elements. Consumers
         # retain the original logical widths and never read padding.
         out[i + 1] = out[i + 3] = full
         if quartets is not None:
@@ -335,11 +335,11 @@ def _stream_layouts(blobs, modules, *, quartets=None, doublets=None):
     return out
 
 
-def find_streams(blobs, modules):
+def find_streams(blobs, modules, *, chunk=1):
     """Group consecutive full-width projections with one shared activation."""
     from .qwen35_layout import product
 
-    target = product(2048, resident=True, strided=True, burst=True)
+    target = product(2048, chunk, resident=True, strided=True, burst=True)
     streams = {}
     i = 0
     while i < len(blobs):
@@ -440,7 +440,9 @@ def link(
     if streams:
         from .qwen35_layout import product
 
-        target = product(2048, resident=True, strided=True, burst=True)
+        targets = {
+            product(2048, k, resident=True, strided=True, burst=True) for k in (1, 4)
+        }
         for i, n in sorted(streams.items()):
             if (
                 not staged
@@ -449,9 +451,10 @@ def link(
                 or type(i) is not int
                 or i < 0
                 or i + n > len(blobs)
+                or blobs[i] not in targets
                 or i in skip
                 or any(
-                    blobs[j] != target or j in pairs or j - 1 in pairs
+                    blobs[j] != blobs[i] or j in pairs or j - 1 in pairs
                     for j in range(i, i + n)
                 )
             ):
@@ -734,6 +737,7 @@ class Linked:
         share_selection=False,
         indexed=False,
         timeout_us=8_000_000,
+        stream_chunk=1,
         trace_cycles=False,
     ):
         if not modules or len(blobs) != len(modules):
@@ -767,14 +771,18 @@ class Linked:
             if pairs and staged and stream_projections and stream_pairs
             else set()
         )
+        if stream_chunk not in (1, 4):
+            raise ValueError("Expected one or four positions per projection stream")
         quartets = set()
         doublets = set()
         if staged and stream_projections and stream_mlp:
             blobs = _stream_layouts(
-                blobs, modules, quartets=quartets, doublets=doublets
+                blobs, modules, quartets=quartets, doublets=doublets, chunk=stream_chunk
             )
         self.streams = (
-            find_streams(blobs, modules) if staged and stream_projections else {}
+            find_streams(blobs, modules, chunk=stream_chunk)
+            if staged and stream_projections
+            else {}
         )
         self.trimmed = {i for i in quartets if trim_mlp and self.streams.get(i) == 4}
         self.trimmed.update(

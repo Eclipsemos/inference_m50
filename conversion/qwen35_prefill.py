@@ -315,6 +315,7 @@ class Prefill:
         staged=False,
         indexed=False,
         original_steps=None,
+        stream=False,
     ):
         if type(chunk) is not int or chunk not in CHUNKS:
             raise ValueError("Invalid chunk size")
@@ -414,7 +415,18 @@ class Prefill:
             from .xh2_link import Linked
 
             self.linked = Linked(
-                blobs, modules, dual=dual, reuse=reuse, staged=staged, indexed=indexed
+                blobs,
+                modules,
+                dual=dual,
+                reuse=reuse,
+                staged=staged,
+                indexed=indexed,
+                stream_projections=stream,
+                stream_mlp=stream,
+                trim_mlp=stream,
+                stream_chunk=chunk,
+                local_values=False,
+                local_residuals=False,
             )
         self.groups = list(launch_groups(modules, group_size))
         self.prepared = True
