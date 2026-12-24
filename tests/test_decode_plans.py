@@ -128,12 +128,34 @@ class SharedCodeTests(unittest.TestCase):
         ):
             report = measure(model, self.b, 2, 2)
         self.assertEqual([p["first"] for p in report["pairs"]], [0, 1, 1, 0])
-        for changed in [dict(tokens=[1, 3]), dict(state={"a": 2})]:
+        for changed, reason in [
+            (dict(tokens=[1, 3]), "first differing token 2"),
+            (dict(tokens=[1]), "first differing token 2"),
+            (dict(state={"a": 2}), "changed state a"),
+            (dict(state={"keys": 2}), "changed state a, keys"),
+        ]:
             with (
                 patch(
                     "conversion.verify_decode_plans.sample",
                     side_effect=[result, result | changed],
                 ),
-                self.assertRaisesRegex(ValueError, "Decode mismatch"),
+                self.assertRaisesRegex(ValueError, "original vs scheduled.*" + reason),
             ):
                 measure(model, self.b, 2, 2)
+
+    def test_detect_drift_even_if_both_plans_agree(self):
+        model = SimpleNamespace(greedy=SimpleNamespace(linked=self.a))
+        result = dict(seconds=[1, 0.5], tokens=[1, 2], state={"history": 1})
+        changed = result | dict(state={"history": 2})
+        with (
+            patch(
+                "conversion.verify_decode_plans.sample",
+                side_effect=[result] * 4 + [changed] * 2,
+            ),
+            patch("builtins.print"),
+            self.assertRaisesRegex(
+                ValueError,
+                "round 1, prompt 0 .*original vs round 0.*changed state history",
+            ),
+        ):
+            measure(model, self.b, 2, 2)

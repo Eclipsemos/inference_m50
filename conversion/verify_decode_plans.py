@@ -85,10 +85,36 @@ class SharedCode:
             self.plan.launches = previous
 
 
+def _check_decode(reference, actual, r, j, comparison):
+    if (
+        reference["tokens"] == actual["tokens"]
+        and reference["state"] == actual["state"]
+    ):
+        return
+    left, right = reference["tokens"], actual["tokens"]
+    details = []
+    if left != right:
+        position = next(
+            (i for i, (a, b) in enumerate(zip(left, right), 1) if a != b),
+            min(len(left), len(right)) + 1,
+        )
+        details.append(f"first differing token {position}")
+    x, y = reference["state"], actual["state"]
+    if x != y:
+        changed = sorted(
+            k for k in x.keys() | y.keys() if k not in x or k not in y or x[k] != y[k]
+        )
+        details.append("changed state " + ", ".join(changed))
+    raise ValueError(
+        f"Decode mismatch at round {r}, prompt {j} ({comparison}) " + ", ".join(details)
+    )
+
+
 def measure(model, candidate, rounds, count):
     plan = model.greedy.linked
     shared = SharedCode(plan, candidate)
     pairs = []
+    references = {}
     for r in range(rounds):
         for j, ids in enumerate(PROMPTS):
             first = (r + j) % 2
@@ -97,8 +123,11 @@ def measure(model, candidate, rounds, count):
                 with shared.use(i):
                     values[i] = sample(model, ids, count, True)
             a, b = values
-            if a["tokens"] != b["tokens"] or a["state"] != b["state"]:
-                raise ValueError(f"Decode mismatch at round {r}, prompt {j}")
+            # A pair can agree even when both drifted since the first round.
+            if r:
+                _check_decode(references[j], a, r, j, "original vs round 0")
+            _check_decode(a, b, r, j, "original vs scheduled")
+            references.setdefault(j, a)
             pairs.append(dict(original=a, scheduled=b, first=first))
             print(
                 r,
