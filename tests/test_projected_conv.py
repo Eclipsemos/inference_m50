@@ -354,6 +354,8 @@ class ProjectedConvTests(unittest.TestCase):
             normalized_conv(ring=True, packed_qk=True, local_v=True, local_k=True)
         with self.assertRaises(ValueError):
             _vp_history(True, local_k=True)
+        with self.assertRaises(ValueError):
+            _vp_history(True, local_v=True, dot_ready=True)
         self._check_private_stripes(gate=False, folded=True)
 
     def test_local_values(self):
@@ -457,6 +459,29 @@ class ProjectedConvTests(unittest.TestCase):
                 )
             ]
             return visits, events
+
+        from conversion.qwen35_overlap import schedule_dots
+
+        shifted, dots = schedule_dots(new)
+        self.assertEqual(dots, {1} if folded else set())
+        if folded:
+            for i in range(4):
+                broken = new.copy()
+                broken[i] = b"unknown"
+                self.assertEqual(schedule_dots(broken), (broken, set()))
+            self.assertEqual(shifted[:3], new[:3])
+            self.assertNotEqual(shifted[3], new[3])
+            self.assertEqual(_layout(shifted[3]), _layout(new[3]))
+            early = link(new, indexed=True, staged=True, early_dot=True)
+            self.assertNotEqual(early, images[1])
+            for hart in range(32):
+                self.assertEqual(trace(early, hart, 14), trace(images[1], hart, 14))
+            # Use the overlapped path for the remaining state and boundary checks.
+            images[1] = early
+        else:
+            self.assertEqual(
+                link(new, indexed=True, staged=True, early_dot=True), images[1]
+            )
 
         if folded and not gate:
             from conversion.qwen35_vp import workspace

@@ -612,8 +612,18 @@ def assemble(
     calls = []
     if relative_worker and not worker:
         raise ValueError("Missing relative selection worker")
-    if worker and (rows != 4 or projections not in (4, 8) or trim_mlp):
-        raise ValueError("Expected a full vocabulary stream")
+    if worker:
+        control = (
+            direct_cols == 32
+            and staged
+            and projections == 1
+            and not relative_worker
+            and not split_cores
+        )
+        if rows != 4 or (projections not in (4, 8) and not control) or trim_mlp:
+            raise ValueError(
+                "Expected a vocabulary stream or a staged control projection"
+            )
     for hart, plan in enumerate(plans):
         if n == LARGE:
             symbols.append((4 * len(words), f"hart_{hart}"))

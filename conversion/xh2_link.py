@@ -432,6 +432,7 @@ def link(
     trimmed=(),
     indexed=False,
     workers=None,
+    early_dot=False,
     share_selection=False,
     trace_cycles=False,
     stagger=False,
@@ -503,6 +504,11 @@ def link(
         ):
             raise ValueError("Expected independent worker preceding a full stream")
         skip.add(i - 1)
+    dots = set()
+    if staged and early_dot:
+        from .qwen35_overlap import schedule_dots, dot_worker
+
+        blobs, dots = schedule_dots(blobs)
     widths = {**streams, **dict.fromkeys(pair_streams, 4)}
     parts = []
     cache = {}
@@ -539,7 +545,7 @@ def link(
         dual = i in pairs
         more = i + widths.get(i, 2 if dual else 1) < len(blobs)
         trim = i in trimmed
-        worker = workers.get(i, ())
+        worker = dot_worker() if i in dots else workers.get(i, ())
         start = offsets.get(worker) if more else None
         if start is not None:
             worker = relative_worker()
@@ -589,7 +595,7 @@ def link(
                 _emit(Instruction("addi", 3, 6, None, offset - hi)),
                 _emit(Instruction("ld", 6, 3, None, 0)),
             )
-            if count > 1
+            if count > 1 or worker
             else (_emit(Instruction("ld", 6, 6, None, offset - hi)), 0x13)
         )
         header = (
@@ -824,6 +830,7 @@ class Linked:
             link(
                 blobs,
                 workers=workers,
+                early_dot=bool(self.local_values),
                 share_selection=share_selection,
                 pairs=pairs,
                 pair_streams=self.pair_streams,

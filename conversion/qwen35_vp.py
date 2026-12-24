@@ -187,6 +187,7 @@ def dots(
     packed_qk=False,
     local_gate=False,
     local_k=False,
+    dot_ready=False,
 ):
     from .qwen35_history import _pairs, _compress, _current_dot, _wide_update
 
@@ -231,21 +232,22 @@ def dots(
             c.add(21, 16)
             c.add(6, 16)
     c.words.extend(_issue(_barrier(), {}))
-    # Lanes 1 and 3 compute current Q.K while lane 0 issues both VP streams.
-    # Valid positions use at most capacity-1 scaled pairs. The last 8 bytes
-    # are private to this head and never written by the scaling loop.
-    c.i("andi", 27, 28, 1)
-    skip = len(c.words)
-    c.words.append(0)
-    if local_k:
-        from .qwen35_te import STACK_TOP
+    if not dot_ready:
+        # Lanes 1 and 3 compute current Q.K while lane 0 issues both VP streams.
+        # Valid positions use at most capacity-1 scaled pairs. The last 8 bytes
+        # are private to this head and never written by the scaling loop.
+        c.i("andi", 27, 28, 1)
+        skip = len(c.words)
+        c.words.append(0)
+        if local_k:
+            from .qwen35_te import STACK_TOP
 
-        c.li(11, STACK_TOP - 512)
-    _current_dot(c)
-    c.li(7, workspace(capacity) // 16 - 8)
-    c.r("add", 7, 18, 7)
-    c.store(30, 7)
-    _skip(c, skip, 27)
+            c.li(11, STACK_TOP - 512)
+        _current_dot(c)
+        c.li(7, workspace(capacity) // 16 - 8)
+        c.r("add", 7, 18, 7)
+        c.store(30, 7)
+        _skip(c, skip, 27)
     _dispatch(c, capacity)
     c.words.extend(_issue(_barrier(), {}))
     c.add(18, 512)
