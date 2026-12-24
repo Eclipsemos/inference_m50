@@ -21,7 +21,17 @@ def snapshot(model):
     }
 
 
-def replay(model, reference, rounds):
+def _changes(now, baseline, length):
+    if now is baseline:
+        return {}
+    return {
+        key: locate(key, offsets, length)
+        for key in now
+        if (offsets := np.flatnonzero(now[key] != baseline[key])).size
+    }
+
+
+def replay(model, reference, rounds, *, check_prefill=False):
     ids, expected = reference["ids"], reference["tokens"]
     length = len(ids) + len(expected) - 1
     if not ids or not expected or rounds < 1 or length > model.capacity:
@@ -29,27 +39,36 @@ def replay(model, reference, rounds):
     inputs = [ids[-1], *expected[:-1]]
     records = []
     baseline = None
+    pending = None
+    prefix = None
     for j in range(rounds):
         model.reset()
         model.prefill(ids[:-1])
+        extra = {}
+        if check_prefill and len(ids) > 1:
+            # No historical prefill digest is required. Compare with round 0
+            # to catch drift, without assuming the first prefill was correct.
+            before = snapshot(model)
+            if prefix is None:
+                prefix = before
+            extra["prefill_state"] = state_digests(model, captured=before)
+            extra["prefill_changes_vs_first"] = _changes(before, prefix, len(ids) - 1)
+            del before
         begin = perf_counter()
         tokens = [model.next_token(t) for t in inputs]
         elapsed = perf_counter() - begin
         now = snapshot(model)
-        state = state_digests(model)
+        state = state_digests(model, captured=now)
         match = state == reference["state"]
         if baseline is None and match:
             baseline = now
-        # Never use a failed first round as the known-good cache.
-        changes = (
-            None
-            if baseline is None
-            else {
-                key: locate(key, offsets, length)
-                for key in now
-                if (offsets := np.flatnonzero(now[key] != baseline[key])).size
-            }
-        )
+            if pending is not None:
+                records[0]["changes"] = _changes(pending, baseline, length)
+                pending = None
+        elif j == 0:
+            # Retain at most one failed snapshot until a verified one arrives.
+            pending = now
+        changes = None if baseline is None else _changes(now, baseline, length)
         diff = [
             i
             for i, (a, b) in enumerate(zip(tokens, expected, strict=True), 1)
@@ -65,12 +84,36 @@ def replay(model, reference, rounds):
                 diff=diff,
                 changes=changes,
                 match=match,
+                **extra,
             )
         )
     return dict(ids=ids, records=records)
 
 
-def benchmark(path, device, reference, rounds):
+def select_reference(trace, pair):
+    """Select a paired run or a consistent control from a randomized short test."""
+    if "pairs" in trace:
+        entries = [p["original"] for p in trace["pairs"]]
+    else:
+        from .compare_decode_rounds import audit
+
+        # A board trace can include invalid candidates or intermittent cache drift.
+        # Refuse any inconsistent reference, including disagreement across rounds.
+        audit(trace, trace)
+        entries = [r for r in trace["results"] if r["variant"] == 0]
+    if not 0 <= pair < len(entries):
+        raise ValueError("Pair index out of range")
+    return entries[pair]
+
+
+def failed(result):
+    return any(
+        r["diff"] or not r["match"] or r.get("prefill_changes_vs_first")
+        for r in result["records"]
+    )
+
+
+def benchmark(path, device, reference, rounds, *, check_prefill=False):
     model = TextModel(
         parallel_attention(load(path)),
         device,
@@ -94,29 +137,41 @@ def benchmark(path, device, reference, rounds):
         raise ValueError("Expected a 256-slot program")
     model.bind()
     model.bind_greedy()
-    return replay(model, reference, rounds)
+    return replay(model, reference, rounds, check_prefill=check_prefill)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("program", type=Path)
     parser.add_argument(
-        "reference", type=Path, help="One JSON record from verify_decode_plans"
+        "reference", type=Path, help="One paired or randomized board JSON record"
     )
     parser.add_argument(
         "--pair", type=int, default=1, help="Zero-based index of the original run"
     )
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--rounds", type=int, default=32)
+    parser.add_argument(
+        "--check-prefill",
+        action="store_true",
+        help="Also compare each nonempty prefix cache with round zero before decoding",
+    )
     parser.add_argument("-o", "--output", type=Path, required=True)
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Output exists")
-    pairs = json.loads(args.reference.read_text(encoding="utf8"))["pairs"]
-    if not 0 <= args.pair < len(pairs):
-        parser.error("Pair index out of range")
+    try:
+        reference = select_reference(
+            json.loads(args.reference.read_text(encoding="utf8")), args.pair
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     result = benchmark(
-        args.program, args.device, pairs[args.pair]["original"], args.rounds
+        args.program,
+        args.device,
+        reference,
+        args.rounds,
+        check_prefill=args.check_prefill,
     )
     result.update(
         program=sha(args.program),
@@ -126,5 +181,5 @@ if __name__ == "__main__":
     )
     with args.output.open("x", encoding="utf8") as f:
         json.dump(result, f)
-    if any(r["diff"] or not r["match"] for r in result["records"]):
-        raise SystemExit("Replay differed from the reference")
+    if failed(result):
+        raise SystemExit("Replay differed from the reference or the first prefill")

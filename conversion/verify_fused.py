@@ -13,13 +13,18 @@ from .block import launch_groups
 from .qwen35 import TextModel, load
 
 
-def state_digests(model):
+def state_digests(model, *, captured=None):
     """Hash every byte of each persistent tensor, including unused KV positions."""
     hashes = {}
     for key in model.session.variants[0].plan["cache"]:
         value = model.session.state[key]
-        buf = np.empty(value.info.size, np.uint8)
-        value.buffer().copy_to_host(buf)
+        if captured is None:
+            buf = np.empty(value.info.size, np.uint8)
+            value.buffer().copy_to_host(buf)
+        else:
+            buf = captured[key]
+            if buf.dtype != np.uint8 or buf.shape != (value.info.size,):
+                raise ValueError(f"Invalid cache snapshot for {key}")
         kind = key.rsplit(".", 1)[1]
         if kind == "history" and getattr(model, "ring_conv", False):
             # Compare the chronological three samples in the canonical channel order.

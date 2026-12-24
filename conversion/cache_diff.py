@@ -33,11 +33,16 @@ def locate(name, offsets, length):
     ix = ix.astype(np.int64, copy=False)
     if kind == "history":
         slot = ix // 16 % 3
+        # 512 groups per Q/K/V projection, each with three 16-byte slots.
+        regions = ("query", "key", "value")
+        group = ix // (512 * 48)
         t = length - 1 - (length - 1 - slot) % 3
         head = None
         valid = t >= 0
     elif kind == "state":
         head, x = np.divmod(ix, CAP * HEAD_ROW_BYTES)
+        regions = ("key", "delta", "decay", "mirror")
+        group = np.searchsorted([65536, 131072, 132096], x, side="right")
         delta = x - 65536
         mirror = x >= 132096
         t = np.select(
@@ -48,6 +53,8 @@ def locate(name, offsets, length):
         valid = (t < length) & (~mirror | (t < EARLY_PREFIX))
     else:
         packed = ix >= 262144
+        regions = ("fp32", "packed")
+        group = packed
         tile, x = np.divmod(ix - 262144, 32768)
         head = np.where(packed, tile // 4, ix // 1024 % 2)
         row = (
@@ -63,7 +70,12 @@ def locate(name, offsets, length):
         first = int(t[valid].min())
         mask = valid & (t == first)
         result.update(
-            first=first, last=int(t[valid].max()), first_bytes=int(mask.sum())
+            first=first,
+            last=int(t[valid].max()),
+            first_bytes=int(mask.sum()),
+            first_regions={
+                regions[i]: int(n) for i, n in enumerate(np.bincount(group[mask])) if n
+            },
         )
         if head is not None:
             result["heads"] = np.unique(head[mask]).tolist()
