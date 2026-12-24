@@ -312,6 +312,50 @@ class LinkTests(unittest.TestCase):
             for h in range(32):
                 self.assertEqual(replay(original, count, h), replay(indexed, count, h))
 
+    def test_only_issuing_lanes_load_staged_operands(self):
+        from conversion.qwen35_layout import product as formatted
+        from conversion.trace_matmul import walk, BASE, PARAM, IO, SCHED, RELOCATED
+        from inference.xh2_packet import parameters
+
+        table = IO + 4096
+        for split, chunk in ((False, 1), (True, 1), (False, 4)):
+            d = formatted(
+                1024 if split else 2048, chunk, resident=True, strided=True, burst=True
+            )
+            words = xl._split_code(d, staged=True, split=split)
+            image = xl._indexed_dispatch(words, projection=True).tobytes()
+            self.assertEqual(len(image), words.nbytes)
+            for hart in range(32):
+                reads = []
+
+                def access(addr, size, write):
+                    self.assertFalse(write)
+                    self.assertEqual(size, 8)
+                    reads.append(addr)
+                    return RELOCATED[(addr - table) // 8]
+
+                list(
+                    walk(
+                        image,
+                        hart,
+                        [
+                            (PARAM, parameters(SCHED, RELOCATED[3], table, 3)),
+                            (BASE, image),
+                        ],
+                        access=access,
+                    )
+                )
+                self.assertEqual(
+                    reads, [] if hart % 4 else [table, table + 8, table + 16]
+                )
+
+            # A changed projection header must keep its original register loads.
+            bad = words.copy()
+            bad[6] = 0x13
+            np.testing.assert_array_equal(
+                xl._indexed_dispatch(bad, projection=True), xl._indexed_dispatch(bad)
+            )
+
     def test_dispatch_signature(self):
         data = lookup(128, 1024, wide=True)
         w = xl._section(data)[1].copy()

@@ -90,7 +90,32 @@ _HART_IDS = np.array(
 )
 
 
-def _indexed_dispatch(w):
+def _projection_entry(w):
+    """Skip tensor pointers on the three non-issuing lanes of a staged product."""
+    from inference.xh2_te_codegen import WORKSPACE_OFFSET
+
+    loads = [_emit(Instruction("ld", r, 6, None, 8 * (r - 14))) for r in range(14, 17)]
+    shifts = [_emit(Instruction("srli", r, r, None, 6)) for r in range(14, 17)]
+    if w[3:11].tolist() != [
+        *loads,
+        _emit(Instruction("ld", 17, 5, None, WORKSPACE_OFFSET)),
+        *shifts,
+        _emit(Instruction("srli", 17, 17, None, 6)),
+    ]:
+        return
+    # Staged local-row projections do not reference workspace. Reuse its
+    # two slots for a lane test, leaving every PC-relative offset intact.
+    w[3:13] = [
+        w[11],  # hart ID
+        _emit(Instruction("andi", 31, 5, None, 3)),
+        _branch(31, 0, 28),
+        *loads,
+        *shifts,
+        w[12],  # full five-bit dispatch index on every lane
+    ]
+
+
+def _indexed_dispatch(w, *, projection=False):
     """Replace the generated 32-way hart dispatch in place, keeping every body and pool at its original offset."""
     from inference.xh2_isa import decode
     from inference.xh2_te import _barrier
@@ -138,6 +163,8 @@ def _indexed_dispatch(w):
         )
         out[i + 4 : i + 36] = jumps
         out[i + 36 : i + 96] = 0x13
+        if projection and p == 12:
+            _projection_entry(out)
         return out
     return w
 
@@ -575,11 +602,12 @@ def link(
                     worker=worker,
                     relative_worker=start is not None,
                 )
-            cache[key] = (
-                _terminate(_indexed_dispatch(image) if indexed else image, key[1])
-                if image is not None
-                else _relocate(data, key[1], indexed=indexed)
-            )
+            if image is None:
+                cache[key] = _relocate(data, key[1], indexed=indexed)
+            else:
+                if indexed:
+                    image = _indexed_dispatch(image, projection=staged and not worker)
+                cache[key] = _terminate(image, key[1])
         body = cache[key]
         select = b""
         if dual:
