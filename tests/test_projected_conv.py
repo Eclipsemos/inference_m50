@@ -346,6 +346,16 @@ class ProjectedConvTests(unittest.TestCase):
         )
         self.assertEqual([s.data for s in steps], original)
 
+    def test_private_keys(self):
+        from conversion.qwen35_conv import normalized_conv
+        from conversion.qwen35_greedy import _vp_history
+
+        with self.assertRaises(ValueError):
+            normalized_conv(ring=True, packed_qk=True, local_v=True, local_k=True)
+        with self.assertRaises(ValueError):
+            _vp_history(True, local_k=True)
+        self._check_private_stripes(gate=False, folded=True)
+
     def test_local_values(self):
         self._check_private_stripes(gate=False)
         self._check_private_stripes(gate=False, paired=True)
@@ -447,6 +457,54 @@ class ProjectedConvTests(unittest.TestCase):
                 )
             ]
             return visits, events
+
+        if folded and not gate:
+            from conversion.qwen35_vp import workspace
+
+            # Q and K are redistributed across harts. Check per-hart FP16
+            # writes and shared Q reads before comparing the combined traces.
+            removed = Counter(
+                (addr(j) + off, 8, w)
+                for j in (6, 7)
+                for off in range(0, 8192, 8)
+                for w in (False, True)
+            )
+            for pos in (0, 13, 14, 255):
+                total, updated = Counter(), Counter()
+                for hart in range(32):
+                    before, events = trace(images[0], hart, pos)
+                    after, other = trace(images[1], hart, pos)
+                    self.assertEqual(events, other)
+                    total.update(before)
+                    updated.update(after)
+                    head, odd = divmod(hart, 2)
+                    work = 0x1500000000 + head * (workspace(256) // 16)
+                    offset = work + (0 if odd else 256)
+                    self.assertEqual(
+                        Counter(
+                            {
+                                k: v
+                                for k, v in after.items()
+                                if work <= k[0] < work + 512 and k[2]
+                            }
+                        ),
+                        Counter((offset + 8 * j, 8, True) for j in range(32)),
+                    )
+                    self.assertEqual(
+                        Counter(
+                            {
+                                k: v
+                                for k, v in after.items()
+                                if addr(5) <= k[0] < addr(8)
+                            }
+                        ),
+                        Counter(
+                            (addr(5) + 512 * head + 8 * j, 8, not odd)
+                            for j in range(64)
+                        ),
+                    )
+                self.assertEqual(total, updated + removed)
+            return
 
         for pos in (0, 13, 14, 128, 129, 255):
             for hart in range(32) if pos in (0, 14) else (0, 1, 2, 3, 31):

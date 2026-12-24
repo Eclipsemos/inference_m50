@@ -157,26 +157,36 @@ def workspace(capacity):
     return 16 * (capacity * 136 + 512)
 
 
-def query_pointer(c):
+def query_pointer(c, *, adjacent=False):
     """Set x3 to this convolution hart's FP16 output in the shared workspace."""
-    # Restore the descriptor after V used x5. Heads 0..15 write Q in the
-    # second 256 bytes, harts 16..31 write K in the first 256 bytes.
+    # Each head stores K then Q, independent of the convolution hart layout.
     c.i("csrrs", 5, 0, 0xCF3)
     c.i("srli", 5, 5, 24)
     c.i("ld", 3, 5, WORKSPACE_OFFSET)
     c.i("csrrs", 28, 0, 0xCF2)
-    c.i("andi", 29, 28, 15)
+    if adjacent:
+        c.i("andi", 28, 28, 31)
+        c.i("srli", 29, 28, 1)
+    else:
+        c.i("andi", 29, 28, 15)
     c.li(30, workspace(256) // 16)
     c.r("mul", 29, 29, 30)
     c.r("add", 3, 3, 29)
-    c.i("andi", 28, 28, 16)
-    _shl(c, 28, 28, 4)
+    c.i("andi", 28, 28, 1 if adjacent else 16)
+    _shl(c, 28, 28, 8 if adjacent else 4)
     c.add(3, 256)
     c.r("sub", 3, 3, 28)
 
 
 def dots(
-    c, capacity, *, vp_update=False, early_vp=False, packed_qk=False, local_gate=False
+    c,
+    capacity,
+    *,
+    vp_update=False,
+    early_vp=False,
+    packed_qk=False,
+    local_gate=False,
+    local_k=False,
 ):
     from .qwen35_history import _pairs, _compress, _current_dot, _wide_update
 
@@ -227,6 +237,10 @@ def dots(
     c.i("andi", 27, 28, 1)
     skip = len(c.words)
     c.words.append(0)
+    if local_k:
+        from .qwen35_te import STACK_TOP
+
+        c.li(11, STACK_TOP - 512)
     _current_dot(c)
     c.li(7, workspace(capacity) // 16 - 8)
     c.r("add", 7, 18, 7)

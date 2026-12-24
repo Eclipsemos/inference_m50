@@ -599,7 +599,7 @@ def link(
 
 
 def _local_values(blobs, modules):
-    """Forward private V only in a complete packed greedy group, within one launch."""
+    """Forward private V and optionally K only in a complete packed greedy group, within one launch."""
     from .qwen35_greedy import _vp_history
     from .qwen35_conv import normalized_conv
     from .qwen35_controls import controls
@@ -634,9 +634,10 @@ def _local_values(blobs, modules):
             paired=conv[blobs[i]],
             packed_qk=True,
             local_v=True,
+            local_k=blobs[i] == folded,
             folded=blobs[i] == folded,
         )
-        out[i + 3] = _vp_history(True, local_v=True)
+        out[i + 3] = _vp_history(True, local_v=True, local_k=blobs[i] == folded)
         matches.append(i)
     return out, matches
 
@@ -648,7 +649,7 @@ def _local_gates(blobs, modules):
 
     out = list(blobs)
     matches = []
-    history = _vp_history(True, local_v=True)
+    histories = {_vp_history(True, local_v=True, local_k=k): k for k in (False, True)}
     gates = {
         normalized_gate(**opts): normalized_gate(**opts, local_gate=True)
         for opts in ({}, dict(two_rows=True), dict(two_rows=True, scaled_rows=True))
@@ -656,14 +657,16 @@ def _local_gates(blobs, modules):
     opts = dict(two_rows=True, scaled_rows=True, folded=True)
     gates[normalized_gate(**opts)] = normalized_gate(**opts, local_gate=True)
     for i in range(len(blobs) - 1):
-        if blobs[i] != history or blobs[i + 1] not in gates:
+        if blobs[i] not in histories or blobs[i + 1] not in gates:
             continue
         if (
             modules[i].get_dev_output("y").buffer().ipu
             != modules[i + 1].get_dev_input("x").buffer().ipu
         ):
             continue
-        out[i] = _vp_history(True, local_v=True, local_gate=True)
+        out[i] = _vp_history(
+            True, local_v=True, local_gate=True, local_k=histories[blobs[i]]
+        )
         out[i + 1] = gates[blobs[i + 1]]
         matches.append(i)
     return out, matches

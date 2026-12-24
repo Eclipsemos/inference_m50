@@ -18,6 +18,7 @@ def _normalize(
     unit=False,
     packed_qk=False,
     local_gate=False,
+    local_k=False,
 ):
     # Duplicate the reduction for harts sharing a row. The order of the FP32
     # sum stays identical to the single-writer kernel, with no shared scratch.
@@ -59,7 +60,7 @@ def _normalize(
         from .qwen35_vp import query_pointer
         from .qwen35_history import _compress
 
-        query_pointer(c)
+        query_pointer(c, adjacent=local_k)
     if wide:
         from .qwen35_history import _pairs
         from .qwen35_wide import out4

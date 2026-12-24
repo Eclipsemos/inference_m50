@@ -623,8 +623,11 @@ def history(
     early_vp=False,
     packed_qk=False,
     local_v=False,
+    local_k=False,
     local_gate=False,
 ):
+    if local_k and not local_v:
+        raise ValueError("Private keys require private values")
     if local_gate and not local_v:
         raise ValueError("Local gate requires local V")
     if local_v and not packed_qk:
@@ -754,6 +757,7 @@ def history(
             vp_update=vp_update,
             early_vp=early_vp,
             packed_qk=packed_qk,
+            local_k=local_k,
             local_gate=local_gate,
         )
     elif fused:

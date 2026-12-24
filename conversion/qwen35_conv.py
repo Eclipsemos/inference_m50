@@ -260,6 +260,7 @@ def normalized_conv(
     ring=False,
     packed_qk=False,
     local_v=False,
+    local_k=False,
     folded=False,
 ):
     """Convolve one complete Q or K head per hart and a 64-channel V stripe."""
@@ -270,6 +271,8 @@ def normalized_conv(
 
     if folded and (paired or not ring):
         raise ValueError("Folded QKV requires separate ring projections")
+    if local_k and not (local_v and folded):
+        raise ValueError("Private keys require folded convolution with private values")
     if local_v and not packed_qk:
         raise ValueError("Local V requires packed Q/K")
     if packed_qk and (not ring or chunk != 1):
@@ -300,15 +303,21 @@ def normalized_conv(
             c.add(reg, 0, reg - 1)
         c.li(6, 4 * N)
         c.r("add", 11, 10, 6)
-    # Harts 0..15 own Q and 16..31 own K. x3 and x9 point to the
-    # projection rows and the normalized result of the selected head.
+    # Normally harts 0..15 own Q and 16..31 own K. With private K,
+    # pair each Q with its odd neighbour, the hart computing Q.K.
     c.i("csrrs", 28, 0, 0xCF2)
     c.i("andi", 28, 28, 31)
-    c.i("srli", 29, 28, 4)
+    if local_k:
+        c.i("andi", 29, 28, 1)
+    else:
+        c.i("srli", 29, 28, 4)
     c.words.append(_branch(29, 0, 12) & ~(1 << 12))
     c.add(10, 0, 11)
     c.add(14, 0, 15)
-    c.i("andi", 29, 28, 15)
+    if local_k:
+        c.i("srli", 29, 28, 1)
+    else:
+        c.i("andi", 29, 28, 15)
     for reg, stride in ((10, 256), (14, 512)):
         c.li(6, stride)
         c.r("mul", 6, 6, 29)
@@ -328,7 +337,18 @@ def normalized_conv(
     c.add(11, 0, 13)
     c.add(13, 0, 17)
     for reg, stride in ((11, 1024), (13, 1536)):
-        partition(c, reg, stride)
+        if not local_k:
+            partition(c, reg, stride)
+            continue
+        # Weights and convolution state still store all Q before all K.
+        c.i("andi", 29, 28, 1)
+        c.li(6, 16)
+        c.r("mul", 29, 29, 6)
+        c.i("srli", 6, 28, 1)
+        c.r("add", 29, 29, 6)
+        c.li(6, stride)
+        c.r("mul", 6, 6, 29)
+        c.r("add", reg, reg, 6)
     scratch = STACK_TOP - 128 * 4
     c.li(12, scratch)
     c.const(0, 0)
@@ -368,6 +388,14 @@ def normalized_conv(
         c.words[skip] = _branch(8, 6, 4 * (len(c.words) - skip))
     c.li(10, scratch)
     c.add(12, 0, 9)
+    if local_k:
+        # Reuse the unnormalized key in place. Q is shared with the odd hart.
+        c.i("csrrs", 28, 0, 0xCF2)
+        c.i("andi", 29, 28, 1)
+        skip = len(c.words)
+        c.words.append(0)
+        c.li(12, scratch)
+        c.words[skip] = _branch(29, 0, 4 * (len(c.words) - skip)) & ~(1 << 12)
     _normalize(
         c,
         10,
@@ -380,6 +408,7 @@ def normalized_conv(
         wide=True,
         unit=True,
         packed_qk=packed_qk,
+        local_k=local_k,
     )
     return parallel(c, "qwen35_conv_silu", workspace=workspace(256) if packed_qk else 0)
 
