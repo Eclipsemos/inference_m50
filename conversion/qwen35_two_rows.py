@@ -5,7 +5,6 @@ from dataclasses import replace
 
 import numpy as np
 
-from .g32e8 import LANES
 from .graph import plan
 from .qwen35_gate import gate_pack, normalized_gate
 from .qwen35_layout import product
@@ -15,28 +14,37 @@ from .qwen35_wide import tile
 
 
 def rescale(data):
-    """Rebalance the two G32E8 halves without rounding any stored mantissa."""
-    from .qwen35_row import unpack
-    from .qwen35_paired_mlp import pack
-
-    if data.shape not in ((1, 4, 2048, 4, 64), (2, 4, 2048, 4, 64)):
-        raise ValueError("Expected one or two projection slabs")
-    single = len(data) == 1
-    x = unpack(np.concatenate([data, data]) if single else data).copy()
-    tags = np.packbits((x[..., LANES] & 1).astype("u1"), axis=-1, bitorder="little")
-    e = tags[..., 0].astype("i2")
-    if not np.array_equal(e, tags[..., 1]) or e.min() < 107 or e.max() > 136:
+    """Scale both K halves without unpacking or changing the mantissas."""
+    if data.dtype != np.int8 or data.shape not in (
+        (1, 4, 2048, 4, 64),
+        (2, 4, 2048, 4, 64),
+    ):
+        raise ValueError("Expected one or two signed projection slabs")
+    out = data.copy()
+    # Each of format_weight's 192- or 64-row slices places 32 columns
+    # together. The K groups of 64 rows never cross a slice boundary.
+    # A half contains four 64 KiB blocks of 32-byte rows.
+    groups = out.view("u1").reshape(-1, 2, 128, 64, 32)
+    slots = groups[..., 16:32:2, :]
+    other = groups[..., 48::2, :]
+    if np.any((slots ^ other) & 1):
+        raise ValueError("Inconsistent projection exponent")
+    tags = np.packbits(slots & 1, axis=-2, bitorder="little")
+    if tags.min() < 107 or tags.max() > 136:
         raise ValueError("Invalid projection exponent")
-    e[0] += 2
-    e[1] -= 4
-    x[..., LANES] &= -2
-    if np.any(x[(e < 107) | (e > 136)]):
+    # The two halves store 4w and s/16 respectively. Only encoded
+    # zeros may cross the FP16-derived exponent limits.
+    tags[:, 0] += 2
+    tags[:, 1] -= 4
+    slots &= 254
+    other &= 254
+    invalid = (tags < 107) | (tags > 136)
+    if invalid.any() and groups.swapaxes(-1, -2)[invalid.squeeze(-2)].any():
         raise ValueError("Cannot rescale a nonzero projection group exactly")
-    x[..., LANES] |= ((e.clip(107, 136)[..., None] >> (np.arange(16) % 8)) & 1).astype(
-        "i1"
-    )
-    out = pack(*x)
-    return out[:1].copy() if single else out
+    bits = np.unpackbits(tags.clip(107, 136), axis=-2, bitorder="little")
+    slots |= bits
+    other |= bits
+    return out
 
 
 def _linear(steps, changes, keys, uses, constants):

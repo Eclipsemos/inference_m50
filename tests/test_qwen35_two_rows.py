@@ -125,6 +125,37 @@ class TwoRowsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exponent"):
             rescale(np.zeros_like(before))
 
+    def test_rescale_physical_groups(self):
+        from conversion.g32e8 import LANES
+        from conversion.qwen35_paired_mlp import pack
+
+        rng = np.random.default_rng(390)
+        # Use independently varying tags throughout each physical slice,
+        # including both the last full slice and its 64-row tail.
+        data = rng.integers(-128, 128, (2, 2048, 16, 64), dtype=np.int8)
+        tags = rng.integers(107, 137, data.shape[:-1], dtype=np.int16)
+        shift = np.array([2, -4], dtype=np.int16)[:, None, None]
+        invalid = (tags + shift < 107) | (tags + shift > 136)
+        data[invalid] = 0
+        data[..., LANES] &= -2
+
+        def tagged(e):
+            a = data.copy()
+            a[..., LANES] |= ((e[..., None] >> (np.arange(16) % 8)) & 1).astype("i1")
+            return pack(*a)
+
+        src = tagged(tags)
+        expected = tagged((tags + shift).clip(107, 136))
+        for n in (1, 2):
+            actual = rescale(src[:n])
+            np.testing.assert_array_equal(actual, expected[:n])
+            self.assertFalse(np.shares_memory(src, actual))
+        with self.assertRaises(ValueError):
+            rescale(src.view("u1"))
+        src.flat[-64] ^= 1
+        with self.assertRaisesRegex(ValueError, "exponent"):
+            rescale(src)
+
     def test_rescale_requires_private_weights(self):
         p = block_graph()
         with self.assertRaisesRegex(ValueError, "private weights"):
