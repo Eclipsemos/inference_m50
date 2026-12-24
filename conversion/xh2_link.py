@@ -382,7 +382,30 @@ def _routine(body):
     return words[3:].tobytes() + bytes(-len(body) % 8)
 
 
-def _cycle_stamp(count, index):
+def _io_offset(index, stagger):
+    # Two groups of 64 pointers. Keep the low ten address bits of each
+    # group's first lookup in 512..1023, away from page-aligned descriptors.
+    return 8 * index + (512 * (1 + index // 64) if stagger else 0)
+
+
+def _staggered_table(tables, cycles=None):
+    """Lay out a short segment without splitting any relative lookup."""
+    if not 1 <= len(tables) <= 128:
+        raise ValueError("Expected 1..128 IO bindings")
+    entries = np.zeros(256, dtype="<u8")
+    if cycles is not None:
+        entries[0] = cycles.ipu
+    addresses = [t.ipu for t in tables]
+    # A stream starting below 64 can look ahead up to seven entries.
+    # A worker starting at 64 reads entry 63 using a negative displacement.
+    # Copy both sides of the boundary, retaining the original entry order.
+    entries[64 : 64 + min(71, len(tables))] = addresses[:71]
+    if len(tables) > 64:
+        entries[128 + 63 : 128 + len(tables)] = addresses[63:]
+    return entries
+
+
+def _cycle_stamp(count, index, *, stagger=False):
     """Hart zero writes one 64-bit cycle count into a private IO table slot."""
     if not 0 <= index < count <= 255:
         raise ValueError("Cycle tracing needs 1..255 bindings per segment")
@@ -393,7 +416,7 @@ def _cycle_stamp(count, index):
         _emit(Instruction("andi", 28, 28, None, 31)),
         _branch(28, 0, 16),
         _emit(Instruction("csrrs", 30, 0, None, 0xC00)),
-        _emit(Instruction("ld", 29, 6, None, count * 8)),
+        _emit(Instruction("ld", 29, 6, None, 0 if stagger else count * 8)),
         (offset >> 5) << 25 | 30 << 20 | 29 << 15 | 3 << 12 | (offset & 31) << 7 | 0x23,
     )
 
@@ -411,10 +434,13 @@ def link(
     workers=None,
     share_selection=False,
     trace_cycles=False,
+    stagger=False,
 ):
     """Insert one extra table lookup after each IO load. Preserve 8-byte alignment."""
     if not 1 <= len(blobs) <= 4096:
         raise ValueError("Invalid linked sequence length")
+    if stagger and len(blobs) > 128:
+        raise ValueError("Expected at most 128 staggered IO bindings")
     pairs = pairs or {}
     streams = streams or {}
     if any(streams.get(i) not in (2, 4) for i in trimmed):
@@ -555,7 +581,7 @@ def link(
                 _emit(Instruction("srli", 31, 31, None, 1)),
                 _emit(Instruction("add", 6, 6, 31)),
             )
-        offset = 8 * i
+        offset = _io_offset(i, stagger)
         hi = (offset + 2048) & ~4095
         # x3 keeps the address of this group's first table entry.
         access = (
@@ -568,7 +594,7 @@ def link(
         )
         header = (
             body[:12]
-            + (_cycle_stamp(len(blobs), i) if trace_cycles else b"")
+            + (_cycle_stamp(len(blobs), i, stagger=stagger) if trace_cycles else b"")
             + select
             + struct.pack(
                 "<4I",
@@ -739,6 +765,7 @@ class Linked:
         timeout_us=8_000_000,
         stream_chunk=1,
         trace_cycles=False,
+        stagger=False,
     ):
         if not modules or len(blobs) != len(modules):
             raise ValueError("Mismatched linked modules")
@@ -805,6 +832,7 @@ class Linked:
                 streams=self.streams,
                 trimmed=self.trimmed,
                 indexed=indexed,
+                stagger=stagger,
                 trace_cycles=trace_cycles,
             ),
         )
@@ -813,8 +841,12 @@ class Linked:
         if trace_cycles:
             self.cycles = self.device.allocate(8 * len(tables))
             self.cycles.zero()
-            tables.append(self.cycles)
-        self.io = rt._table(self.device, tables)
+        if stagger:
+            self.io = rt._upload(self.device, _staggered_table(tables, self.cycles))
+        else:
+            if self.cycles is not None:
+                tables.append(self.cycles)
+            self.io = rt._table(self.device, tables)
         packet = rt.parameters(
             first.sched.ipu,
             self.workspace.ipu if self.workspace else 0,
@@ -889,6 +921,7 @@ class Segmented:
         share_selection=False,
         indexed=False,
         trace_cycles=False,
+        stagger=True,
     ):
         if not 1 <= len(blobs) <= 4096 or len(blobs) != len(modules):
             raise ValueError("Expected a complete linked sequence")
@@ -921,6 +954,7 @@ class Segmented:
                 share_selection=share_selection,
                 indexed=indexed,
                 timeout_us=8_000_000 // len(segments),
+                stagger=stagger and staged and stream_projections,
                 trace_cycles=trace_cycles,
             )
             for s in segments

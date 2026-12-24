@@ -352,6 +352,34 @@ class LinkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 xl._call(n)
 
+    def test_staggered_bindings(self):
+        ops = [lookup(128, 1024)] * 128
+        stride = len(xl.link(ops[:1]))
+        image = xl.link(ops, stagger=True)
+        self.assertEqual(len(image), stride * 128)
+        pointers = [SimpleNamespace(ipu=4096 * (i + 1)) for i in range(128)]
+        for count in (1, 63, 64, 65, 70, 71, 120, 127, 128):
+            tick = SimpleNamespace(ipu=17)
+            table = xl._staggered_table(pointers[:count], tick)
+            self.assertEqual(table.nbytes, 2048)
+            for i in range(count):
+                code = np.frombuffer(image, "<u4", 7, offset=i * stride)
+                off = decode(int(code[3])).imm + decode(int(code[5])).imm
+                self.assertEqual(off, 512 + 8 * i + (512 if i >= 64 else 0))
+                # Include the preceding selection descriptor and every
+                # forward displacement of streamed or split-core products.
+                for j in range(max(-i, -1), min(8, count - i)):
+                    self.assertEqual(table[off // 8 + j], pointers[i + j].ipu)
+                trace = np.frombuffer(xl._cycle_stamp(count, i, stagger=True), "<u4")
+                self.assertEqual(table[decode(int(trace[4])).imm // 8], tick.ipu)
+                self.assertEqual(decode(int(trace[5])).imm, 8 * i)
+        self.assertEqual(xl._staggered_table(pointers)[0], 0)
+        with self.assertRaises(ValueError):
+            xl.link(ops + ops[:1], stagger=True)
+        for bad in ([], pointers + pointers[:1]):
+            with self.assertRaises(ValueError):
+                xl._staggered_table(bad)
+
     def test_large_table(self):
         op = lookup(128, 1024)
         stride = len(xl.link([op]))
