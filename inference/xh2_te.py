@@ -247,6 +247,11 @@ def _active(
     if core:
         yield (64, signal + 9)
     base_core = 0 if direct_cols is not None and direct_cols <= 1024 else core
+    # DeltaNet reads only the first 32 columns. The even slot alone
+    # produces the first 128 columns. Tiles 0/1 supply its weights to
+    # all four tiles. Keep both K halves and all inter-tile barriers.
+    control = staged and rows == 4 and direct_cols == 32
+    load_weights = not control or tile < 2
     groups = 8
     if direct_cols is not None:
         width = 512 if split_columns else min(1024, direct_cols - 1024 * base_core)
@@ -258,9 +263,10 @@ def _active(
             direct = direct_cols is not None
             yield from _sync(core, tile)
             if staged:
-                yield from _load_halves(
-                    core, tile, base_core, groups, split_columns=split_columns
-                )
+                if load_weights:
+                    yield from _load_halves(
+                        core, tile, base_core, groups, split_columns=split_columns
+                    )
                 yield from _sync(core, tile)
                 continue
             yield (
@@ -348,9 +354,16 @@ def _active(
     for half in range(2):
         if staged:
             if half:
-                yield (60, 0x163)
+                if load_weights:
+                    yield (60, 0x163)
                 yield from _sync(core, tile)
-            yield from _paired_groups(core, tile, half, groups, rows)
+            if control:
+                yield from _burst(
+                    _prepare(core, tile, half, 0, 0, formatted=True, reuse_padding=True)
+                )
+                yield _compute(half, 0, rows)
+            else:
+                yield from _paired_groups(core, tile, half, groups, rows)
         else:
             for j in range(groups):
                 transfers = _prepare(

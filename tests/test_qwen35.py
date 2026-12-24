@@ -326,6 +326,10 @@ class TensorEngine(unittest.TestCase):
                 # Fusing 18 norms eliminates one shared 128-value FP32 scale.
                 expected = record["compiled"].copy()
                 expected["constants"] -= 128 * 4
+                # Single-group control projection keeps both K halves.
+                control = next(g for g in expected["groups"] if g["width"] == 32)
+                control["requested"] = 18 * 512 * 1024
+                control["distinct"] = 18 * 256 * 1024
                 self.assertEqual(projections(m), expected)
 
             def count(graph):

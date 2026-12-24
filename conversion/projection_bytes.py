@@ -39,7 +39,7 @@ def transfers(width, split):
                 size = (cmd[1] >> 36) + 1
                 start = cmd[4].addend * 64
                 ranges.append((start, start + size))
-    if len(ranges) != (8 if split else 16):
+    if len(ranges) != (8 if split or width == 32 else 16):
         raise ValueError("Unexpected staged weight loads")
     end = distinct = 0
     for a, b in sorted(ranges):

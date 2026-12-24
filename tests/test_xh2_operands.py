@@ -266,7 +266,7 @@ class OperandTests(unittest.TestCase):
         from conversion.projection_bytes import transfers
 
         mib = 1 << 20
-        self.assertEqual(transfers(32, False), (mib, mib // 2))
+        self.assertEqual(transfers(32, False), (mib // 2, mib // 4))
         self.assertEqual(transfers(512, False), (2 * mib, mib))
         self.assertEqual(transfers(512, True), (mib, mib))
         self.assertEqual(transfers(1024, True), (2 * mib, 2 * mib))
@@ -296,7 +296,12 @@ class OperandTests(unittest.TestCase):
                     old = list(cg.program(h, **opts))
                     new = list(cg.program(h, **opts, staged=True))
                     loads = [c for c in new if c[0] == 4 and c[4].index == 1]
-                    self.assertEqual(len(loads), 2)
+                    control = n == 32 and rows == 4
+                    receiver = control and tile >= 2
+                    self.assertEqual(len(loads), 0 if receiver else 2)
+                    if receiver:
+                        self.assertNotIn((60, 0x162), new)
+                        self.assertNotIn((60, 0x163), new)
                     for half, cmd in enumerate(loads):
                         self.assertEqual((cmd[1] >> 36) + 1, span)
                         self.assertEqual((cmd[3] & 65535) + 1, span // 16)
@@ -318,24 +323,37 @@ class OperandTests(unittest.TestCase):
                             size = 2048 if c[1] == 0x400000004201F003 else 6144
                             self.assertLessEqual(((c[2] - cmd[2]) >> 10) + size, span)
                             self.assertLess(new.index(wait), new.index(c))
+                    computes = [c for c in old if c[0] == 8]
                     self.assertEqual(
-                        [c for c in old if c[0] == 8], [c for c in new if c[0] == 8]
+                        computes[::2] if control else computes,
+                        [c for c in new if c[0] == 8],
                     )
+                    if control:
+                        self.assertEqual(new.count((60, 7)), 2)
+                        self.assertEqual(
+                            [c for c in new if c[0] == 0],
+                            [c for c in old if c[0] == 0],
+                        )
+                        for event in range(0x3B + tile % 2 * 12, 0x47 + tile % 2 * 12):
+                            self.assertEqual(new.count((60, event)), 2)
+                            self.assertNotIn((60, event + 48), new)
 
                     def transfers(plan):
                         return [c for c in plan if c[0] == 44 and c[2]]
 
-                    self.assertCountEqual(transfers(old), transfers(new))
+                    self.assertCountEqual(
+                        [] if receiver else transfers(old), transfers(new)
+                    )
                     clears = [c for c in old if c[0] == 72]
                     pads = [c for c in old if c[0] == 44 and not c[2]]
                     self.assertEqual(len(clears), 4)
                     self.assertEqual(pads, pads[:2] * 2)
                     self.assertEqual(
                         [c for c in new if c[0] in (44, 72) and not c[2]],
-                        [clears[0], *pads[:2]],
+                        [clears[0], *pads[: 1 if control else 2]],
                     )
                     self.assertEqual(new.count((60, 0x37)), 2)
-                    self.assertEqual(new.count((60, 0x38)), 1)
+                    self.assertEqual(new.count((60, 0x38)), 0 if control else 1)
                 data = product(n, rows // 4, resident=True, strided=True, burst=True)
                 self.assertNotEqual(link([data]), link([data], staged=True))
         with self.assertRaises(ValueError):
