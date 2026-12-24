@@ -158,6 +158,7 @@ def benchmark(
     local_residuals=False,
     local_values=False,
     local_gates=False,
+    compact_mlp=False,
 ):
     model = TextModel(
         parallel_attention(load(path)),
@@ -176,6 +177,7 @@ def benchmark(
         overlap=True,
         early_vp=True,
         ring_conv=True,
+        scaled_linear=compact_mlp,
     )
     if (
         rounds < 2
@@ -208,6 +210,18 @@ def benchmark(
         packed_qk=not packed_qk,
     )
     p = model.greedy.linked
+    if compact_mlp:
+        if not p.options.get("compact_mlp"):
+            raise ValueError("Expected a decoder with compact MLP tails")
+        # The production binding is the candidate. SharedCode swaps the
+        # launches on the live decoder, so install the reference there first.
+        model.greedy.linked = ProfilePlan(
+            p.blobs, p.modules, **dict(p.options, compact_mlp=False)
+        )
+        result = measure(model, p, rounds, count)
+        if not result["shared_slots"]:
+            raise ValueError("No compact MLP stream was selected")
+        return result
     options = dict(
         p.options,
         share_selection=not (
@@ -256,6 +270,11 @@ if __name__ == "__main__":
     parser.add_argument("--tokens", type=int, default=32)
     variant = parser.add_mutually_exclusive_group()
     variant.add_argument(
+        "--compact-mlp",
+        action="store_true",
+        help="Compare two separate reads against contiguous MLP tails with scaled linear weights",
+    )
+    variant.add_argument(
         "--pair-streams",
         action="store_true",
         help="Compare independent pairs against buffered pairs of 1024-column projections",
@@ -302,6 +321,7 @@ if __name__ == "__main__":
         local_residuals=args.local_residuals,
         local_values=args.local_values,
         local_gates=args.local_gates,
+        compact_mlp=args.compact_mlp,
     )
     after = rt.free_bytes(args.device)
     if before != after:
@@ -315,6 +335,7 @@ if __name__ == "__main__":
                     device_greedy=True,
                     share_selection=not (
                         args.control
+                        or args.compact_mlp
                         or args.pair_streams
                         or args.packed_qk
                         or args.local_residuals
@@ -326,6 +347,7 @@ if __name__ == "__main__":
                     compare_local_values=args.local_values,
                     compare_local_gates=args.local_gates,
                     compare_pair_streams=args.pair_streams,
+                    compare_compact_mlp=args.compact_mlp,
                     program_sha256=digest,
                     free_before=before,
                     free_after=after,

@@ -265,18 +265,19 @@ def _strided(words, plan, constants):
 _B_WINDOWS = (0xC0000000, 0x20000000)
 
 
-def _stream_load(core, tile, slot, slab, groups):
+def _stream_load(core, tile, slot, slab, groups, *, compact=False):
     from .xh2_te import _load_halves
 
     lo, wait, hi = _load_halves(core, tile, slab, groups)
     base = _B_WINDOWS[slot]
-    if groups == 8:
-        # All four blocks in each half are live, so fetch them in one DMA.
+    if groups == 8 or (compact and groups == 4):
+        # Two adjacent K halves, with either four or two 64 KiB blocks each.
+        span = groups * 65536
         full = (
             4,
-            0x7FFFF000000000,
+            (span - 1) << 36,
             base,
-            0x4000000003007FFF,
+            0x4000000003000000 + (span // 16 - 1),
             lo[4],
             lo[5],
             (base << 24) + 0x562,
@@ -293,12 +294,15 @@ def _stream_load(core, tile, slot, slab, groups):
     return [move(lo), wait, move(hi)], (60, 0x163)
 
 
-def _stream_body(core, tile, slot, groups, rows=4):
+def _stream_body(core, tile, slot, groups, rows=4, *, compact=False):
     from .xh2_te import _sync, _paired_groups
 
     delta = _B_WINDOWS[slot] - _B_WINDOWS[0]
     for half in (0, 1):
         if half:
+            if compact and groups == 4:
+                # Distribution addresses use units of 1/1024 byte.
+                delta -= (128 << 10) << 10
             yield (60, 7)
             yield from _sync(core, tile)
         for row in _paired_groups(core, tile, half, groups, rows):
@@ -309,7 +313,7 @@ def _stream_body(core, tile, slot, groups, rows=4):
 
 
 @lru_cache(None)
-def _stream_constants(rows=4):
+def _stream_constants(rows=4, *, compact=False):
     """Cover both windows and both source slabs, including the swapped MLP tail."""
     extra = []
     for core in (0, 1):
@@ -317,18 +321,24 @@ def _stream_constants(rows=4):
             for slot in (0, 1):
                 for slab in (0, 1):
                     for groups in (4, 8):
-                        loads, wait = _stream_load(core, tile, slot, slab, groups)
+                        loads, wait = _stream_load(
+                            core, tile, slot, slab, groups, compact=compact
+                        )
                         extra.append(
                             (
                                 *loads,
                                 wait,
-                                *_stream_body(core, tile, slot, groups, rows),
+                                *_stream_body(
+                                    core, tile, slot, groups, rows, compact=compact
+                                ),
                             )
                         )
     return tuple(extra)
 
 
-def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False, rows=4):
+def _stream_projection(
+    words, plan, constants, hart, count, *, trim_mlp=False, rows=4, compact=False
+):
     """Convert A once. Fetch B for the next product while computing both K halves.
 
     x3 points into the linked IO table, x4 holds the next binding. x2
@@ -368,7 +378,7 @@ def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False, r
     _strided(words, [*plan[:begin], *first, wait, *sync, start], constants)
     for i in range(count):
         slab, groups = block(i)
-        body = list(_stream_body(core, tile, i % 2, groups, rows))
+        body = list(_stream_body(core, tile, i % 2, groups, rows, compact=compact))
         if i == count - 1:
             if slab != core:
                 target = Address(2, store[4].addend + (slab - core) * 32)
@@ -382,7 +392,9 @@ def _stream_projection(words, plan, constants, hart, count, *, trim_mlp=False, r
                 _emit(Instruction("srli", 15, 15, None, 6)),
             ]
         )
-        read, wait = _stream_load(core, tile, (i + 1) % 2, *block(i + 1))
+        read, wait = _stream_load(
+            core, tile, (i + 1) % 2, *block(i + 1), compact=compact
+        )
         # All tiles must finish the current output and the next load before
         # swapping windows. The compute and store waits remain per product.
         _strided(
@@ -504,6 +516,7 @@ def assemble(
     staged=False,
     projections=1,
     trim_mlp=False,
+    compact_mlp=False,
     worker=(),
     relative_worker=False,
     stream_pairs=False,
@@ -513,6 +526,7 @@ def assemble(
         type(projections) is not int
         or projections not in (1, 2, 4, 8)
         or (trim_mlp and projections not in (2, 4))
+        or (compact_mlp and not (trim_mlp and projections == 4 and rows == 4))
         or (
             projections > 1
             and (
@@ -576,7 +590,7 @@ def assemble(
             for h in range(16, 32, 4)
         ]
     if projections > 1 or stream_pairs:
-        pool_plans = [*pool_plans, *_stream_constants(rows)]
+        pool_plans = [*pool_plans, *_stream_constants(rows, compact=compact_mlp)]
     constants = (
         _strided_pool(pool_plans)
         if strided
@@ -660,7 +674,14 @@ def assemble(
             _stream_pairs(words, plan, constants, hart)
         elif projections > 1:
             _stream_projection(
-                words, plan, constants, hart, projections, trim_mlp=trim_mlp, rows=rows
+                words,
+                plan,
+                constants,
+                hart,
+                projections,
+                trim_mlp=trim_mlp,
+                rows=rows,
+                compact=compact_mlp,
             )
         elif strided:
             _strided(words, plan, constants)

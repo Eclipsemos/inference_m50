@@ -63,6 +63,13 @@ M50_RUNTIME=driver OPENBLAS_NUM_THREADS=1 taskset -c 4-7 python3 -m conversion.c
 
 进一步改为 `--scaled-linear` 可启用 [M11.189](../reports/qwen35/m11.md#m11189-线性注意力共享缩放的单卡验收)，包含 `--scaled-rows` 的全部优化，再扩展到 18 个线性注意力层。保留示例中的 `--ring-conv` 和 `--te-controls`。两种共享缩放配置都要求原始 0.8B 主干，遇到无法精确调整的非零权重组会拒绝加载。两者对磁盘模型均只读，可去掉选项恢复原版。
 
+在 `--scaled-linear` 下，加载时还会在 48 块前馈权重的原有空隙内保留一份副本。设备贪心解码在核对布局后，将两个 128 KiB 的读取合并为一次 256 KiB 读取。预填充和完整词表计算继续使用原地址。以下命令用相同权重分别测量两种读取方式，交替运行中英文提示，检查每轮生成 ID 和最终缓存摘要。若结果不符，工具会报出轮次及变化的状态。
+
+```bash
+M50_RUNTIME=driver OPENBLAS_NUM_THREADS=1 taskset -c 4-7 python3 -m conversion.verify_decode_plans \
+  paired567-d005.xh2 --compact-mlp --rounds 6 --tokens 144 -o compact-mlp.json
+```
+
 同一包可用[固定地址对照](../../conversion/verify_decode_plans.py)检查连续两对下投影的预读。`--pair-streams` 让第一组分别执行两对，第二组用双缓冲区。两组均使用相同的设备选词和分段边界，每对检查完整输出 ID 和缓存摘要。`starts` 记录每段内成功合并的起始下标。结果是直接解码时间，未包含 HTTP。测量见 [M11.172](../reports/qwen35/m11.md#m11172-双核下投影的双缓冲)。
 
 ```bash

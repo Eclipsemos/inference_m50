@@ -389,6 +389,10 @@ class Greedy:
             modules[i] = mod
             start += sum(sizes)
 
+        from .qwen35_two_rows import compact_tails_ready
+
+        compact = trim_mlp and stream_mlp and compact_tails_ready(session.variants[0])
+
         def bind(code):
             return linker(
                 [*code, final],
@@ -400,6 +404,7 @@ class Greedy:
                 **({"stream_projections": True} if stream_projections else {}),
                 **({"stream_mlp": True} if stream_mlp else {}),
                 **({"trim_mlp": True} if trim_mlp else {}),
+                **({"compact_mlp": True} if compact else {}),
             )
 
         self.linked = bind(blobs)

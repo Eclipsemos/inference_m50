@@ -156,6 +156,29 @@ class TwoRowsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exponent"):
             rescale(src)
 
+    def test_compact_tails_preserve_original_pitch_and_require_all_copies(self):
+        from conversion.qwen35_two_rows import _tail_regions, compact_tails_ready
+
+        p = block_graph()
+        self.assertFalse(compact_tails_ready(p))
+        p.steps[9] = replace(p.steps[9], data=mlp_pack(two_rows=True, scaled_rows=True))
+        weight = p.constants["w3"]
+        tiles = weight[1].reshape(4, 4, -1)
+        tiles[:, 2] = np.arange(1, 5, dtype="i1")[:, None]
+        self.assertFalse(compact_tails_ready(p))
+        original = weight.copy()
+        gap, second = _tail_regions(weight)
+        gap[:] = second
+        self.assertTrue(compact_tails_ready(p))
+        np.testing.assert_array_equal(weight[0], original[0])
+        np.testing.assert_array_equal(tiles[:, 1], tiles[:, 2])
+        np.testing.assert_array_equal(
+            tiles[:, (0, 2, 3)], original[1].reshape(4, 4, -1)[:, (0, 2, 3)]
+        )
+        p.constants["w5"] = weight.copy()
+        p.constants["w5"][1, -1].flat[131072] ^= 1
+        self.assertFalse(compact_tails_ready(p))
+
     def test_rescale_requires_private_weights(self):
         p = block_graph()
         with self.assertRaisesRegex(ValueError, "private weights"):

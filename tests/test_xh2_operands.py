@@ -103,7 +103,7 @@ class OperandTests(unittest.TestCase):
 
                     self.assertLess(loads(after), loads(before) // 2)
 
-    def _stream_packets(self, rows):
+    def _stream_packets(self, rows, *, compact=False):
         """Resolve each distribution back to DDR, independent of DMA grouping."""
         ready = {}
         pending = {}
@@ -128,8 +128,13 @@ class OperandTests(unittest.TestCase):
                 blocks = {}
                 for j in range(0, n, 2048):
                     ready.pop(local + j, None)
-                    blocks[local + j] = 64 * src + j
-                    reads.append((64 * src + j, mask))
+                    # The second 128 KiB of a compact transfer is a copy
+                    # of the next live range at the original 256 KiB pitch.
+                    offset = j
+                    if compact and n == 256 << 10 and j >= 128 << 10:
+                        offset += 128 << 10
+                    blocks[local + j] = 64 * src + offset
+                    reads.append((64 * src + offset, mask))
                 pending[event] = blocks
             elif op == 60 and row[1] in (0x162, 0x163):
                 ready.update(pending.pop(row[1]))
@@ -194,8 +199,9 @@ class OperandTests(unittest.TestCase):
         for rows in (4, 16):
             with self.subTest(rows=rows):
                 self._check_streamed_operands(rows)
+        self._check_streamed_operands(4, compact=True)
 
-    def _check_streamed_operands(self, rows):
+    def _check_streamed_operands(self, rows, *, compact=False):
         opts = dict(
             rows=rows,
             local_rows=True,
@@ -211,17 +217,28 @@ class OperandTests(unittest.TestCase):
             list(cg.program(h, **(opts | dict(direct_cols=1536)))) for h in range(32)
         ]
         for count, trim in ((2, False), (4, False), (8, False), (2, True), (4, True)):
+            if compact and (count, trim) != (4, True):
+                continue
             pool = cg._strided_pool(
                 plans
                 + (tails[16::4] if trim else [])
-                + list(cg._stream_constants(opts["rows"]))
+                + list(cg._stream_constants(opts["rows"], compact=compact))
             )
             for h, plan in enumerate(plans):
                 words = []
                 cg._stream_projection(
-                    words, plan, pool, h, count, trim_mlp=trim, rows=opts["rows"]
+                    words,
+                    plan,
+                    pool,
+                    h,
+                    count,
+                    trim_mlp=trim,
+                    rows=opts["rows"],
+                    compact=compact,
                 )
                 actual = replay(words, pool, count)
+                if compact and h % 4 == 0:
+                    self.assertEqual(sum(r[0] == 4 and bool(r[2]) for r in actual), 4)
 
                 # Resolve each projection's physical bindings independently.
                 expected = []
@@ -249,12 +266,16 @@ class OperandTests(unittest.TestCase):
                         or (row[0] != 68 and (row[0] != 4 or row[4].index != 0))
                     )
                 self.assertEqual(
-                    self._stream_packets(actual), self._stream_packets(expected)
+                    self._stream_packets(actual, compact=compact),
+                    self._stream_packets(expected),
                 )
                 self.assertEqual(actual.count((0xFC0,)), 1)
         for kw in (
             dict(projections=3),
             dict(projections=8, trim_mlp=True),
+            dict(projections=4, compact_mlp=True),
+            dict(projections=4, trim_mlp=True, compact_mlp=True, rows=16),
+            dict(projections=2, trim_mlp=True, compact_mlp=True),
             dict(projections=2, rows=8),
             dict(projections=2, direct_cols=1024),
             dict(projections=2, staged=False),

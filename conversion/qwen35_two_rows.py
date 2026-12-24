@@ -97,6 +97,28 @@ def _linear(steps, changes, keys, uses, constants):
         raise ValueError("Expected 18 ring convolutions with TE controls")
 
 
+def _tail_regions(weight):
+    """Return the gap and the next live 128 KiB in each tile of slab 1."""
+    if weight.dtype != np.int8 or weight.shape != (2, 4, 2048, 4, 64):
+        raise ValueError("Expected two formatted projection slabs")
+    blocks = weight[1].reshape(4, 4, 128 << 10)
+    return blocks[:, 1], blocks[:, 2]
+
+
+def compact_tails_ready(p):
+    """Check all 1536-column weights before switching a greedy decoder's DMA."""
+    if not any(s.data == mlp_pack(two_rows=True, scaled_rows=True) for s in p.steps):
+        return False
+    tail = product(1536, resident=True, strided=True, burst=True)
+    keys = [s.inputs[1] for s in p.steps if s.data == tail]
+    if len(keys) != 48 or len(set(keys)) != 48:
+        return False
+    return all(
+        k in p.constants and np.array_equal(*_tail_regions(p.constants[k]))
+        for k in keys
+    )
+
+
 def fold(p, *, scaled_rows=False, linear=False):
     """Change the packing and every reduction of each private product together."""
     uses = Counter(k for s in p.steps for k in s.inputs)
@@ -107,6 +129,7 @@ def fold(p, *, scaled_rows=False, linear=False):
     }
     opts = dict(two_rows=True, scaled_rows=scaled_rows)
     keys = []
+    tails = set()
     attention = {
         normalized_gate(): normalized_gate(**opts),
         gate_pack("sigmoid_mul"): gate_pack("sigmoid_mul", **opts),
@@ -155,6 +178,8 @@ def fold(p, *, scaled_rows=False, linear=False):
             raise ValueError("Expected an unpaired 0.8B block with fused RMS packing")
         check(i - 9, i - 6, (1024, 1024))
         check(i - 5, i, (2048, 1536, 2048, 1536), shared=True)
+        if linear:
+            tails.update((steps[i - 3].inputs[1], steps[i - 1].inputs[1]))
         check(i, i + 5, (1024,) * 4)
         for j, n in ((i - 6, 2), (i + 5, 4)):
             if steps[j].data != tile(1024, n, residual=True, sums=True):
@@ -183,4 +208,8 @@ def fold(p, *, scaled_rows=False, linear=False):
         constants = constants.copy()
         for key in keys:
             constants[key] = rescale(constants[key])
+            if key in tails:
+                # Prefill and unlinked products still use the original K pitch.
+                gap, second = _tail_regions(constants[key])
+                gap[:] = second
     return replace(p, steps=steps, plan=layout, constants=constants)
