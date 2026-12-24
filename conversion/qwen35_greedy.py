@@ -45,7 +45,33 @@ def top(sizes, start, *, paired=False, row=False, suppress_eos=False):
     return parallel(_top_kernel(sizes, start, paired, suppress_eos), "qwen35_top")
 
 
-def _top_kernel(sizes, start, paired, suppress_eos=False):
+def _worker_input(c, i, paired):
+    # x28 is tile * 4 + lane (0..2). Cover 256 columns per tile using
+    # 88 columns each at offsets 0, 84 and 168. Adjacent lanes overlap
+    # by four columns, which is harmless for max with a stable ID tie break.
+    ptr = 10 + (i // 2 if paired else i)
+    if paired and i % 2:
+        c.li(7, 4 * N - 2 * 88)
+        c.r("add", ptr, ptr, 7)
+    else:
+        # x29 = 2 * (84 * x28 - 80 * tile), retained for the ID.
+        c.i("srli", 29, 28, 2)
+        c.li(6, 160)
+        c.r("mul", 29, 29, 6)
+        c.li(6, 168)
+        c.r("mul", 6, 28, 6)
+        c.r("sub", 29, 6, 29)
+        c.r("add", ptr, ptr, 29)
+    return ptr
+
+
+def _top_kernel(
+    sizes, start, paired, suppress_eos=False, *, worker=False, relative=False
+):
+    if worker and (sizes != SIZES or suppress_eos):
+        raise ValueError("Expected a complete overlapped shard")
+    if relative and not (worker and paired and start == 0):
+        raise ValueError("Expected a paired worker with a relative ID")
     ports = sizes[::2] if paired else sizes
     c = Kernel(
         [_rows(f"y{i}", n, 0, 1) for i, n in enumerate(ports)],
@@ -62,7 +88,9 @@ def _top_kernel(sizes, start, paired, suppress_eos=False):
     c.li(9, 2139095040)
     c.add(21, 0, 30)
     for i, n in enumerate(sizes):
-        if paired:
+        if worker:
+            ptr = _worker_input(c, i, paired)
+        elif paired:
             ptr = stripe(c, i)
         else:
             ptr = 10 + i
@@ -71,7 +99,7 @@ def _top_kernel(sizes, start, paired, suppress_eos=False):
         c.i("srli", 19, 29, 1)
         c.li(7, start)
         c.r("add", 19, 19, 7)
-        with c.loop(6, n // 128):
+        with c.loop(6, 22 if worker else n // 128):
             if paired:
                 reduce2(c, ptr, fused=True)
             else:
@@ -99,7 +127,17 @@ def _top_kernel(sizes, start, paired, suppress_eos=False):
         start += n
     c.store_word(21, out)
     c.add(out, 4)
+    if relative:
+        c.r("add", 27, 27, 17)
     c.store_word(27, out)
+    if worker:
+        # Preserve the 32-slot interface. The first lane also fills slot 3.
+        c.i("andi", 6, 28, 3)
+        _branch_if(c, 6, 0, 20, "bne")
+        c.add(out, 20)
+        c.store_word(21, out)
+        c.add(out, 4)
+        c.store_word(27, out)
     return c
 
 

@@ -619,7 +619,7 @@ def assemble(
             symbols.append((4 * len(words), f"hart_{hart}"))
         pos = dispatch + hart * 3 + 2
         words[pos] = _jump(4 * (len(words) - pos))
-        if worker and hart % 4 in (1, 2):
+        if worker and hart % 4:
             from .xh2_te import _barrier
 
             sync = list(_barrier())
@@ -636,10 +636,10 @@ def assemble(
                 # Save the caller's shard base on idle lanes before loading
                 # the stripe index into x4. These lanes do not use workspace.
                 words.append(_emit(Instruction("addi", 17, 4, None, 0)))
-            for stripe in (hart // 4 * 4 + hart % 4 - 1, hart // 4 * 4 + hart % 4 + 1):
-                words.append(_emit(Instruction("addi", 4, 0, None, stripe)))
-                calls.append(len(words))
-                words.append(0)
+            # Lanes 1..3 each scan one band. Lane 0 drives the projection.
+            words.append(_emit(Instruction("addi", 4, 0, None, hart - 1)))
+            calls.append(len(words))
+            words.append(0)
             words.extend(_issue(plan[3:8], {}))
             value = plan[8][1]
             hi = (value + 2048) & ~4095

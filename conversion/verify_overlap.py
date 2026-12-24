@@ -13,6 +13,18 @@ from .verify_te import guarded, check_guards
 from .xh2_link import Linked
 
 
+def winners(best):
+    """Compare the winning key and ID in each tile, regardless of lane split."""
+    if best.shape != (32, 2) or not np.all(
+        (best[:, 1] >= 16384) & (best[:, 1] < 32768)
+    ):
+        raise ValueError("Missing or invalid candidate")
+    return [
+        max((int(key), -int(idx)) for key, idx in tile)
+        for tile in best.reshape(8, 4, 2)
+    ]
+
+
 def measure(device):
     from .verify_history import guarded as protect
     from .qwen35_greedy import top, SIZES
@@ -84,7 +96,9 @@ def measure(device):
                         m.get_output("best").numpy().copy(),
                         *[mod.get_output("y").numpy().copy() for mod in mods[:n]],
                     ]
-                for a, b in zip(*results, strict=True):
+                if winners(results[0][0]) != winners(results[1][0]):
+                    raise ValueError("Different winning key or token")
+                for a, b in zip(results[0][1:], results[1][1:], strict=True):
                     if not np.isfinite(a).all() or not a.any():
                         raise ValueError("Invalid reference")
                     np.testing.assert_array_equal(a.view("u1"), b.view("u1"))
@@ -95,7 +109,8 @@ def measure(device):
                     count=n,
                     median_us=[median(t[4:]) for t in times],
                     rounds=20,
-                    bitwise=True,
+                    projection_bitwise=True,
+                    winner_equal=True,
                 )
             )
             print(tests[-1], flush=True)

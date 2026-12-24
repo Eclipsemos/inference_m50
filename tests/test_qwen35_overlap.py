@@ -29,20 +29,21 @@ class OverlapTests(unittest.TestCase):
                 sync = list(_issue(_barrier(), {}))
                 stripes = []
                 for h in range(32):
-                    if h % 4 not in (1, 2):
+                    if h % 4 == 0:
                         continue
                     p = c.index((h << 20) | 0x313)
                     pc = p + 2 + decode(c[p + 2]).imm // 4
                     self.assertTrue(c[pc : pc + len(sync)] == sync)
                     pc += len(sync)
-                    for j in range(2):
-                        op = decode(c[pc])
-                        self.assertTrue(op.op == "addi" and op.rd == 4 and op.rs1 == 0)
-                        stripes.append(op.imm)
-                        pc += 1
-                        dest = pc + decode(c[pc]).imm // 4
-                        self.assertTrue(c[dest : dest + len(wk) + 1] == [*wk, 0x8067])
-                        pc += 1
+                    op = decode(c[pc])
+                    self.assertTrue(op.op == "addi" and op.rd == 4 and op.rs1 == 0)
+                    self.assertEqual(op.imm, h - 1)
+                    start = 256 * (op.imm // 4) + 84 * (op.imm % 4)
+                    stripes.extend(range(start, start + 88))
+                    pc += 1
+                    dest = pc + decode(c[pc]).imm // 4
+                    self.assertTrue(c[dest : dest + len(wk) + 1] == [*wk, 0x8067])
+                    pc += 1
                     self.assertTrue(c[pc : pc + len(sync)] == sync)
                     pc += len(sync) + 2
                     val = decode(c[pc]).imm + decode(c[pc + 1]).imm
@@ -62,7 +63,7 @@ class OverlapTests(unittest.TestCase):
                     self.assertTrue(val == plan[8][1])
                     end = list(_issue(plan[8:], {}, {val: 20}))
                     self.assertTrue(c[pc + 2 : pc + 2 + len(end)] == end)
-                self.assertTrue(sorted(stripes) == list(range(32)))
+                self.assertEqual(set(stripes), set(range(2048)))
                 data = link(
                     [top(SIZES, 16384, paired=paired), *[d] * n],
                     staged=True,

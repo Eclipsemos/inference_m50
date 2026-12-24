@@ -6,10 +6,10 @@ from .qwen35_greedy import top, SIZES, _top_kernel
 
 
 @lru_cache(None)
-def workers(start, paired):
+def workers(start, paired, *, relative=False):
     # The linked IO table in x3 points to the next projection. The previous
     # descriptor is the top operation. x4 selects the logical stripe.
-    words = _top_kernel(SIZES, start, paired).words
+    words = _top_kernel(SIZES, start, paired, worker=True, relative=relative).words
     body = [_emit(Instruction("ld", 6, 3, None, -8))]
     for w in words[3:]:
         if w == _emit(Instruction("csrrs", 28, 0, None, 0xCF2)):
@@ -21,10 +21,7 @@ def workers(start, paired):
 @lru_cache(None)
 def relative_worker():
     """Select a local ID, then add the shard base from x17 at the final store."""
-    body = workers(0, True)
-    if body[-1] != (27 << 20 | 14 << 15 | 2 << 12 | 0x23):
-        raise ValueError("Expected paired selection to store the ID from x27")
-    return (*body[:-1], _emit(Instruction("add", 27, 27, 17)), body[-1])
+    return workers(0, True, relative=True)
 
 
 @lru_cache(None)
