@@ -8,6 +8,19 @@ from pathlib import Path
 from statistics import median
 
 
+def _from_pairs(trace):
+    """Adapt verify_decode_plans.measure without trusting pairwise agreement."""
+    rows = []
+    n = trace["n"]
+    for r, pair in enumerate(trace["pairs"]):
+        for i, name in enumerate(("original", "scheduled")):
+            sample = pair[name]
+            if len(sample["tokens"]) != n or sample["ids"] != pair["original"]["ids"]:
+                raise ValueError("Mismatched length or prompt in decode pair")
+            rows.append(dict(sample, round=r, variant=i))
+    return dict(modes=[0, 1], results=rows)
+
+
 def _rounds(trace):
     modes = trace["modes"]
     if len(modes) < 2 or modes[0] != 0 or len(set(modes)) != len(modes):
@@ -43,6 +56,10 @@ def _key(row):
 
 def audit(trace, reference):
     """Exclude a whole round on any mismatch, retaining all failures in the report."""
+    if "pairs" in trace:
+        trace = _from_pairs(trace)
+    if "pairs" in reference:
+        reference = _from_pairs(reference)
     expected = {}
     for rows in _rounds(reference).values():
         for row in rows.values():

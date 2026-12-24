@@ -23,6 +23,29 @@ def trace():
 
 
 class DecodeRoundsTests(unittest.TestCase):
+    def test_both_plans_can_agree_and_drift(self):
+        def paired():
+            a, b, c, d = trace()["results"]
+            return dict(
+                n=3,
+                pairs=[dict(original=b, scheduled=a), dict(original=d, scheduled=c)],
+            )
+
+        d = paired()
+        for sample in d["pairs"][1].values():
+            sample["state"]["keys"] = "drift"
+        result = audit(d, paired())
+        self.assertEqual(result["clean_rounds"], 1)
+        self.assertEqual([f["mode"] for f in result["failures"]], [0, 1])
+        self.assertEqual(result["clean_stats"][1]["tokens_per_second"], 1)
+        with self.assertRaises(ValueError):
+            audit(paired(), d)
+        d["pairs"][0]["scheduled"]["ids"] = [43]
+        with self.assertRaises(ValueError):
+            audit(d, paired())
+        with self.assertRaises(ValueError):
+            audit(dict(paired(), n=4), paired())
+
     def test_control_drift_removes_entire_round(self):
         d = trace()
         d["results"][1]["state"]["keys"] = "different"
