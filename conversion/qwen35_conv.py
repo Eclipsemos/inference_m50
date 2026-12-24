@@ -136,27 +136,32 @@ def _ring_pointers(c):
         c.add(27, (i + 2) % 3 * 16, 29)
 
 
-def _taps(c, ring):
-    """Convolve x14..21 with four packed BF16 weights in x22..25."""
+def _taps(c, ring, *, keep_current=False):
+    """Convolve the saved history and current input with BF16 weights in x22..25."""
+    # The folded decoder keeps the current input in f12..15. Accumulate
+    # history in f26..29 until the last multiply has consumed that input.
+    acc = 26 if keep_current else 12
+    upper, expanded = (20, 21) if keep_current else (30, 31)
     for t in range(4):
+        current = keep_current and t == 3
         for i in range(4):
-            index = 4 * t + i if ring or t == 3 else 3 * i + t
-            reg = 14 + index // 2
-            if index % 2:
-                c.i("srli", 30, reg, 32)
-                reg = 30
-            c.fp("bits", 1 + i, reg)
-            # Expand the low BF16 halfword by zeroing the low 16
-            # bits of the FP32 register's bit pattern.
-            c.word(16 << 20 | (22 + t) << 15 | 1 << 12 | 31 << 7 | 19, "slli")
-            c.fp("bits", 8 + i, 31)
+            if not current:
+                index = 4 * t + i if ring or t == 3 else 3 * i + t
+                reg = 14 + index // 2
+                if index % 2:
+                    c.i("srli", upper, reg, 32)
+                    reg = upper
+                c.fp("bits", 1 + i, reg)
+            # Move the low BF16 halfword into the top half of an FP32 value.
+            c.word(16 << 20 | (22 + t) << 15 | 1 << 12 | expanded << 7 | 19, "slli")
+            c.fp("bits", 8 + i, expanded)
             if i != 3:
                 c.i("srli", 22 + t, 22 + t, 16)
         for i in range(4):
-            c.fp("mul", 1 + i if t else 12 + i, 1 + i, 8 + i)
+            c.fp("mul", (1 if t else acc) + i, (12 if current else 1) + i, 8 + i)
         if t:
             for i in range(4):
-                c.fp("add", 12 + i, 12 + i, 1 + i)
+                c.fp("add", (12 if current else acc) + i, acc + i, 1 + i)
     for i in range(4):
         c.fp("add", 12 + i, 12 + i, 0)
 
@@ -174,7 +179,7 @@ def _read_group(c, rows):
             c.r("add", 30, 30, 22)
 
 
-def _ring_stripe(c, paired):
+def _ring_stripe(c, paired, *, keep_current=False):
     """Overlap the next group of reads with the current SiLU and writeback."""
     from inference.xh2_vector import _branch
     from .qwen35_wide import _unpack4, _combine4, _combine_pair
@@ -187,10 +192,18 @@ def _ring_stripe(c, paired):
         lanes = tuple((f, f + 1, f + 2, f + 3) for f in (1, 8, 12, 26))
     _read_group(c, rows)
     with c.loop(7, 16):
-        for j, src in enumerate(rows):
-            c.add(23 + j, 0, src)
-        c.add(3, 8)
-        _unpack4(c, lanes)
+        if keep_current:
+            # Unpack x20..21 in place so that x22..25 can hold all four
+            # weights throughout conversion and state writeback.
+            for t in range(4):
+                c.i("ld", 22 + t, 11, 8 * t)
+            _unpack4(c, lanes, first=20)
+            c.add(3, 8)
+        else:
+            for j, src in enumerate(rows):
+                c.add(23 + j, 0, src)
+            c.add(3, 8)
+            _unpack4(c, lanes)
         if paired:
             _combine_pair(c, 12)
         else:
@@ -208,10 +221,10 @@ def _ring_stripe(c, paired):
                 c.r("add", low, low, x)
         for j in range(2):
             _sd(c, 20 + j, 13, 8 * j)
-        if paired:
+        if paired and not keep_current:
             for t in range(4):
                 c.i("ld", 22 + t, 11, 8 * t)
-        _taps(c, True)
+        _taps(c, True, keep_current=keep_current)
         c.add(11, 32)
         for reg in (13, 10, 27):
             c.add(reg, 48)
@@ -366,7 +379,7 @@ def normalized_conv(
         if ring:
             _ring_pointers(c)
         if ring and chunk == 1:
-            _ring_stripe(c, paired or folded)
+            _ring_stripe(c, paired or folded, keep_current=local_k)
         else:
             _stripe(c, paired or folded, ring=ring)
         if ring:

@@ -30,13 +30,13 @@ def _reconstruct(c, ptr, lanes, *, stride=False):
     _combine4(c, lanes)
 
 
-def _unpack4(c, lanes):
-    """Move packed words starting at x23 into four lanes of FP16 registers."""
+def _unpack4(c, lanes, *, first=23):
+    """Move packed words starting at the given integer register into four lanes of FP16 registers."""
     for j, regs in enumerate(lanes):
         for i, f in enumerate(reversed(regs)):
-            c.word(122 << 25 | (23 + i) << 15 | f << 7 | 83, "fp_raw")
+            c.word(122 << 25 | (first + i) << 15 | f << 7 | 83, "fp_raw")
             if j < 3:
-                c.i("srli", 23 + i, 23 + i, 16)
+                c.i("srli", first + i, first + i, 16)
 
 
 def _combine4(c, lanes):

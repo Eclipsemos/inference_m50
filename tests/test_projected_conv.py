@@ -447,8 +447,21 @@ class ProjectedConvTests(unittest.TestCase):
 
         def trace(image, hart, pos):
             visits = Counter()
+            weights = 0
 
             def record(a, n, w):
+                nonlocal weights
+                # In the folded private-key path each stripe must fetch its
+                # four BF16 words before overwriting the oldest history slot.
+                if folded and image is images[1]:
+                    if addr(3) <= a < addr(3) + 6144 * 8:
+                        self.assertFalse(w)
+                        self.assertEqual(n, 8)
+                        weights += 1
+                    if w and addr(8) <= a < addr(8) + 6144 * 12:
+                        self.assertIn(weights, (4, 2))
+                        self.assertEqual(n, 8)
+                        weights -= 2
                 visits[a, n, w] += 1
                 return pos if a == addr(4) else 0
 
@@ -458,6 +471,7 @@ class ProjectedConvTests(unittest.TestCase):
                     image, hart, [*segments, (BASE, image)], access=record
                 )
             ]
+            self.assertEqual(weights, 0)
             return visits, events
 
         from conversion.qwen35_overlap import schedule_dots
