@@ -1,0 +1,30 @@
+{
+  "date": "2026-12-25",
+  "base": "886456066a970f68e7031043e09005217c7982b2",
+  "device": 0,
+  "host": "RK3588 Linux aarch64 5.10.198",
+  "card": "M50 xh2a 2 cores 1300 MHz",
+  "driver": "1.5.0",
+  "firmware": "1.4.3",
+  "tcim_lite": "1.5.0",
+  "cv2_board": "5.0.0",
+  "numpy_board": "2.2.6",
+  "tokenizers": "0.22.2",
+  "pycocotools": "2.0.11",
+  "cpu_reference": "Intel Core Ultra 9 285H / ONNX Runtime 1.31.0 / OpenCV 5.1.0",
+  "sha256": {
+    "resnet50_xh2_b1_1roi_1core_O2_static.hmm": "ced4627455a3ccaaa983504692f7ca482c465b1cfc423f912eb280b1797ea176",
+    "yolov8m_clip_xh2_b1_1roi_1core_O2_static.hmm": "a2ffca820e96d43284f18be5b1b77dd2fdf540d91b969ed41ba60a611349ec13",
+    "yolov8m-seg_xh2_b1_1roi_1core_O2_static.hmm": "f3db9dc666f93d46d1a4b77d0777d17308958ae527f49401b97c1012b42103be",
+    "yolov8m-seg.onnx": "fad09cbd13c80d1ecc6e19d13fc01d1fd3dd0ea44bf8ef696104c508d8ea561c",
+    "yolov8m_640x640.onnx": "94ab68e46340dbb3044c1787e251a1cd2aa9de5b79c0e6431c06498a1ae8e1de",
+    "instances_val2017.json": "e8c7f7908f1d7278341fae127d0da654f102f11bd7b21d8aeefa635b8c810b6f",
+    "quant_embedding.pt": "55cf9784e1f025436ea42883c2b759c5233c10ff3a72eb49dfbd399417bdc1aa",
+    "qwen3_decode.hmm": "f35bba143d7779b384a8d4c78871b1e2c563b40f1c689e76a8fa51472c156e9c",
+    "qwen3_prefill.hmm": "1f943722b781a6b8cb23f1161cc3d62a1cff141efb4c3de18b31b52e1c8955eb",
+    "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "HiModel_xh2_qwen3-vl_8b_256_32k_b1_1chip_2cores_v1.3.0_20260615.gguf": "23f439d478a3a468ab1d3690bd2a7cdea2a962bd846d3f28816b29584e7816de",
+    "mmproj_xh2_qwen3-vl_8b_2cores_vit_448x448_v1.3.0_20260615.gguf": "c62f8b2fede5f4d2b1e718d83e9f5fae0d19c1fd496b8ceab5c51a6efd49b501"
+  },
+  "coco_sha256sum_list": "1a7cca794ba39325968fa6a2a935254adae80a21a730309ca405a643593b1ebb"
+}

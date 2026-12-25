@@ -8,6 +8,7 @@
 
 | 阶段 | 主题 | 验证重点 |
 |---|---|---|
+| 单卡复测 | [SatHex 视觉与语言测试](hardware/board.md) | C++ 与 Python 吞吐、COCO 精度、Qwen3 8B、单图问答和 HTTP 压测 |
 | 调研 | [源码与二进制边界](runtime/openness.md) | 官方适配层、模型结构、35B 双卡互连限制 |
 | M1–M1.5 | [推理与对话](../../inference/README.md) · [HTTP 与双卡](../guides/http.md) | 后摩 GGUF 加载、缓存、流式生成、双卡分发 |
 | M4.0–4.3 | [REA 依赖清单、GGUF、HMM、HMMS](runtime/formats.md) | 共享权重、去重、还原和重新封装 |
