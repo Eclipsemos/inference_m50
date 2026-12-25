@@ -45,3 +45,20 @@ export M50_RUNTIME=driver PYTHONPATH="$PWD/inference:$PYTHONPATH"
 ```
 
 固定长度工况截取重复中文句子的 token ID，贪心生成，禁用前缀复用和提前结束。视觉模型固定长度工况只测语言部分。真实问答遇到结束标志停止。输入分词及最终文本解码在计时区间外。问答的总耗时含结束标志判断，TPOT 只计首个到最后一个可见 token 之间的时间。每个进程先用 256 入 12 出预热一次，再执行三轮。固定工况每次解码 255 步。
+
+## YOLOv8m 端到端 C++ 服务
+
+[实测报告](../../docs/reports/hardware/board.md#端到端复测)使用同一 Python 客户端、JPEG、检测阈值和精度评估方法。服务仅在本机回环地址上运行。需要 RK3588 类 ARM64 主机、libevent 2、libjpeg-turbo 及其开发头文件，编译环境与上文 TCIM Lite 相同。服务针对本次单核 YOLOv8m 检测 HMM，检查 640×640 NV12 输入及先分数后距离的两个 FP16 输出，分割模型不适用。
+
+```bash
+g++ -Wall -Wextra -O3 -std=c++17 -pthread -march=armv8.2-a+fp16 \
+  -isystem "$SDK/include" tools/board_bench/detector.cpp \
+  -L"$SDK/lib" -Wl,-rpath,"$SDK/lib" -ltcim_runtime_lite -ljpeg -levent -o detector
+"$PY" tools/board_bench/end_to_end.py "$IMAGES" "$ANN" "$DET" cpp-run \
+  --server ./detector --workers 4 --cpus 4-7 --spin-ms 200
+"$PY" tools/board_bench/verify_http.py ./detector "$DET" "$IMAGES" cpp-run/concurrent.jsonl
+```
+
+`cpp-run` 需为新路径。`end_to_end.py` 在精度检查后按顺序执行四档，每档 60 秒。`--quick` 跳过 AP 检查，只适用于调试。`--spin-ms` 控制每个线程处理完请求后主动等待的最长毫秒数，缺省为 0。200 ms 会在连续负载时占用额外 CPU，测试结束后服务自动退出。没有更改系统调频策略。`verify_http.py` 独立启动相同服务，串行与八并发各发送 512 张 JPEG，第二遍切换顺序，逐图比较解析后的分类、分数、框坐标和顺序，忽略计时。
+
+每个请求均重新解码 JPEG，直接使用 YCbCr 分量，缩放居中填充后生成 NV12。每个工作线程持有一个独立模型，运行后按设备行跨度读回两个张量。NEON 比较非负 FP16 分数，保留每个位置的最高分类。使用 0.001 分数阈值和 0.7 类别内 NMS，每图至多 100 个框。结果序列化为 JSON，再由 libevent 发送。客户端按完整响应计时，不复用连接。`stage_*_ms` 的顺序为接收请求体后的拷贝和排队、JPEG 解码、图像预处理、设置输入、同步运行、读回、后处理和检测项序列化。前端接收请求头和请求体、返回响应、客户端调度和 JSON 解析等均纳入端到端时间。

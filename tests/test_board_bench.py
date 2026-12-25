@@ -44,3 +44,27 @@ class BoardMetrics(unittest.TestCase):
         self.assertEqual(det, post([full], meta, 0.001, 0.7))
         self.assertEqual(det[0]["bbox"], [34, 10, 24, 32])
         self.assertEqual(post([full], meta, 0.9, 0.7), [])
+
+    def test_concurrent_check_matches_by_image_and_ignores_timing(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from threading import current_thread, main_thread
+
+        from tools.board_bench.verify_http import compare
+
+        with TemporaryDirectory() as tmp:
+            paths = [Path(tmp, f"{i}.jpg") for i in range(5)]
+            for i, path in enumerate(paths):
+                path.write_bytes(bytes([i]))
+
+            def detect(data):
+                return {"items": [{"cls": data[0]}], "ms": [current_thread().name]}
+
+            self.assertEqual(compare(paths, detect)["mismatch"], [])
+
+            def mix_up(data):
+                if current_thread() != main_thread() and data[0] == 3:
+                    return detect(bytes([2]))
+                return detect(data)
+
+            self.assertEqual(compare(paths, mix_up)["mismatch"], ["3.jpg"])
