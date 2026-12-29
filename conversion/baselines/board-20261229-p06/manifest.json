@@ -1,0 +1,32 @@
+{
+  "source": "https://huggingface.co/datasets/mark000071/dual-swin-satellite-jscc/resolve/e5893a0971cd86eef6ddbde2eb6a1b46b701a302/",
+  "sha256": {
+    "test.txt": "74e06d15980362d324cc2c1382d96b585b2ae5fea8eec0aff7969e666525a330",
+    "train.txt": "eda367ad65d0f8fcdeb94f2b5d60524307f9130438bc0953607346a632c35366",
+    "yolov12n_shiprs.pt": "36aa7982f5b2dd9ddb99fbb17d74317d8855447176c409410c1e2250da5a5b86",
+    "ship.onnx": "b1663931366edda41188ec2bb15125c9ca4a06211daf6169d96306227a2bbef3",
+    "ship_clip.onnx": "72e54bf1c37d988964866886dfde0f21d65ddd9e67afb8b954beecd1076e31ac",
+    "ship.hmm": "22fbe609c3eb54b0fa161d246c7d01856e7e833b2ba23f395a511af1b5a32f76",
+    "yolov8m_640x640.onnx": "94ab68e46340dbb3044c1787e251a1cd2aa9de5b79c0e6431c06498a1ae8e1de",
+    "yolov8m_clip_xh2_b1_1roi_1core_O2_static.hmm": "a2ffca820e96d43284f18be5b1b77dd2fdf540d91b969ed41ba60a611349ec13"
+  },
+  "board": {
+    "device": 0,
+    "tcim_lite": "1.5.0",
+    "firmware": "1.4.3",
+    "opencv": "5.0.0",
+    "numpy": "2.2.6"
+  },
+  "specialist": {
+    "hmatc": "1.5.0",
+    "target": "xh2",
+    "image_id": "sha256:b38ca12a23711a57a26b38f66563bc7cb9ccd6973cb0a39554e4f543333197bc",
+    "quant_type": "w8a8h1_sefp",
+    "ncore": 1,
+    "opt_level": 2,
+    "calibration": "train.txt first 32 provided, hmatc reported 1 used",
+    "quant_s": 131.22,
+    "build_s": 122.47,
+    "golden_check": "skipped on x86 (no XH2 device)"
+  }
+}

@@ -111,6 +111,8 @@ def post(outputs, meta, threshold, iou):
 
 
 class Detector:
+    decode = staticmethod(post)
+
     def __init__(self, path, device=0):
         from native import load
 
@@ -139,7 +141,7 @@ class Detector:
             self.module.get_output(n).numpy().astype(np.float32) for n in self.outputs
         ]
         t5 = clock()
-        det = post(out, meta, threshold, iou)
+        det = self.decode(out, meta, threshold, iou)
         t6 = clock()
         return dict(
             items=det, ms=(np.diff([t0, t1, t2, t3, t4, t5, t6]) * 1000).tolist()

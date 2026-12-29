@@ -62,3 +62,44 @@ g++ -Wall -Wextra -O3 -std=c++17 -pthread -march=armv8.2-a+fp16 \
 `cpp-run` 需为新路径。`end_to_end.py` 在精度检查后按顺序执行四档，每档 60 秒。`--quick` 跳过 AP 检查，只适用于调试。`--spin-ms` 控制每个线程处理完请求后主动等待的最长毫秒数，缺省为 0。200 ms 会在连续负载时占用额外 CPU，测试结束后服务自动退出。没有更改系统调频策略。`verify_http.py` 独立启动相同服务，串行与八并发各发送 512 张 JPEG，第二遍切换顺序，逐图比较解析后的分类、分数、框坐标和顺序，忽略计时。
 
 每个请求均重新解码 JPEG，直接使用 YCbCr 分量，缩放居中填充后生成 NV12。每个工作线程持有一个独立模型，运行后按设备行跨度读回两个张量。NEON 比较非负 FP16 分数，保留每个位置的最高分类。使用 0.001 分数阈值和 0.7 类别内 NMS，每图至多 100 个框。结果序列化为 JSON，再由 libevent 发送。客户端按完整响应计时，不复用连接。`stage_*_ms` 的顺序为接收请求体后的拷贝和排队、JPEG 解码、图像预处理、设置输入、同步运行、读回、后处理和检测项序列化。前端接收请求头和请求体、返回响应、客户端调度和 JSON 解析等均纳入端到端时间。
+
+## P06 船舶检测
+
+[精度与本地文件流水线](../../docs/reports/hardware/ship.md) · [汇总及校验值](../../conversion/baselines/board-20261229-p06/)
+
+在仓库根目录操作。`D` 指向可写目录，`T` 指向工具目录，换机器后重新设置绝对路径。CPU 端用 Python 3.11、torch 2.8.0 CPU、torchvision 0.23、ultralytics 8.4.26、onnx 1.19.1、onnxruntime 1.31.0、pycocotools 2.0.11、NumPy 2.4.6、OpenCV 5.1 和 requests。`ship_data.py` 按固定版本取 687 张测试 BMP、32 张训练 BMP、标注和两类权重，验证文件名、尺寸、训练测试隔离及权重摘要。请遵守[数据源的使用条款](https://huggingface.co/datasets/mark000071/dual-swin-satellite-jscc/tree/e5893a0971cd86eef6ddbde2eb6a1b46b701a302)。
+
+```bash
+D="$PWD/build/p06"
+T="$PWD/tools/board_bench"
+A="$D/ShipImageNet_test_bnbox_level_0.json"
+export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 YOLO_OFFLINE=true
+python "$T/ship_data.py" "$D"
+python "$T/ship_export.py" "$D/yolov12n_shiprs.pt" "$D/ship.onnx" --clip "$D/ship_clip.onnx"
+# COCO_ONNX 指向上文后摩检测 ONNX
+python "$T/ship.py" coco-onnx "$D/images" "$A" "$COCO_ONNX" "$D/coco-onnx.jsonl"
+python "$T/ship.py" torch "$D/images" "$A" "$D/yolov12n_shiprs.pt" "$D/torch.jsonl"
+python "$T/ship.py" onnx "$D/images" "$A" "$D/ship.onnx" "$D/onnx.jsonl"
+python "$T/ship.py" clip-onnx "$D/images" "$A" "$D/ship_clip.onnx" "$D/clip-onnx.jsonl"
+```
+
+在 x86 开发镜像 Dadao XH2 v1.5.0 内，工作目录放入 `ship_clip.onnx`、`train/`、[ship.yml](ship.yml)。如容器 UID 未注册，先设置 `USER` 和 `LOGNAME`。运行下列命令。日志提示 `calib_num` 在此版本被忽略，实际只用 1 张。
+
+```bash
+hmatc quant -c ship.yml -t xh2
+hmatc build -c ship.yml -t xh2
+find output -name '*.hmm'
+```
+
+在 SatHex 上放置相同标注和原图，`DET` 指向后摩 YOLOv8m HMM，`SHIP` 指向上述单核 HMM。使用前述 TCIM Lite Python 环境。输出文件必须不存在。板端完成后将两份 JSONL 放回 CPU 端 `D` 目录，再执行最后一条评估命令。
+
+```bash
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+taskset -c 4-7 "$PY" "$T/ship.py" coco-m50 "$D/images" "$A" "$DET" "$D/coco-m50.jsonl"
+taskset -c 4-7 "$PY" "$T/ship.py" ship-m50 "$D/images" "$A" "$SHIP" "$D/ship-m50.jsonl"
+python "$T/ship_eval.py" "$A" "$D/summary.json" "$D"/{coco-m50,coco-onnx,torch,onnx,clip-onnx,ship-m50}.jsonl
+```
+
+各文件依标注顺序每图一行，含文件摘要、耗时和原始检测框。评估器校验所有轮次输入一致。文件名前缀 `coco-` 触发通用模型分数门槛扫描，保持默认文件名以复核汇总。阈值扫描复用同一批预测。
+
+板端每个模型共跑三轮，顺序为通用、专用、专用、通用、通用、专用。后两轮分别把输出名改为 `coco-m50-2.jsonl`、`ship-m50-2.jsonl` 与 `coco-m50-3.jsonl`、`ship-m50-3.jsonl`。集齐后在 CPU 端执行 `python "$T/ship_repeats.py" "$D" "$D/repeats.json"`。该步骤忽略计时字段，要求同一模型的输入、检测框、类别、顺序和分数逐图完全一致，再合并三轮延迟。

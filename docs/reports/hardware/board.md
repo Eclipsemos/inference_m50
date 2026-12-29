@@ -25,7 +25,7 @@ COCO val2017 按 ID 排序的前 512 张，图像与标注均按摘要核对。C
 | [检测框](../../../conversion/baselines/board-20261225/bbox.jsonl) | 53.68% | [53.98%](../../../conversion/baselines/board-20261225/cpu-box.jsonl) | −0.31 |
 | [实例掩膜](../../../conversion/baselines/board-20261225/segm.jsonl) | 43.51% | [43.61%](../../../conversion/baselines/board-20261225/cpu-seg.jsonl) | −0.10 |
 
-[经 HTTP 逐图验证](../../../conversion/baselines/board-20261225/bounded-ap.jsonl)成功 512/512，检测框 AP 与本地直接调用一致。AP 测试与并发压测分开。未取得对应 ImageNet 2,000 张分类样本和标签。船舶检测、双时相变化检测、学习式压缩缺少对应板端图、样本清单和处理脚本，本次没有这些任务的可比结果。
+[经 HTTP 逐图验证](../../../conversion/baselines/board-20261225/bounded-ap.jsonl)成功 512/512，检测框 AP 与本地直接调用一致。AP 测试与并发压测分开。未取得对应 ImageNet 2,000 张分类样本和标签。双时相变化检测、学习式压缩缺少对应板端图、样本清单和处理脚本。船舶检测已补充 [P06 公开模型对照](ship.md)，原测试包未提供。
 
 ## 单流语言生成
 

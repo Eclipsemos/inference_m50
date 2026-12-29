@@ -1,0 +1,21 @@
+model:
+  name: ship_clip
+  save_dir: output
+  model_path: ship_clip.onnx
+  inputs:
+    images:
+      shape: [1, 3, 640, 640]
+      data_format: RGB
+      mean: [0.0, 0.0, 0.0]
+      std: [255.0, 255.0, 255.0]
+      resize_type: 1
+      padding_mode: 1
+      padding_values: [114, 114, 114]
+      resizer:
+        toYUV_format: YUV420SP
+quant:
+  calib_data: train
+  calib_num: 32
+build:
+  ncore: 1
+  opt_level: 2
