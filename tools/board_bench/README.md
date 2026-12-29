@@ -103,3 +103,27 @@ python "$T/ship_eval.py" "$A" "$D/summary.json" "$D"/{coco-m50,coco-onnx,torch,o
 各文件依标注顺序每图一行，含文件摘要、耗时和原始检测框。评估器校验所有轮次输入一致。文件名前缀 `coco-` 触发通用模型分数门槛扫描，保持默认文件名以复核汇总。阈值扫描复用同一批预测。
 
 板端每个模型共跑三轮，顺序为通用、专用、专用、通用、通用、专用。后两轮分别把输出名改为 `coco-m50-2.jsonl`、`ship-m50-2.jsonl` 与 `coco-m50-3.jsonl`、`ship-m50-3.jsonl`。集齐后在 CPU 端执行 `python "$T/ship_repeats.py" "$D" "$D/repeats.json"`。该步骤忽略计时字段，要求同一模型的输入、检测框、类别、顺序和分数逐图完全一致，再合并三轮延迟。
+
+## 双卡带宽与 HTTP 负载
+
+[测试报告](../../docs/reports/hardware/dual.md)和[逐轮记录](../../conversion/baselines/board-20261229-dual/)。在 SatHex 仓库根目录运行。使用上文的 `SDK`、`PY`、`IMAGES` 和 `DET`。先按上文重新编译 `native` 和 `detector`。驱动传输测试使用系统 Python 和 NumPy，HTTP 客户端使用装有 OpenCV 的解释器。保留默认调频策略。按顺序运行，避免不同测试争用同一张卡。
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+python3 -m tools.board_bench.fabric > fabric.jsonl
+taskset -c 4-7 ./native --dual "$DET" > native.jsonl
+run_dual_http() {
+  "$PY" tools/board_bench/dual_http.py ./detector "$DET" "$IMAGES" "$@"
+}
+run_dual_http --seconds 12 > http.jsonl
+run_dual_http --skip-check --devices 0 01 --seconds 12 --rounds 1 --rates 150 200 --spin-ms 200 > http-spin.jsonl
+run_dual_http --skip-check --devices 01 --seconds 12 --rounds 1 --rates 150 200 --workers 8 > http-eight.jsonl
+for n in 4 8; do
+  run_dual_http --skip-check --devices 0 01 --seconds 12 --rounds 1 --rates 200 --workers "$n" > "http-200-$n.jsonl"
+done
+run_dual_http --devices 0 01 --seconds 60 --rounds 1 --rates 200 --workers 8 > http-long.jsonl
+```
+
+`detector MODEL WORKERS SPIN_MS [0|1|01]` 缺省使用卡 0。`01` 让线程按序交替绑定两张卡，从同一队列领取独立请求。返回值增加 `device` 字段。`dual_http.py` 在首轮对每种卡组合各检查 512 张图的串行和八并发结果，再按档位压测。`--skip-check` 仅用于同模型补测。每轮反转卡组合与负载顺序，`devices_used` 统计成功请求的执行卡。`sensor_median`、`sensor_max` 依次为 DMC 频率（Hz）、CPU 4 和 6 所在簇的频率（kHz）、SoC 温度（毫摄氏度），约每 250 ms 采一次。`server_cpu_s` 是服务进程在整个测试期间累计的 CPU 秒数，包含最后一批请求完成的时间。有效吞吐沿用 33 ms 内完成数除以计划持续秒数。
+
+`fabric.py` 需要 Linux CPU 0、4–7 及双 M50。读取 PCIe 与调频 sysfs，使用现有 XH2 驱动接口。`gbps` 单位是十进制 GB/s，每次按有效载荷只计一次，双卡以最早开始到最后结束为分母。首尾记录含拓扑和剩余显存。主机和设备复制均对最终目标缓冲区逐字节校验，校验不计时。

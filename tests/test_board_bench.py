@@ -68,3 +68,33 @@ class BoardMetrics(unittest.TestCase):
                 return detect(data)
 
             self.assertEqual(compare(paths, mix_up)["mismatch"], ["3.jpg"])
+
+    def test_device_accounting(self):
+        from unittest.mock import patch
+        from tools.board_bench.online import test as load_test
+
+        response = {"device": 1, "items": [], "ms": [0] * 7}
+        devices = []
+        with patch("tools.board_bench.online.client", return_value=response):
+            stats = load_test(
+                0, [b"jpeg"], 1, 1, lambda row: devices.append(row["device"])
+            )
+        self.assertEqual(devices, [1])
+        self.assertEqual(stats["completed"], 1)
+
+
+class FabricTests(unittest.TestCase):
+    def test_overlap_uses_shared_interval(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        from tools.board_bench.fabric import measure, host
+
+        with patch("tools.board_bench.fabric.os.sched_setaffinity", create=True):
+            with ThreadPoolExecutor(2) as pool:
+                row = measure(
+                    pool, "host", 1024, [host(0, 4, 1024), host(1, 6, 1024)], 0.01
+                )
+        self.assertEqual(len(row["workers"]), 2)
+        self.assertEqual(row["seconds"], max(w["end"] for w in row["workers"]))
+        amount = sum(w["count"] for w in row["workers"]) * 1024
+        self.assertAlmostEqual(row["gbps"], amount / row["seconds"] / 1e9)

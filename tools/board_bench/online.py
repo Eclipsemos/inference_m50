@@ -124,12 +124,14 @@ def client(port, data):
         conn.close()
 
 
-def test(port, imgs, rate, duration):
+def test(port, imgs, rate, duration, observe=None):
     def send(jpeg, begin):
         try:
             result = client(port, jpeg)
             elapsed = clock() - begin
             if elapsed <= 1:
+                if observe is not None:
+                    observe(result)
                 return ("ok", 1000 * elapsed, result["ms"])
         except socket.timeout:
             pass

@@ -20,7 +20,7 @@ static void check(tcim::Status status) {
     }
 }
 
-static void run(const char* path, int round, int threads, int seconds) {
+static void run(const char* path, int round, int threads, int seconds, const std::string& devices) {
     std::atomic<int> ready{0}, done{0};
     std::vector<std::thread> pool;
     std::vector<double> starts(threads), ends(threads);
@@ -28,7 +28,7 @@ static void run(const char* path, int round, int threads, int seconds) {
     std::vector<uint64_t> checks(threads);
     for (int i = 0; i < threads; ++i) {
         pool.emplace_back([&, i]() {
-            auto m = tcim::Module::LoadFromFile(path, tcim::Module::Option(0));
+            auto m = tcim::Module::LoadFromFile(path, tcim::Module::Option(devices[i % devices.size()] - '0'));
             if (!m) std::exit(2);
             auto name = m.GetInputName(0);
             auto input = tcim::Tensor::CreateHostTensor(m.GetInputInfo(name).AsContiguous());
@@ -71,15 +71,25 @@ static void run(const char* path, int round, int threads, int seconds) {
     std::cout << "],\"checks\":[";
     for (int i = 0; i < threads; ++i) std::cout << (i ? "," : "") << checks[i];
     std::string model(path);
-    std::cout << "],\"ips\":" << total / wall << ",\"model\":\""
+    std::cout << "],\"devices\":\"" << devices << "\",\"ips\":" << total / wall << ",\"model\":\""
               << model.substr(model.find_last_of('/') + 1) << "\"}" << std::endl;
 }
 
 int main(int argc, char** argv) {
     if (argc < 2) return 1;
+    if (argc == 3 && std::string(argv[1]) == "--dual") {
+        const std::string cards[] = {"0", "1", "01", "01"};
+        for (int r = 0; r < 3; ++r) {
+            for (int k = 0; k < 4; ++k) {
+                int i = (k + r) % 4;
+                run(argv[2], r, i == 3 ? 8 : 4, 4, cards[i]);
+            }
+        }
+        return 0;
+    }
     for (int i = 1; i < argc; ++i)
         for (int r = 0; r < 3; ++r) {
-            run(argv[i], r, r % 2 ? 4 : 1, 10);
-            run(argv[i], r, r % 2 ? 1 : 4, 10);
+            run(argv[i], r, r % 2 ? 4 : 1, 10, "0");
+            run(argv[i], r, r % 2 ? 1 : 4, 10, "0");
         }
 }

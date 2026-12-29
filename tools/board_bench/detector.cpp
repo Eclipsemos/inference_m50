@@ -1,5 +1,5 @@
 #include <atomic>
-// Single-card detector for the SatHex loopback benchmark.
+// Single- or dual-card detector for the SatHex loopback benchmark.
 #include <tcim/tcim_runtime.h>
 #include <arm_neon.h>
 #include <event2/buffer.h>
@@ -211,8 +211,10 @@ struct Detector {
   std::vector<Byte> ycc, padded;
   std::vector<Box> boxes, keep;
   alignas(64) std::array<uint16_t, count> best{}, labels{};
-  explicit Detector(const char* path)
-      : model(tcim::Module::LoadFromFile(path, tcim::Module::Option(0))), padded(side * side * 3) {
+  int device;
+  explicit Detector(const char* path, int id)
+      : model(tcim::Module::LoadFromFile(path, tcim::Module::Option(id))),
+        padded(side * side * 3), device(id) {
     require(bool(model) && model.GetInputNum() == 1 && model.GetOutputNum() == 2);
     name = model.GetInputName(0);
     auto in = model.GetInputInfo(name);
@@ -287,7 +289,7 @@ struct Detector {
       out += buf;
     }
     t[7] = Clock::now();
-    out += "],\"ms\":[";
+    out += "],\"device\":" + std::to_string(device) + ",\"ms\":[";
     for (int i = 1; i < 8; ++i) {
       if (i > 1) out += ",";
       out += std::to_string(std::chrono::duration<double, std::milli>(t[i] - t[i - 1]).count());
@@ -314,9 +316,10 @@ struct Server {
   std::vector<std::thread> workers;
   int notify = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   bool closing = false;
-  explicit Server(const char* model, int n, int ms) : spin(ms) {
+  explicit Server(const char* model, int n, int ms, const std::string& devices) : spin(ms) {
     if (notify < 0) throw std::runtime_error("eventfd");
-    for (int i = 0; i < n; ++i) detectors.emplace_back(std::make_unique<Detector>(model));
+    for (int i = 0; i < n; ++i)
+      detectors.emplace_back(std::make_unique<Detector>(model, devices[i % devices.size()] - '0'));
     for (auto& d : detectors) workers.emplace_back(&Server::work, this, d.get());
   }
   void work(Detector* detector) {
@@ -419,9 +422,13 @@ void quit(evutil_socket_t, short, void* base) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  if (argc != 4) throw std::invalid_argument("Usage: detector MODEL.hmm WORKERS SPIN_MS");
+  if (argc != 4 && argc != 5)
+    throw std::invalid_argument("Usage: detector MODEL.hmm WORKERS SPIN_MS [0|1|01]");
+  std::string devices = argc == 5 ? argv[4] : "0";
+  if (devices != "0" && devices != "1" && devices != "01")
+    throw std::invalid_argument("Invalid device selection");
   int n = std::stoi(argv[2]);
-  if (n < 1 || n > 8) throw std::invalid_argument("Use 1 to 8 workers");
+  if (n < int(devices.size()) || n > 8) throw std::invalid_argument("Use 1 to 8 workers, at least one per device");
   std::signal(SIGPIPE, SIG_IGN);
   auto* base = event_base_new();
   auto* http = evhttp_new(base);
@@ -436,7 +443,7 @@ int main(int argc, char** argv) try {
   {
     int ms = std::stoi(argv[3]);
     if (ms < 0 || ms > 250) throw std::invalid_argument("Spin duration must be 0..250 ms");
-    Server server(argv[1], n, ms);
+    Server server(argv[1], n, ms, devices);
     evhttp_set_cb(http, "/detect", Server::receive, &server);
     auto* done = event_new(base, server.notify, EV_READ | EV_PERSIST, Server::send_ready, &server);
     auto* stop = evsignal_new(base, SIGTERM, quit, base);
