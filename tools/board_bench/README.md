@@ -127,3 +127,44 @@ run_dual_http --devices 0 01 --seconds 60 --rounds 1 --rates 200 --workers 8 > h
 `detector MODEL WORKERS SPIN_MS [0|1|01]` 缺省使用卡 0。`01` 让线程按序交替绑定两张卡，从同一队列领取独立请求。返回值增加 `device` 字段。`dual_http.py` 在首轮对每种卡组合各检查 512 张图的串行和八并发结果，再按档位压测。`--skip-check` 仅用于同模型补测。每轮反转卡组合与负载顺序，`devices_used` 统计成功请求的执行卡。`sensor_median`、`sensor_max` 依次为 DMC 频率（Hz）、CPU 4 和 6 所在簇的频率（kHz）、SoC 温度（毫摄氏度），约每 250 ms 采一次。`server_cpu_s` 是服务进程在整个测试期间累计的 CPU 秒数，包含最后一批请求完成的时间。有效吞吐沿用 33 ms 内完成数除以计划持续秒数。
 
 `fabric.py` 需要 Linux CPU 0、4–7 及双 M50。读取 PCIe 与调频 sysfs，使用现有 XH2 驱动接口。`gbps` 单位是十进制 GB/s，每次按有效载荷只计一次，双卡以最早开始到最后结束为分母。首尾记录含拓扑和剩余显存。主机和设备复制均对最终目标缓冲区逐字节校验，校验不计时。
+
+## 双卡流水线与输出筛选
+
+[实验报告](../../docs/reports/hardware/pipeline.md) · [原始数据](../../conversion/baselines/board-20261229-opt/)。沿用双卡测试的环境和 C++ 编译命令，重新编译 `detector`。`M50_ASYNC` 设为任意值时开启双缓冲，关闭请用 `unset`。`M50_PICK` 为可选的卡上分类筛选 HMM 绝对路径。两项默认关闭。双卡异步版使用 8 个模型实例，4 个生产线程和 8 个完成线程，CPU 亲和性仍为 4–7。
+
+在 x86 Dadao 1.5.0 开发镜像中运行 `python /path/to/build_pick.py`，在当前目录生成 `pick.hmm`，复制到板上并命名为 `reduce.hmm`。若要复核慢速 TopK 对照，在另一个空目录加 `--topk` 单独生成。该图会占用额外 NPU 时间，高负载会导致超时。输入与 YOLOv8m 第一输出必须具有相同的数据类型、形状和字节跨度，启动时检查。控制机和板端均无需重启服务。
+
+```bash
+export PY DET IMAGES OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+T="$PWD/tools/board_bench"
+run_variant() {
+  "$PY" "$T/dual_http.py" ./detector "$DET" "$IMAGES" \
+    --devices 01 --workers 8 --rounds 1 --seconds 60 --rates 200
+}
+unset M50_PICK M50_ASYNC
+run_variant > plain-full.jsonl
+M50_ASYNC=1 run_variant > async-full.jsonl
+M50_ASYNC=1 M50_PICK="$PWD/reduce.hmm" run_variant > both-full.jsonl
+M50_PICK="$PWD/reduce.hmm" run_variant > reduce-full.jsonl
+bash "$T/bench_variants.sh" > pairs.jsonl
+g++ -O3 -std=c++17 -pthread -march=armv8.2-a+fp16 -isystem "$SDK/include" \
+  "$T/input_bench.cpp" -L"$SDK/lib" -Wl,-rpath,"$SDK/lib" \
+  -ltcim_runtime_lite -ljpeg -levent -o input_bench
+taskset -c 4 ./input_bench "$DET" "$IMAGES" > input.jsonl
+python3 "$T/verify_variants.py" conversion/baselines/board-20261229-opt
+```
+
+上面的命令为独立复测顺序。已提交的早期 `base-long` 与 `reduce-long` 使用 `--skip-check`。反向长测 `plain-reverse` 和 `async-reverse` 同样跳过重复精度检查。筛选精度检查单独保存在 12 秒短测 `reduce.jsonl` 中。`pick.jsonl` 和 `async.jsonl` 分别是 TopK 和异步加 ReduceMax 的 12 秒短测。`verify_variants.py` 用于核对提交的数据集，检查各组计数、设备分布、512 张图的检测摘要及配对顺序。
+
+### RGA 单项实验
+
+在可访问 `/dev/rga` 的普通账号下，使用 [Rockchip librga 固定版本](https://github.com/airockchip/librga/tree/2b32edcb97b601b25683e2941d888c8515da6d55) 的头文件和 ARM64 GNU/Linux 动态库。`RGA` 指向该仓库根目录，`PY` 安装了 OpenCV 和 NumPy。用先前的 COCO 子集，脚本只取排序最前的 16 张。
+
+```bash
+LIB="$RGA/libs/Linux/gcc-aarch64"
+g++ -O3 -std=c++17 -fPIC -shared -I"$RGA/include" "$T/rga_resize.cpp" \
+  -L"$LIB" -Wl,-rpath,"$LIB" -lrga -o scale.so
+taskset -c 4 "$PY" "$T/rga_resize.py" "$IMAGES" | grep '^{' > rga.jsonl
+```
+
+`p50_ms` 和 `p99_ms` 依次为单线程 CPU、RGA 直接使用虚拟地址、RGA 预注册地址。导入和帧准备不计时，补边、缩放和同步等待计时。RGA 两种输出逐字节核对，另列与 CPU 的像素误差。

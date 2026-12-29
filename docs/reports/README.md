@@ -10,6 +10,7 @@
 |---|---|---|
 | 单卡复测 | [SatHex 视觉与语言测试](hardware/board.md) | C++ 与 Python 吞吐、COCO 精度、Qwen3 8B、单图问答和 HTTP 压测 |
 | 双卡复测 | [SatHex 传输与双卡并发](hardware/dual.md) | PCIe 链路、主机内存、DMA、原生吞吐与 HTTP 尾延迟 |
+| 优化实验 | [双缓冲、输出筛选与 RGA](hardware/pipeline.md) | 双卡 HTTP 交替复测、三种输入与缩放路径对照 |
 | 调研 | [源码与二进制边界](runtime/openness.md) | 官方适配层、模型结构、35B 双卡互连限制 |
 | M1–M1.5 | [推理与对话](../../inference/README.md) · [HTTP 与双卡](../guides/http.md) | 后摩 GGUF 加载、缓存、流式生成、双卡分发 |
 | M4.0–4.3 | [REA 依赖清单、GGUF、HMM、HMMS](runtime/formats.md) | 共享权重、去重、还原和重新封装 |

@@ -1,0 +1,9 @@
+{"mode":"jpeg","round":0,"count":512,"mean_ms":35.3206,"p50_ms":36.9245,"p99_ms":52.3988}
+{"mode":"ycc","round":0,"count":512,"mean_ms":20.0293,"p50_ms":19.2177,"p99_ms":34.9279}
+{"mode":"nv12","round":0,"count":512,"mean_ms":17.946,"p50_ms":17.9837,"p99_ms":31.091}
+{"mode":"jpeg","round":1,"count":512,"mean_ms":35.7664,"p50_ms":37.3128,"p99_ms":54.1885}
+{"mode":"ycc","round":1,"count":512,"mean_ms":20.3647,"p50_ms":19.2256,"p99_ms":35.4587}
+{"mode":"nv12","round":1,"count":512,"mean_ms":18.1413,"p50_ms":18.0038,"p99_ms":35.0239}
+{"mode":"jpeg","round":2,"count":512,"mean_ms":34.7024,"p50_ms":35.8749,"p99_ms":50.9524}
+{"mode":"ycc","round":2,"count":512,"mean_ms":19.8745,"p50_ms":19.1279,"p99_ms":32.3959}
+{"mode":"nv12","round":2,"count":512,"mean_ms":17.7222,"p50_ms":17.7267,"p99_ms":27.0111}

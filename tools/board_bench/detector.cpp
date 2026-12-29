@@ -18,6 +18,7 @@
 #include <csignal>
 #include <csetjmp>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <iostream>
@@ -203,6 +204,39 @@ struct Output {
   }
 };
 
+struct Pick {
+  tcim::Module model;
+  tcim::Tensor values, classes;
+  std::array<int32_t, count> ids;
+  Pick(const char* path, int id, tcim::Module& detector, const Output& scores)
+      : model(tcim::Module::LoadFromFile(path, tcim::Module::Option(id))) {
+    require(bool(model) && model.GetInputNum() == 1 && model.GetOutputNum() == 2);
+    auto src = detector.GetOutputInfo(detector.GetOutputName(0));
+    auto in = model.GetInputInfo("scores");
+    require(src.Shape() == in.Shape() && src.DataType() == in.DataType() &&
+            src.Stride() == in.Stride());
+    check(model.SetDevInput("scores", scores.tensor));
+    for (const auto& name : {"best", "labels"}) {
+      auto o = model.GetOutputInfo(name);
+      bool label = std::string(name) == "labels";
+      require(o.Shape() == std::vector<int64_t>{1, 1, count} &&
+              o.DataType() == (label ? tcim::INT32 : tcim::FLOAT16) &&
+              o.Stride().at(2) == (label ? 4 : 2));
+    }
+    values = model.GetDevOutput("best");
+    classes = model.GetDevOutput("labels");
+  }
+  void run(uint16_t* best, uint16_t* labels) {
+    check(model.Run(true));
+    check(values.Buffer().CopyToHost(best, count * 2));
+    check(classes.Buffer().CopyToHost(ids.data(), count * 4));
+    for (int i = 0; i < count; ++i) {
+      require(ids[i] >= 0 && ids[i] < 80);
+      labels[i] = ids[i];
+    }
+  }
+};
+
 struct Detector {
   tcim::Module model;
   tcim::Tensor input;
@@ -211,6 +245,7 @@ struct Detector {
   std::vector<Byte> ycc, padded;
   std::vector<Box> boxes, keep;
   alignas(64) std::array<uint16_t, count> best{}, labels{};
+  std::unique_ptr<Pick> pick;
   int device;
   explicit Detector(const char* path, int id)
       : model(tcim::Module::LoadFromFile(path, tcim::Module::Option(id))),
@@ -224,8 +259,10 @@ struct Detector {
     require(input.MemSize() >= side * side * 3 / 2);
     scores.bind(model, model.GetOutputName(0), 80);
     dist.bind(model, model.GetOutputName(1), 4);
+    if (auto* path = std::getenv("M50_PICK"))
+      pick = std::make_unique<Pick>(path, id, model, scores);
   }
-  void select() {
+  void reduce() {
     // Positive FP16 sigmoid scores sort in the same order as their unsigned bits.
     best.fill(0);
     labels.fill(0);
@@ -238,11 +275,16 @@ struct Detector {
         vst1q_u16(best.data() + i, vmaxq_u16(a, b));
       }
     }
+  }
+  void select() {
+    if (!pick) reduce();
     boxes.clear();
     keep.clear();
     for (int i = 0; i < count; ++i) {
       if (best[i] < 0x1419) continue;  // First FP16 value above 0.001.
-      float score = scores.at(labels[i], i);
+      __fp16 value;
+      std::memcpy(&value, &best[i], 2);
+      float score = float(value);
       if (!(score > 0.001f && score <= 1)) continue;
       int s = i < 6400 ? 8 : (i < 8000 ? 16 : 32);
       int j = i - (s == 8 ? 0 : (s == 16 ? 6400 : 8000));
@@ -259,20 +301,26 @@ struct Detector {
       if (keep.size() == 100) break;
     }
   }
-  std::string run(const Byte* data, size_t size, Stamp submit) {
-    std::array<Stamp, 8> t;
+  std::array<Stamp, 8> t;
+  Geometry geometry{};
+  void submit_image(const Byte* data, size_t size, Stamp submit, bool async) {
     t[0] = submit;
     t[1] = Clock::now();
-    auto g = decode(data, size, ycc);
+    geometry = decode(data, size, ycc);
     t[2] = Clock::now();
-    letterbox(ycc.data(), padded.data(), g);
+    letterbox(ycc.data(), padded.data(), geometry);
     convert(padded.data(), static_cast<Byte*>(input.Data()));
     t[3] = Clock::now();
     check(model.SetInput(name, input));
     t[4] = Clock::now();
-    check(model.Run(true));
+    check(model.Run(!async));
+  }
+  std::string finish(bool async) {
+    if (async) check(model.Sync());
+    const auto& g = geometry;
     t[5] = Clock::now();
-    scores.read();
+    if (pick) pick->run(best.data(), labels.data());
+    else scores.read();
     dist.read();
     t[6] = Clock::now();
     select();
@@ -313,18 +361,65 @@ struct Server {
   std::chrono::milliseconds spin;
   std::deque<Task> queue, done;
   std::vector<std::unique_ptr<Detector>> detectors;
-  std::vector<std::thread> workers;
+  std::vector<std::thread> workers, readers;
+  // Only the owner may reuse a slot after completion and output readback.
+  struct Slot {
+    std::mutex lock;
+    std::condition_variable changed;
+    bool busy = false, stop = false;
+    Task task{};
+  };
+  std::array<Slot, 8> slots;
+  bool pipeline = std::getenv("M50_ASYNC") != nullptr;
   int notify = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   bool closing = false;
   explicit Server(const char* model, int n, int ms, const std::string& devices) : spin(ms) {
     if (notify < 0) throw std::runtime_error("eventfd");
     for (int i = 0; i < n; ++i)
       detectors.emplace_back(std::make_unique<Detector>(model, devices[i % devices.size()] - '0'));
-    for (auto& d : detectors) workers.emplace_back(&Server::work, this, d.get());
+    if (pipeline) {
+      require(n % (2 * devices.size()) == 0);
+      for (int i = 0; i < n; ++i) readers.emplace_back(&Server::collect, this, i);
+    }
+    for (int i = 0; i < (pipeline ? n / 2 : n); ++i)
+      workers.emplace_back(&Server::work, this, i);
   }
-  void work(Detector* detector) {
+  void reply(Task task) {
+    {
+      std::lock_guard<std::mutex> guard(lock);
+      done.push_back(std::move(task));
+    }
+    eventfd_write(notify, 1);
+  }
+  void collect(int index) {
+    auto& slot = slots[index];
+    std::unique_lock<std::mutex> guard(slot.lock);
+    for (;;) {
+      slot.changed.wait(guard, [&] { return slot.stop || slot.busy; });
+      if (!slot.busy) return;
+      auto task = std::move(slot.task);
+      guard.unlock();
+      try {
+        task.result = detectors[index]->finish(true);
+      } catch (const std::exception& e) {
+        task.code = 500;
+        std::cerr << e.what() << std::endl;
+      }
+      reply(std::move(task));
+      guard.lock();
+      slot.busy = false;
+      slot.changed.notify_all();
+    }
+  }
+  void work(int first) {
+    int index = first;
     auto deadline = Clock::now();
     for (;;) {
+      auto& slot = slots[index];
+      if (pipeline) {
+        std::unique_lock<std::mutex> hold(slot.lock);
+        slot.changed.wait(hold, [&] { return !slot.busy; });
+      }
       std::unique_lock<std::mutex> guard(lock);
       if (!closing && queue.empty() && Clock::now() < deadline) {
         available.store(false, std::memory_order_release);
@@ -340,17 +435,25 @@ struct Server {
       queue.pop_front();
       guard.unlock();
       try {
-        task.result = detector->run(task.jpeg.data(), task.jpeg.size(), task.submitted);
+        auto& detector = detectors[index];
+        detector->submit_image(task.jpeg.data(), task.jpeg.size(), task.submitted, pipeline);
+        if (pipeline) {
+          std::lock_guard<std::mutex> hold(slot.lock);
+          slot.task = std::move(task);
+          slot.busy = true;
+          slot.changed.notify_one();
+          index = index == first ? first + detectors.size() / 2 : first;
+          deadline = Clock::now() + spin;
+          continue;
+        }
+        task.result = detector->finish(false);
       } catch (const std::invalid_argument&) {
         task.code = 400;
       } catch (const std::exception& e) {
         task.code = 500;
         std::cerr << e.what() << std::endl;
       }
-      guard.lock();
-      done.push_back(std::move(task));
-      guard.unlock();
-      eventfd_write(notify, 1);
+      reply(std::move(task));
       deadline = Clock::now() + spin;
     }
   }
@@ -412,15 +515,22 @@ struct Server {
     available.store(true, std::memory_order_release);
     pending.notify_all();
     for (auto& w : workers) w.join();
+    for (auto& slot : slots) {
+      std::lock_guard<std::mutex> guard(slot.lock);
+      slot.stop = true;
+      slot.changed.notify_all();
+    }
+    for (auto& w : readers) w.join();
     send_ready(notify, 0, this);
     close(notify);
   }
 };
-void quit(evutil_socket_t, short, void* base) {
+[[maybe_unused]] void quit(evutil_socket_t, short, void* base) {
   event_base_loopbreak(static_cast<event_base*>(base));
 }
 }  // namespace
 
+#ifndef M50_INPUT_BENCH
 int main(int argc, char** argv) try {
   if (argc != 4 && argc != 5)
     throw std::invalid_argument("Usage: detector MODEL.hmm WORKERS SPIN_MS [0|1|01]");
@@ -461,3 +571,4 @@ int main(int argc, char** argv) try {
   std::cerr << e.what() << std::endl;
   return 1;
 }
+#endif

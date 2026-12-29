@@ -1,0 +1,11 @@
+{
+  "compiler": "Dadao XH2 v1.5.0",
+  "runtime": "TCIM Lite 1.5.0",
+  "firmware": "1.4.3",
+  "librga": "2b32edcb97b601b25683e2941d888c8515da6d55",
+  "hmm_sha256": {
+    "pick.hmm": "4f32de8ed4481a24b6266a9005081daeda593b9c396d6bf6815f1550fc435f7b",
+    "reduce.hmm": "9a2941a733c39843d34aafd7ee121593e1dd6b45b9365c72c7ef8ba85dd29310",
+    "yolov8m_clip_xh2_b1_1roi_1core_O2_static.hmm": "a2ffca820e96d43284f18be5b1b77dd2fdf540d91b969ed41ba60a611349ec13"
+  }
+}
