@@ -168,3 +168,15 @@ taskset -c 4 "$PY" "$T/rga_resize.py" "$IMAGES" | grep '^{' > rga.jsonl
 ```
 
 `p50_ms` 和 `p99_ms` 依次为单线程 CPU、RGA 直接使用虚拟地址、RGA 预注册地址。导入和帧准备不计时，补边、缩放和同步等待计时。RGA 两种输出逐字节核对，另列与 CPU 的像素误差。
+
+## P06 小船召回与切片
+
+[完整数据](../../conversion/baselines/board-20261230-ship/recall.json) · [方法和局限](../../docs/reports/hardware/ship.md#小船召回与切片)
+
+沿用上文 P06 的变量、单卡环境和 687 张图的 `ship-m50.jsonl`。检测器权重保持不变。前两条命令在 SatHex 板上执行，最后一条可在装有 pycocotools 的 CPU 环境运行。脚本逐图核对重新执行的整图预测和输入摘要。计时从读文件开始，到五次前向和框合并结束，排除摘要校验及写盘。
+
+```bash
+taskset -c 4-7 "$PY" "$T/ship_tiles.py" "$D/images" "$A" "$SHIP" "$D/ship-m50.jsonl" "$D/tiles-m50.jsonl"
+taskset -c 4-7 "$PY" "$T/ship_tiles.py" --preserve "$D/images" "$A" "$SHIP" "$D/ship-m50.jsonl" "$D/preserve-m50.jsonl"
+python "$T/ship_recall.py" "$A" "$D/recall.json" "$D"/{ship-m50,tiles-m50,preserve-m50}.jsonl
+```

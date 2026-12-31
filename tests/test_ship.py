@@ -63,3 +63,43 @@ class ShipTests(unittest.TestCase):
         for invalid in [[], [dict(rows[0], file="wrong.bmp")]]:
             with self.assertRaises(ValueError):
                 validate(invalid, gt.dataset["images"])
+
+    @unittest.skipUnless(find_spec("cv2"), "OpenCV optional")
+    def test_tiles_and_edges(self):
+        from tools.board_bench.ship_tiles import windows, small_ship, merge
+
+        win = list(windows(100, 100))
+        self.assertEqual(win[-1], (40, 40, 60, 60))
+        box = dict(cls=0, bbox=[5, 6, 10, 12], score=0.8)
+        restored = small_ship(box, win[-1], (100, 100))
+        self.assertEqual(restored["bbox"], [45, 46, 10, 12])
+        edge = dict(box, bbox=[0, 0, 5, 5])
+        self.assertIsNone(small_ship(edge, win[-1], (100, 100)))
+        self.assertEqual(small_ship(edge, win[0], (100, 100)), edge)
+        self.assertEqual(merge([restored], [restored]), [restored])
+        self.assertIsNone(small_ship(dict(box, cls=1), win[0], (100, 100)))
+
+    @unittest.skipUnless(find_spec("cv2"), "OpenCV optional")
+    def test_preserve_whole_ship(self):
+        from tools.board_bench.ship_tiles import preserve
+
+        large = dict(cls=0, bbox=[0, 0, 100, 100], score=0.7)
+        fragment = dict(cls=0, bbox=[20, 20, 10, 10], score=0.9)
+        separate = dict(cls=0, bbox=[125, 20, 10, 10], score=0.6)
+        self.assertEqual(preserve([large], [fragment, separate]), [large, separate])
+
+    @unittest.skipUnless(find_spec("pycocotools"), "COCO optional")
+    def test_recall_area_boundaries(self):
+        from types import SimpleNamespace
+        from tools.board_bench.ship_recall import groups
+
+        gt = SimpleNamespace(
+            dataset={
+                "annotations": [
+                    dict(id=i, category_id=1, area=a)
+                    for i, a in enumerate([100, 1024, 9216], 1)
+                ]
+            }
+        )
+        counts = groups(gt, {1, 3})
+        self.assertEqual([v["matched"] for v in counts.values()], [1, 0, 1])

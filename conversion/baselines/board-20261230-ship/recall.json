@@ -1,0 +1,602 @@
+{
+  "ann_sha256": "ea48d49646a79d326d1133c5e23be2c01e18c171f067abc2ec6089ce5e9804a7",
+  "runs": {
+    "ship-m50": {
+      "predictions_sha256": "49734fb116df41daa4a2d1b7d8f4891685e7b7599859e14244cb4bb95d179786",
+      "timing": {
+        "mean_ms": 26.58972258932395,
+        "p50_ms": 27.337912004441023,
+        "p99_ms": 37.23797354847192,
+        "images_per_s": 37.60851572033739,
+        "stages_mean_ms": {
+          "decode": 3.395009018938983,
+          "preprocess": 7.505599461194925,
+          "input": 1.644783743129829,
+          "run_sync": 6.233499248158268,
+          "readback": 1.4112495034024815,
+          "postprocess": 3.3391759199804723
+        }
+      },
+      "ap": 63.57323,
+      "ap50": 81.26507,
+      "ap75": 70.41806,
+      "points": [
+        {
+          "threshold": 0.001,
+          "tp": 2953,
+          "fp": 16228,
+          "fn": 462,
+          "precision": 15.3954,
+          "recall": 86.4714,
+          "f1": 26.1374,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 401,
+              "recall": 49.2025
+            },
+            "medium": {
+              "total": 826,
+              "matched": 792,
+              "recall": 95.8838
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1760,
+              "recall": 99.2108
+            }
+          }
+        },
+        {
+          "threshold": 0.1,
+          "tp": 2792,
+          "fp": 1283,
+          "fn": 623,
+          "precision": 68.5153,
+          "recall": 81.757,
+          "f1": 74.5527,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 315,
+              "recall": 38.6503
+            },
+            "medium": {
+              "total": 826,
+              "matched": 748,
+              "recall": 90.5569
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1729,
+              "recall": 97.4634
+            }
+          }
+        },
+        {
+          "threshold": 0.25,
+          "tp": 2702,
+          "fp": 617,
+          "fn": 713,
+          "precision": 81.4101,
+          "recall": 79.1215,
+          "f1": 80.2495,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 270,
+              "recall": 33.1288
+            },
+            "medium": {
+              "total": 826,
+              "matched": 719,
+              "recall": 87.046
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1713,
+              "recall": 96.5614
+            }
+          }
+        },
+        {
+          "threshold": 0.4,
+          "tp": 2625,
+          "fp": 358,
+          "fn": 790,
+          "precision": 87.9987,
+          "recall": 76.8668,
+          "f1": 82.0569,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 235,
+              "recall": 28.8344
+            },
+            "medium": {
+              "total": 826,
+              "matched": 690,
+              "recall": 83.5351
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1700,
+              "recall": 95.8286
+            }
+          }
+        },
+        {
+          "threshold": 0.5,
+          "tp": 2540,
+          "fp": 241,
+          "fn": 875,
+          "precision": 91.3341,
+          "recall": 74.3777,
+          "f1": 81.9884,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 202,
+              "recall": 24.7853
+            },
+            "medium": {
+              "total": 826,
+              "matched": 651,
+              "recall": 78.8136
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1687,
+              "recall": 95.0958
+            }
+          }
+        },
+        {
+          "threshold": 0.6,
+          "tp": 2380,
+          "fp": 137,
+          "fn": 1035,
+          "precision": 94.557,
+          "recall": 69.6925,
+          "f1": 80.2428,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 125,
+              "recall": 15.3374
+            },
+            "medium": {
+              "total": 826,
+              "matched": 588,
+              "recall": 71.1864
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1667,
+              "recall": 93.9684
+            }
+          }
+        },
+        {
+          "threshold": 0.7,
+          "tp": 2146,
+          "fp": 76,
+          "fn": 1269,
+          "precision": 96.5797,
+          "recall": 62.8404,
+          "f1": 76.1398,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 50,
+              "recall": 6.135
+            },
+            "medium": {
+              "total": 826,
+              "matched": 472,
+              "recall": 57.1429
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1624,
+              "recall": 91.5445
+            }
+          }
+        }
+      ]
+    },
+    "tiles-m50": {
+      "predictions_sha256": "581be2895830f306b30f93197573e8c22b004ce2207afacaf7118ca964ca0acf",
+      "timing": {
+        "mean_ms": 113.60604632486557,
+        "p50_ms": 112.92948597110808,
+        "p99_ms": 146.68462820816782,
+        "images_per_s": 8.802348399137314
+      },
+      "ap": 63.83386,
+      "ap50": 81.44827,
+      "ap75": 71.04268,
+      "points": [
+        {
+          "threshold": 0.001,
+          "tp": 2966,
+          "fp": 22480,
+          "fn": 449,
+          "precision": 11.6561,
+          "recall": 86.8521,
+          "f1": 20.5537,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 490,
+              "recall": 60.1227
+            },
+            "medium": {
+              "total": 826,
+              "matched": 788,
+              "recall": 95.3995
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1688,
+              "recall": 95.1522
+            }
+          }
+        },
+        {
+          "threshold": 0.1,
+          "tp": 2839,
+          "fp": 1656,
+          "fn": 576,
+          "precision": 63.1591,
+          "recall": 83.1332,
+          "f1": 71.7826,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 437,
+              "recall": 53.6196
+            },
+            "medium": {
+              "total": 826,
+              "matched": 755,
+              "recall": 91.4044
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1647,
+              "recall": 92.841
+            }
+          }
+        },
+        {
+          "threshold": 0.25,
+          "tp": 2763,
+          "fp": 837,
+          "fn": 652,
+          "precision": 76.75,
+          "recall": 80.9078,
+          "f1": 78.7741,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 393,
+              "recall": 48.2209
+            },
+            "medium": {
+              "total": 826,
+              "matched": 735,
+              "recall": 88.9831
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1635,
+              "recall": 92.1646
+            }
+          }
+        },
+        {
+          "threshold": 0.4,
+          "tp": 2705,
+          "fp": 500,
+          "fn": 710,
+          "precision": 84.3994,
+          "recall": 79.2094,
+          "f1": 81.7221,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 366,
+              "recall": 44.908
+            },
+            "medium": {
+              "total": 826,
+              "matched": 715,
+              "recall": 86.5617
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1624,
+              "recall": 91.5445
+            }
+          }
+        },
+        {
+          "threshold": 0.5,
+          "tp": 2636,
+          "fp": 338,
+          "fn": 779,
+          "precision": 88.6348,
+          "recall": 77.1889,
+          "f1": 82.5168,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 338,
+              "recall": 41.4724
+            },
+            "medium": {
+              "total": 826,
+              "matched": 688,
+              "recall": 83.293
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1610,
+              "recall": 90.7554
+            }
+          }
+        },
+        {
+          "threshold": 0.6,
+          "tp": 2540,
+          "fp": 206,
+          "fn": 875,
+          "precision": 92.4982,
+          "recall": 74.3777,
+          "f1": 82.4541,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 297,
+              "recall": 36.4417
+            },
+            "medium": {
+              "total": 826,
+              "matched": 649,
+              "recall": 78.5714
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1594,
+              "recall": 89.8534
+            }
+          }
+        },
+        {
+          "threshold": 0.7,
+          "tp": 2377,
+          "fp": 118,
+          "fn": 1038,
+          "precision": 95.2705,
+          "recall": 69.6047,
+          "f1": 80.4399,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 242,
+              "recall": 29.6933
+            },
+            "medium": {
+              "total": 826,
+              "matched": 581,
+              "recall": 70.339
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1554,
+              "recall": 87.5986
+            }
+          }
+        }
+      ]
+    },
+    "preserve-m50": {
+      "predictions_sha256": "97babac25a94d71cec42267367c33e1689c707ed5971f10f10bc0c15c069db77",
+      "timing": {
+        "mean_ms": 115.75623479074618,
+        "p50_ms": 114.41926204133779,
+        "p99_ms": 147.38435552921146,
+        "images_per_s": 8.6388435301797
+      },
+      "ap": 64.62382,
+      "ap50": 82.40712,
+      "ap75": 72.04665,
+      "points": [
+        {
+          "threshold": 0.001,
+          "tp": 2995,
+          "fp": 21993,
+          "fn": 420,
+          "precision": 11.9858,
+          "recall": 87.7013,
+          "f1": 21.0893,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 444,
+              "recall": 54.4785
+            },
+            "medium": {
+              "total": 826,
+              "matched": 792,
+              "recall": 95.8838
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1759,
+              "recall": 99.1545
+            }
+          }
+        },
+        {
+          "threshold": 0.1,
+          "tp": 2882,
+          "fp": 1827,
+          "fn": 533,
+          "precision": 61.202,
+          "recall": 84.3924,
+          "f1": 70.9503,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 396,
+              "recall": 48.589
+            },
+            "medium": {
+              "total": 826,
+              "matched": 757,
+              "recall": 91.6465
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1729,
+              "recall": 97.4634
+            }
+          }
+        },
+        {
+          "threshold": 0.25,
+          "tp": 2808,
+          "fp": 866,
+          "fn": 607,
+          "precision": 76.429,
+          "recall": 82.2255,
+          "f1": 79.2213,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 362,
+              "recall": 44.4172
+            },
+            "medium": {
+              "total": 826,
+              "matched": 733,
+              "recall": 88.7409
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1713,
+              "recall": 96.5614
+            }
+          }
+        },
+        {
+          "threshold": 0.4,
+          "tp": 2726,
+          "fp": 474,
+          "fn": 689,
+          "precision": 85.1875,
+          "recall": 79.8243,
+          "f1": 82.4187,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 321,
+              "recall": 39.3865
+            },
+            "medium": {
+              "total": 826,
+              "matched": 705,
+              "recall": 85.3511
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1700,
+              "recall": 95.8286
+            }
+          }
+        },
+        {
+          "threshold": 0.5,
+          "tp": 2634,
+          "fp": 308,
+          "fn": 781,
+          "precision": 89.5309,
+          "recall": 77.1303,
+          "f1": 82.8693,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 286,
+              "recall": 35.092
+            },
+            "medium": {
+              "total": 826,
+              "matched": 661,
+              "recall": 80.0242
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1687,
+              "recall": 95.0958
+            }
+          }
+        },
+        {
+          "threshold": 0.6,
+          "tp": 2484,
+          "fp": 174,
+          "fn": 931,
+          "precision": 93.4537,
+          "recall": 72.7379,
+          "f1": 81.8047,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 219,
+              "recall": 26.8712
+            },
+            "medium": {
+              "total": 826,
+              "matched": 598,
+              "recall": 72.3971
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1667,
+              "recall": 93.9684
+            }
+          }
+        },
+        {
+          "threshold": 0.7,
+          "tp": 2219,
+          "fp": 89,
+          "fn": 1196,
+          "precision": 96.1438,
+          "recall": 64.978,
+          "f1": 77.5467,
+          "area": {
+            "small": {
+              "total": 815,
+              "matched": 116,
+              "recall": 14.2331
+            },
+            "medium": {
+              "total": 826,
+              "matched": 479,
+              "recall": 57.9903
+            },
+            "large": {
+              "total": 1774,
+              "matched": 1624,
+              "recall": 91.5445
+            }
+          }
+        }
+      ]
+    }
+  },
+  "manifest_sha256": "f9793686c4fd9d39a3e80d92932b577ed7de8fb3e18a1c30ba0ae02feb826a71"
+}
